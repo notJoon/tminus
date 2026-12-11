@@ -45,6 +45,25 @@ func checkProgram(p *ir.Program) error {
 		if ty == nil {
 			return fmt.Errorf("types[%d]: nil type", i)
 		}
+		switch t := ty.(type) {
+		case ir.ArrayType:
+			if t.Len < 0 || !validTypeID(p, t.Elem) {
+				return fmt.Errorf("types[%d]: invalid array", i)
+			}
+		case ir.PointerType:
+			if !validTypeID(p, t.Elem) {
+				return fmt.Errorf("types[%d]: invalid pointer", i)
+			}
+		case ir.NamedType:
+			if !validTypeID(p, t.Underlying) || isType[ir.NamedType](p, t.Underlying) {
+				return fmt.Errorf("types[%d]: invalid underlying type", i)
+			}
+			for _, m := range t.Methods {
+				if !validFuncID(p, m) || p.Funcs[m].Recv == nil || p.Funcs[m].Recv.Type != ir.TypeID(i) {
+					return fmt.Errorf("types[%d]: invalid method %d", i, m)
+				}
+			}
+		}
 		if it, ok := ty.(ir.IntType); ok && it.Bits <= 0 {
 			return fmt.Errorf("types[%d]: invalid int bit width %d", i, it.Bits)
 		}
@@ -126,6 +145,22 @@ func checkSignature(p *ir.Program, fid ir.FuncID, fn *ir.Func) error {
 		seenParam[pid] = true
 	}
 
+	if r := fn.Recv; r != nil {
+		if !isType[ir.NamedType](p, r.Type) || len(fn.Params) == 0 {
+			return fmt.Errorf("func %s: invalid receiver", fn.Name)
+		}
+		ty := fn.Locals[fn.Params[0]].Type
+		if r.Ptr {
+			ptr, ok := p.Types[ty].(ir.PointerType)
+			if !ok {
+				return fmt.Errorf("func %s: expected pointer receiver", fn.Name)
+			}
+			ty = ptr.Elem
+		}
+		if ty != r.Type {
+			return fmt.Errorf("func %s: receiver type mismatch", fn.Name)
+		}
+	}
 	for i, rty := range fn.Results {
 		if !validTypeID(p, rty) {
 			return fmt.Errorf("func %s results[%d]: TypeID %d out of range", fn.Name, i, rty)

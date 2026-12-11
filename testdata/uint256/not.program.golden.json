@@ -1,0 +1,1944 @@
+{
+  "version": 1,
+  "files": [
+    {
+      "path": "examples/gno.land/p/gnoswap/uint256/v1/arithmetic.gno"
+    },
+    {
+      "path": "examples/gno.land/p/gnoswap/uint256/v1/bitwise.gno"
+    },
+    {
+      "path": "examples/gno.land/p/gnoswap/uint256/v1/cmp.gno"
+    },
+    {
+      "path": "examples/gno.land/p/gnoswap/uint256/v1/conversion.gno"
+    },
+    {
+      "path": "examples/gno.land/p/gnoswap/uint256/v1/doc.gno"
+    },
+    {
+      "path": "examples/gno.land/p/gnoswap/uint256/v1/fullmath.gno"
+    },
+    {
+      "path": "examples/gno.land/p/gnoswap/uint256/v1/mod.gno"
+    },
+    {
+      "path": "examples/gno.land/p/gnoswap/uint256/v1/uint256.gno"
+    }
+  ],
+  "types": [
+    {
+      "kind": "int",
+      "bits": 64,
+      "signed": false
+    },
+    {
+      "kind": "array",
+      "len": 4,
+      "elem": 0
+    },
+    {
+      "kind": "named",
+      "name": "Uint",
+      "underlying": 1,
+      "methods": [
+        1
+      ]
+    },
+    {
+      "kind": "pointer",
+      "elem": 2
+    },
+    {
+      "kind": "int",
+      "bits": 64,
+      "signed": true
+    },
+    {
+      "kind": "bool"
+    }
+  ],
+  "funcs": [
+    {
+      "name": "global_init",
+      "params": null,
+      "results": null,
+      "locals": null,
+      "values": null,
+      "labels": 0,
+      "body": null
+    },
+    {
+      "name": "Uint.Not",
+      "recv": {
+        "type": 2,
+        "ptr": true
+      },
+      "params": [
+        0,
+        1
+      ],
+      "results": [
+        3
+      ],
+      "locals": [
+        {
+          "name": "z",
+          "type": 3,
+          "span": {
+            "file": 1,
+            "start": 1217,
+            "end": 1218,
+            "line": 45,
+            "col": 7
+          }
+        },
+        {
+          "name": "x",
+          "type": 3,
+          "span": {
+            "file": 1,
+            "start": 1230,
+            "end": 1231,
+            "line": 45,
+            "col": 20
+          }
+        }
+      ],
+      "values": [
+        3,
+        3,
+        3,
+        3,
+        3,
+        5,
+        0,
+        0,
+        3,
+        5,
+        0,
+        0,
+        3,
+        5,
+        0,
+        0,
+        3,
+        5,
+        0,
+        0,
+        5,
+        5,
+        5,
+        5,
+        3
+      ],
+      "labels": 0,
+      "body": [
+        {
+          "kind": "load",
+          "stmt": 0,
+          "span": {
+            "file": 1,
+            "start": 1248,
+            "end": 1249,
+            "line": 46,
+            "col": 2
+          },
+          "dst": 0,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 1,
+          "span": {
+            "file": 1,
+            "start": 1254,
+            "end": 1255,
+            "line": 46,
+            "col": 8
+          },
+          "dst": 1,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 2,
+          "span": {
+            "file": 1,
+            "start": 1260,
+            "end": 1261,
+            "line": 46,
+            "col": 14
+          },
+          "dst": 2,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 3,
+          "span": {
+            "file": 1,
+            "start": 1266,
+            "end": 1267,
+            "line": 46,
+            "col": 20
+          },
+          "dst": 3,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 4,
+          "span": {
+            "file": 1,
+            "start": 1274,
+            "end": 1275,
+            "line": 46,
+            "col": 28
+          },
+          "dst": 4,
+          "src": {
+            "kind": "local",
+            "local": 1
+          }
+        },
+        {
+          "kind": "eval",
+          "stmt": 5,
+          "span": {
+            "file": 1,
+            "start": 1274,
+            "end": 1278,
+            "line": 46,
+            "col": 28
+          },
+          "dst": 5,
+          "op": "eq",
+          "args": [
+            {
+              "kind": "value",
+              "id": 4
+            },
+            {
+              "kind": "const",
+              "type": 3
+            }
+          ],
+          "type": 5
+        },
+        {
+          "kind": "trap",
+          "stmt": 6,
+          "span": {
+            "file": 1,
+            "start": 1274,
+            "end": 1278,
+            "line": 46,
+            "col": 28
+          },
+          "trap": "nil_deref",
+          "cond": {
+            "kind": "value",
+            "id": 5
+          }
+        },
+        {
+          "kind": "trap",
+          "stmt": 7,
+          "span": {
+            "file": 1,
+            "start": 1274,
+            "end": 1278,
+            "line": 46,
+            "col": 28
+          },
+          "trap": "bounds",
+          "cond": {
+            "kind": "const",
+            "type": 5
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 8,
+          "span": {
+            "file": 1,
+            "start": 1274,
+            "end": 1278,
+            "line": 46,
+            "col": 28
+          },
+          "dst": 6,
+          "src": {
+            "kind": "index",
+            "base": {
+              "kind": "deref",
+              "ptr": {
+                "kind": "value",
+                "id": 4
+              }
+            },
+            "index": {
+              "kind": "const",
+              "type": 4,
+              "int": "3"
+            }
+          }
+        },
+        {
+          "kind": "eval",
+          "stmt": 9,
+          "span": {
+            "file": 1,
+            "start": 1273,
+            "end": 1278,
+            "line": 46,
+            "col": 27
+          },
+          "dst": 7,
+          "op": "com",
+          "args": [
+            {
+              "kind": "value",
+              "id": 6
+            }
+          ],
+          "type": 0
+        },
+        {
+          "kind": "load",
+          "stmt": 10,
+          "span": {
+            "file": 1,
+            "start": 1281,
+            "end": 1282,
+            "line": 46,
+            "col": 35
+          },
+          "dst": 8,
+          "src": {
+            "kind": "local",
+            "local": 1
+          }
+        },
+        {
+          "kind": "eval",
+          "stmt": 11,
+          "span": {
+            "file": 1,
+            "start": 1281,
+            "end": 1285,
+            "line": 46,
+            "col": 35
+          },
+          "dst": 9,
+          "op": "eq",
+          "args": [
+            {
+              "kind": "value",
+              "id": 8
+            },
+            {
+              "kind": "const",
+              "type": 3
+            }
+          ],
+          "type": 5
+        },
+        {
+          "kind": "trap",
+          "stmt": 12,
+          "span": {
+            "file": 1,
+            "start": 1281,
+            "end": 1285,
+            "line": 46,
+            "col": 35
+          },
+          "trap": "nil_deref",
+          "cond": {
+            "kind": "value",
+            "id": 9
+          }
+        },
+        {
+          "kind": "trap",
+          "stmt": 13,
+          "span": {
+            "file": 1,
+            "start": 1281,
+            "end": 1285,
+            "line": 46,
+            "col": 35
+          },
+          "trap": "bounds",
+          "cond": {
+            "kind": "const",
+            "type": 5
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 14,
+          "span": {
+            "file": 1,
+            "start": 1281,
+            "end": 1285,
+            "line": 46,
+            "col": 35
+          },
+          "dst": 10,
+          "src": {
+            "kind": "index",
+            "base": {
+              "kind": "deref",
+              "ptr": {
+                "kind": "value",
+                "id": 8
+              }
+            },
+            "index": {
+              "kind": "const",
+              "type": 4,
+              "int": "2"
+            }
+          }
+        },
+        {
+          "kind": "eval",
+          "stmt": 15,
+          "span": {
+            "file": 1,
+            "start": 1280,
+            "end": 1285,
+            "line": 46,
+            "col": 34
+          },
+          "dst": 11,
+          "op": "com",
+          "args": [
+            {
+              "kind": "value",
+              "id": 10
+            }
+          ],
+          "type": 0
+        },
+        {
+          "kind": "load",
+          "stmt": 16,
+          "span": {
+            "file": 1,
+            "start": 1288,
+            "end": 1289,
+            "line": 46,
+            "col": 42
+          },
+          "dst": 12,
+          "src": {
+            "kind": "local",
+            "local": 1
+          }
+        },
+        {
+          "kind": "eval",
+          "stmt": 17,
+          "span": {
+            "file": 1,
+            "start": 1288,
+            "end": 1292,
+            "line": 46,
+            "col": 42
+          },
+          "dst": 13,
+          "op": "eq",
+          "args": [
+            {
+              "kind": "value",
+              "id": 12
+            },
+            {
+              "kind": "const",
+              "type": 3
+            }
+          ],
+          "type": 5
+        },
+        {
+          "kind": "trap",
+          "stmt": 18,
+          "span": {
+            "file": 1,
+            "start": 1288,
+            "end": 1292,
+            "line": 46,
+            "col": 42
+          },
+          "trap": "nil_deref",
+          "cond": {
+            "kind": "value",
+            "id": 13
+          }
+        },
+        {
+          "kind": "trap",
+          "stmt": 19,
+          "span": {
+            "file": 1,
+            "start": 1288,
+            "end": 1292,
+            "line": 46,
+            "col": 42
+          },
+          "trap": "bounds",
+          "cond": {
+            "kind": "const",
+            "type": 5
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 20,
+          "span": {
+            "file": 1,
+            "start": 1288,
+            "end": 1292,
+            "line": 46,
+            "col": 42
+          },
+          "dst": 14,
+          "src": {
+            "kind": "index",
+            "base": {
+              "kind": "deref",
+              "ptr": {
+                "kind": "value",
+                "id": 12
+              }
+            },
+            "index": {
+              "kind": "const",
+              "type": 4,
+              "int": "1"
+            }
+          }
+        },
+        {
+          "kind": "eval",
+          "stmt": 21,
+          "span": {
+            "file": 1,
+            "start": 1287,
+            "end": 1292,
+            "line": 46,
+            "col": 41
+          },
+          "dst": 15,
+          "op": "com",
+          "args": [
+            {
+              "kind": "value",
+              "id": 14
+            }
+          ],
+          "type": 0
+        },
+        {
+          "kind": "load",
+          "stmt": 22,
+          "span": {
+            "file": 1,
+            "start": 1295,
+            "end": 1296,
+            "line": 46,
+            "col": 49
+          },
+          "dst": 16,
+          "src": {
+            "kind": "local",
+            "local": 1
+          }
+        },
+        {
+          "kind": "eval",
+          "stmt": 23,
+          "span": {
+            "file": 1,
+            "start": 1295,
+            "end": 1299,
+            "line": 46,
+            "col": 49
+          },
+          "dst": 17,
+          "op": "eq",
+          "args": [
+            {
+              "kind": "value",
+              "id": 16
+            },
+            {
+              "kind": "const",
+              "type": 3
+            }
+          ],
+          "type": 5
+        },
+        {
+          "kind": "trap",
+          "stmt": 24,
+          "span": {
+            "file": 1,
+            "start": 1295,
+            "end": 1299,
+            "line": 46,
+            "col": 49
+          },
+          "trap": "nil_deref",
+          "cond": {
+            "kind": "value",
+            "id": 17
+          }
+        },
+        {
+          "kind": "trap",
+          "stmt": 25,
+          "span": {
+            "file": 1,
+            "start": 1295,
+            "end": 1299,
+            "line": 46,
+            "col": 49
+          },
+          "trap": "bounds",
+          "cond": {
+            "kind": "const",
+            "type": 5
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 26,
+          "span": {
+            "file": 1,
+            "start": 1295,
+            "end": 1299,
+            "line": 46,
+            "col": 49
+          },
+          "dst": 18,
+          "src": {
+            "kind": "index",
+            "base": {
+              "kind": "deref",
+              "ptr": {
+                "kind": "value",
+                "id": 16
+              }
+            },
+            "index": {
+              "kind": "const",
+              "type": 4,
+              "int": "0"
+            }
+          }
+        },
+        {
+          "kind": "eval",
+          "stmt": 27,
+          "span": {
+            "file": 1,
+            "start": 1294,
+            "end": 1299,
+            "line": 46,
+            "col": 48
+          },
+          "dst": 19,
+          "op": "com",
+          "args": [
+            {
+              "kind": "value",
+              "id": 18
+            }
+          ],
+          "type": 0
+        },
+        {
+          "kind": "eval",
+          "stmt": 28,
+          "span": {
+            "file": 1,
+            "start": 1248,
+            "end": 1252,
+            "line": 46,
+            "col": 2
+          },
+          "dst": 20,
+          "op": "eq",
+          "args": [
+            {
+              "kind": "value",
+              "id": 0
+            },
+            {
+              "kind": "const",
+              "type": 3
+            }
+          ],
+          "type": 5
+        },
+        {
+          "kind": "trap",
+          "stmt": 29,
+          "span": {
+            "file": 1,
+            "start": 1248,
+            "end": 1252,
+            "line": 46,
+            "col": 2
+          },
+          "trap": "nil_deref",
+          "cond": {
+            "kind": "value",
+            "id": 20
+          }
+        },
+        {
+          "kind": "trap",
+          "stmt": 30,
+          "span": {
+            "file": 1,
+            "start": 1248,
+            "end": 1252,
+            "line": 46,
+            "col": 2
+          },
+          "trap": "bounds",
+          "cond": {
+            "kind": "const",
+            "type": 5
+          }
+        },
+        {
+          "kind": "assign",
+          "stmt": 31,
+          "span": {
+            "file": 1,
+            "start": 1248,
+            "end": 1299,
+            "line": 46,
+            "col": 2
+          },
+          "dst": {
+            "kind": "index",
+            "base": {
+              "kind": "deref",
+              "ptr": {
+                "kind": "value",
+                "id": 0
+              }
+            },
+            "index": {
+              "kind": "const",
+              "type": 4,
+              "int": "3"
+            }
+          },
+          "src": {
+            "kind": "value",
+            "id": 7
+          }
+        },
+        {
+          "kind": "eval",
+          "stmt": 32,
+          "span": {
+            "file": 1,
+            "start": 1254,
+            "end": 1258,
+            "line": 46,
+            "col": 8
+          },
+          "dst": 21,
+          "op": "eq",
+          "args": [
+            {
+              "kind": "value",
+              "id": 1
+            },
+            {
+              "kind": "const",
+              "type": 3
+            }
+          ],
+          "type": 5
+        },
+        {
+          "kind": "trap",
+          "stmt": 33,
+          "span": {
+            "file": 1,
+            "start": 1254,
+            "end": 1258,
+            "line": 46,
+            "col": 8
+          },
+          "trap": "nil_deref",
+          "cond": {
+            "kind": "value",
+            "id": 21
+          }
+        },
+        {
+          "kind": "trap",
+          "stmt": 34,
+          "span": {
+            "file": 1,
+            "start": 1254,
+            "end": 1258,
+            "line": 46,
+            "col": 8
+          },
+          "trap": "bounds",
+          "cond": {
+            "kind": "const",
+            "type": 5
+          }
+        },
+        {
+          "kind": "assign",
+          "stmt": 35,
+          "span": {
+            "file": 1,
+            "start": 1248,
+            "end": 1299,
+            "line": 46,
+            "col": 2
+          },
+          "dst": {
+            "kind": "index",
+            "base": {
+              "kind": "deref",
+              "ptr": {
+                "kind": "value",
+                "id": 1
+              }
+            },
+            "index": {
+              "kind": "const",
+              "type": 4,
+              "int": "2"
+            }
+          },
+          "src": {
+            "kind": "value",
+            "id": 11
+          }
+        },
+        {
+          "kind": "eval",
+          "stmt": 36,
+          "span": {
+            "file": 1,
+            "start": 1260,
+            "end": 1264,
+            "line": 46,
+            "col": 14
+          },
+          "dst": 22,
+          "op": "eq",
+          "args": [
+            {
+              "kind": "value",
+              "id": 2
+            },
+            {
+              "kind": "const",
+              "type": 3
+            }
+          ],
+          "type": 5
+        },
+        {
+          "kind": "trap",
+          "stmt": 37,
+          "span": {
+            "file": 1,
+            "start": 1260,
+            "end": 1264,
+            "line": 46,
+            "col": 14
+          },
+          "trap": "nil_deref",
+          "cond": {
+            "kind": "value",
+            "id": 22
+          }
+        },
+        {
+          "kind": "trap",
+          "stmt": 38,
+          "span": {
+            "file": 1,
+            "start": 1260,
+            "end": 1264,
+            "line": 46,
+            "col": 14
+          },
+          "trap": "bounds",
+          "cond": {
+            "kind": "const",
+            "type": 5
+          }
+        },
+        {
+          "kind": "assign",
+          "stmt": 39,
+          "span": {
+            "file": 1,
+            "start": 1248,
+            "end": 1299,
+            "line": 46,
+            "col": 2
+          },
+          "dst": {
+            "kind": "index",
+            "base": {
+              "kind": "deref",
+              "ptr": {
+                "kind": "value",
+                "id": 2
+              }
+            },
+            "index": {
+              "kind": "const",
+              "type": 4,
+              "int": "1"
+            }
+          },
+          "src": {
+            "kind": "value",
+            "id": 15
+          }
+        },
+        {
+          "kind": "eval",
+          "stmt": 40,
+          "span": {
+            "file": 1,
+            "start": 1266,
+            "end": 1270,
+            "line": 46,
+            "col": 20
+          },
+          "dst": 23,
+          "op": "eq",
+          "args": [
+            {
+              "kind": "value",
+              "id": 3
+            },
+            {
+              "kind": "const",
+              "type": 3
+            }
+          ],
+          "type": 5
+        },
+        {
+          "kind": "trap",
+          "stmt": 41,
+          "span": {
+            "file": 1,
+            "start": 1266,
+            "end": 1270,
+            "line": 46,
+            "col": 20
+          },
+          "trap": "nil_deref",
+          "cond": {
+            "kind": "value",
+            "id": 23
+          }
+        },
+        {
+          "kind": "trap",
+          "stmt": 42,
+          "span": {
+            "file": 1,
+            "start": 1266,
+            "end": 1270,
+            "line": 46,
+            "col": 20
+          },
+          "trap": "bounds",
+          "cond": {
+            "kind": "const",
+            "type": 5
+          }
+        },
+        {
+          "kind": "assign",
+          "stmt": 43,
+          "span": {
+            "file": 1,
+            "start": 1248,
+            "end": 1299,
+            "line": 46,
+            "col": 2
+          },
+          "dst": {
+            "kind": "index",
+            "base": {
+              "kind": "deref",
+              "ptr": {
+                "kind": "value",
+                "id": 3
+              }
+            },
+            "index": {
+              "kind": "const",
+              "type": 4,
+              "int": "0"
+            }
+          },
+          "src": {
+            "kind": "value",
+            "id": 19
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 44,
+          "span": {
+            "file": 1,
+            "start": 1308,
+            "end": 1309,
+            "line": 47,
+            "col": 9
+          },
+          "dst": 24,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "return",
+          "stmt": 45,
+          "span": {
+            "file": 1,
+            "start": 1301,
+            "end": 1309,
+            "line": 47,
+            "col": 2
+          },
+          "vals": [
+            {
+              "kind": "value",
+              "id": 24
+            }
+          ]
+        }
+      ],
+      "span": {
+        "file": 1,
+        "start": 1211,
+        "end": 1311,
+        "line": 45,
+        "col": 1
+      },
+      "hash": "cd7bc070c32849406c0590d2ffb2bed7fde7890591a1770fabf0e95c0ec84037"
+    },
+    {
+      "name": "U256_BIT_Not",
+      "params": [],
+      "results": [],
+      "locals": [
+        {
+          "name": "x",
+          "type": 3
+        },
+        {
+          "name": "z",
+          "type": 3
+        }
+      ],
+      "values": [
+        2,
+        3,
+        2,
+        2,
+        3,
+        2,
+        3,
+        3,
+        3,
+        3,
+        2,
+        3,
+        2,
+        5
+      ],
+      "labels": 0,
+      "body": [
+        {
+          "kind": "choose",
+          "stmt": 0,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "decls[0]"
+          },
+          "dst": 0
+        },
+        {
+          "kind": "new",
+          "stmt": 1,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "decls[0]"
+          },
+          "dst": 1,
+          "type": 2
+        },
+        {
+          "kind": "assign",
+          "stmt": 2,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "decls[0]"
+          },
+          "dst": {
+            "kind": "deref",
+            "ptr": {
+              "kind": "value",
+              "id": 1
+            }
+          },
+          "src": {
+            "kind": "value",
+            "id": 0
+          }
+        },
+        {
+          "kind": "assign",
+          "stmt": 3,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "decls[0]"
+          },
+          "dst": {
+            "kind": "local",
+            "local": 0
+          },
+          "src": {
+            "kind": "value",
+            "id": 1
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 4,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "decls[0]"
+          },
+          "dst": 2,
+          "src": {
+            "kind": "deref",
+            "ptr": {
+              "kind": "value",
+              "id": 1
+            }
+          }
+        },
+        {
+          "kind": "choose",
+          "stmt": 5,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "decls[1]"
+          },
+          "dst": 3
+        },
+        {
+          "kind": "new",
+          "stmt": 6,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "decls[1]"
+          },
+          "dst": 4,
+          "type": 2
+        },
+        {
+          "kind": "assign",
+          "stmt": 7,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "decls[1]"
+          },
+          "dst": {
+            "kind": "deref",
+            "ptr": {
+              "kind": "value",
+              "id": 4
+            }
+          },
+          "src": {
+            "kind": "value",
+            "id": 3
+          }
+        },
+        {
+          "kind": "assign",
+          "stmt": 8,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "decls[1]"
+          },
+          "dst": {
+            "kind": "local",
+            "local": 1
+          },
+          "src": {
+            "kind": "value",
+            "id": 4
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 9,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "decls[1]"
+          },
+          "dst": 5,
+          "src": {
+            "kind": "deref",
+            "ptr": {
+              "kind": "value",
+              "id": 4
+            }
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 10,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "steps[0]"
+          },
+          "dst": 6,
+          "src": {
+            "kind": "local",
+            "local": 1
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 11,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "steps[0]"
+          },
+          "dst": 7,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "call",
+          "stmt": 12,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "steps[0]"
+          },
+          "dsts": [
+            8
+          ],
+          "callee": {
+            "kind": "func",
+            "func": 1,
+            "iface": 0,
+            "name": ""
+          },
+          "args": [
+            {
+              "kind": "value",
+              "id": 6
+            },
+            {
+              "kind": "value",
+              "id": 7
+            }
+          ]
+        },
+        {
+          "kind": "load",
+          "stmt": 13,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "decls[0]"
+          },
+          "dst": 9,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 14,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "decls[0]"
+          },
+          "dst": 10,
+          "src": {
+            "kind": "deref",
+            "ptr": {
+              "kind": "value",
+              "id": 9
+            }
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 15,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "decls[1]"
+          },
+          "dst": 11,
+          "src": {
+            "kind": "local",
+            "local": 1
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 16,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "decls[1]"
+          },
+          "dst": 12,
+          "src": {
+            "kind": "deref",
+            "ptr": {
+              "kind": "value",
+              "id": 11
+            }
+          }
+        },
+        {
+          "kind": "raw",
+          "stmt": 17,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "postconditions[0]"
+          },
+          "dst": 13,
+          "text": "(= (v256 post_z_elems_arr) (- (- T256 1) (v256 pre_x_elems_arr)))",
+          "binds": [
+            {
+              "name": "pre_x_ptr",
+              "val": {
+                "kind": "value",
+                "id": 1
+              }
+            },
+            {
+              "name": "pre_x_elems_arr",
+              "val": {
+                "kind": "value",
+                "id": 2
+              }
+            },
+            {
+              "name": "pre_x_elems_len",
+              "val": {
+                "kind": "const",
+                "type": 4,
+                "int": "4"
+              }
+            },
+            {
+              "name": "pre_z_ptr",
+              "val": {
+                "kind": "value",
+                "id": 4
+              }
+            },
+            {
+              "name": "pre_z_elems_arr",
+              "val": {
+                "kind": "value",
+                "id": 5
+              }
+            },
+            {
+              "name": "pre_z_elems_len",
+              "val": {
+                "kind": "const",
+                "type": 4,
+                "int": "4"
+              }
+            },
+            {
+              "name": "post_x_ptr",
+              "val": {
+                "kind": "value",
+                "id": 9
+              }
+            },
+            {
+              "name": "post_x_elems_arr",
+              "val": {
+                "kind": "value",
+                "id": 10
+              }
+            },
+            {
+              "name": "post_x_elems_len",
+              "val": {
+                "kind": "const",
+                "type": 4,
+                "int": "4"
+              }
+            },
+            {
+              "name": "post_z_ptr",
+              "val": {
+                "kind": "value",
+                "id": 11
+              }
+            },
+            {
+              "name": "post_z_elems_arr",
+              "val": {
+                "kind": "value",
+                "id": 12
+              }
+            },
+            {
+              "name": "post_z_elems_len",
+              "val": {
+                "kind": "const",
+                "type": 4,
+                "int": "4"
+              }
+            }
+          ]
+        },
+        {
+          "kind": "assert",
+          "stmt": 18,
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "postconditions[0]"
+          },
+          "cond": {
+            "kind": "value",
+            "id": 13
+          }
+        }
+      ]
+    },
+    {
+      "name": "U256_BIT_Not_wrong",
+      "params": [],
+      "results": [],
+      "locals": [
+        {
+          "name": "x",
+          "type": 3
+        },
+        {
+          "name": "z",
+          "type": 3
+        }
+      ],
+      "values": [
+        2,
+        3,
+        2,
+        2,
+        3,
+        2,
+        3,
+        3,
+        3,
+        3,
+        2,
+        3,
+        2,
+        5
+      ],
+      "labels": 0,
+      "body": [
+        {
+          "kind": "choose",
+          "stmt": 0,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "decls[0]"
+          },
+          "dst": 0
+        },
+        {
+          "kind": "new",
+          "stmt": 1,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "decls[0]"
+          },
+          "dst": 1,
+          "type": 2
+        },
+        {
+          "kind": "assign",
+          "stmt": 2,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "decls[0]"
+          },
+          "dst": {
+            "kind": "deref",
+            "ptr": {
+              "kind": "value",
+              "id": 1
+            }
+          },
+          "src": {
+            "kind": "value",
+            "id": 0
+          }
+        },
+        {
+          "kind": "assign",
+          "stmt": 3,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "decls[0]"
+          },
+          "dst": {
+            "kind": "local",
+            "local": 0
+          },
+          "src": {
+            "kind": "value",
+            "id": 1
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 4,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "decls[0]"
+          },
+          "dst": 2,
+          "src": {
+            "kind": "deref",
+            "ptr": {
+              "kind": "value",
+              "id": 1
+            }
+          }
+        },
+        {
+          "kind": "choose",
+          "stmt": 5,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "decls[1]"
+          },
+          "dst": 3
+        },
+        {
+          "kind": "new",
+          "stmt": 6,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "decls[1]"
+          },
+          "dst": 4,
+          "type": 2
+        },
+        {
+          "kind": "assign",
+          "stmt": 7,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "decls[1]"
+          },
+          "dst": {
+            "kind": "deref",
+            "ptr": {
+              "kind": "value",
+              "id": 4
+            }
+          },
+          "src": {
+            "kind": "value",
+            "id": 3
+          }
+        },
+        {
+          "kind": "assign",
+          "stmt": 8,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "decls[1]"
+          },
+          "dst": {
+            "kind": "local",
+            "local": 1
+          },
+          "src": {
+            "kind": "value",
+            "id": 4
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 9,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "decls[1]"
+          },
+          "dst": 5,
+          "src": {
+            "kind": "deref",
+            "ptr": {
+              "kind": "value",
+              "id": 4
+            }
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 10,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "steps[0]"
+          },
+          "dst": 6,
+          "src": {
+            "kind": "local",
+            "local": 1
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 11,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "steps[0]"
+          },
+          "dst": 7,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "call",
+          "stmt": 12,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "steps[0]"
+          },
+          "dsts": [
+            8
+          ],
+          "callee": {
+            "kind": "func",
+            "func": 1,
+            "iface": 0,
+            "name": ""
+          },
+          "args": [
+            {
+              "kind": "value",
+              "id": 6
+            },
+            {
+              "kind": "value",
+              "id": 7
+            }
+          ]
+        },
+        {
+          "kind": "load",
+          "stmt": 13,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "decls[0]"
+          },
+          "dst": 9,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 14,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "decls[0]"
+          },
+          "dst": 10,
+          "src": {
+            "kind": "deref",
+            "ptr": {
+              "kind": "value",
+              "id": 9
+            }
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 15,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "decls[1]"
+          },
+          "dst": 11,
+          "src": {
+            "kind": "local",
+            "local": 1
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 16,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "decls[1]"
+          },
+          "dst": 12,
+          "src": {
+            "kind": "deref",
+            "ptr": {
+              "kind": "value",
+              "id": 11
+            }
+          }
+        },
+        {
+          "kind": "raw",
+          "stmt": 17,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "postconditions[0]"
+          },
+          "dst": 13,
+          "text": "(= (v256 post_z_elems_arr) (v256 pre_x_elems_arr))",
+          "binds": [
+            {
+              "name": "pre_x_ptr",
+              "val": {
+                "kind": "value",
+                "id": 1
+              }
+            },
+            {
+              "name": "pre_x_elems_arr",
+              "val": {
+                "kind": "value",
+                "id": 2
+              }
+            },
+            {
+              "name": "pre_x_elems_len",
+              "val": {
+                "kind": "const",
+                "type": 4,
+                "int": "4"
+              }
+            },
+            {
+              "name": "pre_z_ptr",
+              "val": {
+                "kind": "value",
+                "id": 4
+              }
+            },
+            {
+              "name": "pre_z_elems_arr",
+              "val": {
+                "kind": "value",
+                "id": 5
+              }
+            },
+            {
+              "name": "pre_z_elems_len",
+              "val": {
+                "kind": "const",
+                "type": 4,
+                "int": "4"
+              }
+            },
+            {
+              "name": "post_x_ptr",
+              "val": {
+                "kind": "value",
+                "id": 9
+              }
+            },
+            {
+              "name": "post_x_elems_arr",
+              "val": {
+                "kind": "value",
+                "id": 10
+              }
+            },
+            {
+              "name": "post_x_elems_len",
+              "val": {
+                "kind": "const",
+                "type": 4,
+                "int": "4"
+              }
+            },
+            {
+              "name": "post_z_ptr",
+              "val": {
+                "kind": "value",
+                "id": 11
+              }
+            },
+            {
+              "name": "post_z_elems_arr",
+              "val": {
+                "kind": "value",
+                "id": 12
+              }
+            },
+            {
+              "name": "post_z_elems_len",
+              "val": {
+                "kind": "const",
+                "type": 4,
+                "int": "4"
+              }
+            }
+          ]
+        },
+        {
+          "kind": "assert",
+          "stmt": 18,
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "postconditions[0]"
+          },
+          "cond": {
+            "kind": "value",
+            "id": 13
+          }
+        }
+      ]
+    }
+  ],
+  "globals": null,
+  "global_init": 0,
+  "init_funcs": null,
+  "specs": [
+    {
+      "id": "U256_BIT_Not",
+      "description": "Not: z = 2^256 - 1 - x",
+      "harness": 2,
+      "expect": "unsat",
+      "check_safety": true,
+      "skip_init": false,
+      "loop_fuel": 34,
+      "func_loop_fuel": null,
+      "smt_defs": [
+        {
+          "text": "(define-fun v256 ((a (Array Int Int))) Int (+ (select a 0) (* 18446744073709551616 (select a 1)) (* 340282366920938463463374607431768211456 (select a 2)) (* 6277101735386680763835789423207666416102355444464034512896 (select a 3))))",
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "suite.smt_defs[0]"
+          }
+        },
+        {
+          "text": "(define-fun bv256 ((a (Array Int Int))) (_ BitVec 256) (concat ((_ int2bv 64) (select a 3)) (concat ((_ int2bv 64) (select a 2)) (concat ((_ int2bv 64) (select a 1)) ((_ int2bv 64) (select a 0))))))",
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "suite.smt_defs[1]"
+          }
+        },
+        {
+          "text": "(define-fun T256 () Int 115792089237316195423570985008687907853269984665640564039457584007913129639936)",
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "suite.smt_defs[2]"
+          }
+        },
+        {
+          "text": "(define-fun s256 ((v Int)) Int (ite (\u003c v 57896044618658097711785492504343953926634992332820282019728792003956564819968) v (- v 115792089237316195423570985008687907853269984665640564039457584007913129639936)))",
+          "spec": {
+            "spec": "U256_BIT_Not",
+            "field": "suite.smt_defs[3]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "U256_BIT_Not_wrong",
+      "description": "Not: z = 2^256 - 1 - x",
+      "harness": 3,
+      "expect": "sat",
+      "check_safety": true,
+      "skip_init": false,
+      "loop_fuel": 34,
+      "func_loop_fuel": null,
+      "smt_defs": [
+        {
+          "text": "(define-fun v256 ((a (Array Int Int))) Int (+ (select a 0) (* 18446744073709551616 (select a 1)) (* 340282366920938463463374607431768211456 (select a 2)) (* 6277101735386680763835789423207666416102355444464034512896 (select a 3))))",
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "suite.smt_defs[0]"
+          }
+        },
+        {
+          "text": "(define-fun bv256 ((a (Array Int Int))) (_ BitVec 256) (concat ((_ int2bv 64) (select a 3)) (concat ((_ int2bv 64) (select a 2)) (concat ((_ int2bv 64) (select a 1)) ((_ int2bv 64) (select a 0))))))",
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "suite.smt_defs[1]"
+          }
+        },
+        {
+          "text": "(define-fun T256 () Int 115792089237316195423570985008687907853269984665640564039457584007913129639936)",
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "suite.smt_defs[2]"
+          }
+        },
+        {
+          "text": "(define-fun s256 ((v Int)) Int (ite (\u003c v 57896044618658097711785492504343953926634992332820282019728792003956564819968) v (- v 115792089237316195423570985008687907853269984665640564039457584007913129639936)))",
+          "spec": {
+            "spec": "U256_BIT_Not_wrong",
+            "field": "suite.smt_defs[3]"
+          }
+        }
+      ]
+    }
+  ]
+}

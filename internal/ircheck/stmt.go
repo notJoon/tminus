@@ -90,6 +90,33 @@ func (fc *funcChecker) placeType(pl ir.Place) (ir.TypeID, error) {
 			return 0, fmt.Errorf("LocalID %d out of range", p.Local)
 		}
 		return fc.fn.Locals[p.Local].Type, nil
+	case ir.Deref:
+		ty, err := fc.operandType(p.Ptr)
+		if err != nil {
+			return 0, err
+		}
+		ptr, ok := fc.prog.Types[ty].(ir.PointerType)
+		if !ok {
+			return 0, errors.New("deref requires pointer")
+		}
+		return ptr.Elem, nil
+	case ir.Index:
+		ty, err := fc.placeType(p.Base)
+		if err != nil {
+			return 0, err
+		}
+		arr, ok := fc.underlying(ty).(ir.ArrayType)
+		if !ok {
+			return 0, errors.New("index requires array")
+		}
+		index, err := fc.operandType(p.Index)
+		if err != nil {
+			return 0, err
+		}
+		if !isType[ir.IntType](fc.prog, index) {
+			return 0, errors.New("index requires integer")
+		}
+		return arr.Elem, nil
 	case ir.Global:
 		if !inRange(p.Global, len(fc.prog.Globals)) {
 			return 0, fmt.Errorf("GlobalID %d out of range", p.Global)
@@ -100,8 +127,29 @@ func (fc *funcChecker) placeType(pl ir.Place) (ir.TypeID, error) {
 	}
 }
 
+func (fc *funcChecker) underlying(id ir.TypeID) ir.Type {
+	t := fc.prog.Types[id]
+	if n, ok := t.(ir.NamedType); ok {
+		return fc.prog.Types[n.Underlying]
+	}
+	return t
+}
+
 func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 	switch s := stmt.(type) {
+	case ir.New:
+		if err := checkSpan(fc.prog, s.Span); err != nil {
+			return err
+		}
+		dst, err := fc.defineValue(s.Dst)
+		if err != nil {
+			return err
+		}
+		ptr, ok := fc.prog.Types[dst].(ir.PointerType)
+		if !ok || ptr.Elem != s.Type {
+			return errors.New("new destination type mismatch")
+		}
+		return nil
 	case ir.Assign:
 		if err := checkSpan(fc.prog, s.Span); err != nil {
 			return err
@@ -223,7 +271,8 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		if err != nil {
 			return err
 		}
-		if !isType[ir.IntType](fc.prog, dstTy) && !isType[ir.BoolType](fc.prog, dstTy) {
+		_, array := fc.underlying(dstTy).(ir.ArrayType)
+		if !array && !isType[ir.IntType](fc.prog, dstTy) && !isType[ir.BoolType](fc.prog, dstTy) {
 			return fmt.Errorf("unsupported choose destination TypeID %d", dstTy)
 		}
 		if s.MaxCap != 0 {

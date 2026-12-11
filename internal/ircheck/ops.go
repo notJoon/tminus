@@ -11,7 +11,7 @@ import (
 var evalArity = map[ir.Op]int{
 	ir.OpAdd: 2, ir.OpSub: 2, ir.OpMul: 2, ir.OpQuo: 2, ir.OpNeg: 1,
 	ir.OpEq: 2, ir.OpNe: 2, ir.OpLt: 2, ir.OpLe: 2, ir.OpGt: 2, ir.OpGe: 2,
-	ir.OpNot: 1,
+	ir.OpCom: 1, ir.OpNot: 1,
 }
 
 func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) error {
@@ -31,7 +31,7 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 		if !isInt(args[0]) || !sameType(fc.prog, args[0], args[1]) || !sameType(fc.prog, args[0], dst) {
 			return fmt.Errorf("op %s requires matching integer operand and result types", op)
 		}
-	case ir.OpNeg:
+	case ir.OpNeg, ir.OpCom:
 		if !isInt(args[0]) || !sameType(fc.prog, args[0], dst) {
 			return fmt.Errorf("op %s requires matching integer operand and result type", op)
 		}

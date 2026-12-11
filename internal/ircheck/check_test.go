@@ -79,6 +79,16 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 		name   string
 		mutate func(d *lower.CoreDraft)
 	}{
+		{"array_elem", func(d *lower.CoreDraft) { d.Types = append(d.Types, ir.ArrayType{Elem: 90}) }},
+		{"named_method", func(d *lower.CoreDraft) {
+			d.Types = append(d.Types, ir.NamedType{Underlying: 0, Methods: []ir.FuncID{1}})
+		}},
+		{"receiver", func(d *lower.CoreDraft) { d.Funcs[1].Recv = &ir.Receiver{Type: 0, Ptr: true} }},
+		{"new_dst", func(d *lower.CoreDraft) { d.Funcs[1].Body[0] = ir.New{Dst: 0, Type: 0} }},
+		{"deref_int", func(d *lower.CoreDraft) { d.Funcs[1].Body[0] = ir.Load{Dst: 0, Src: ir.Deref{Ptr: ir.Const{Type: 0}}} }},
+		{"index_int", func(d *lower.CoreDraft) {
+			d.Funcs[1].Body[0] = ir.Load{Dst: 0, Src: ir.Index{Base: ir.Local{Local: 0}, Index: ir.Const{Type: 0}}}
+		}},
 		{"choose_outside_harness", func(d *lower.CoreDraft) {
 			d.Funcs[1].Body[0] = ir.Choose{Dst: 0}
 		}},

@@ -1,0 +1,65 @@
+{
+  "suite_name": "PR 6608 p/gnoswap/uint256/v1 core (live .gno AST)",
+  "package_dir": "${GNO_DIR}/examples/gno.land/p/gnoswap/uint256/v1",
+  "smt_defs": [
+    "(define-fun v256 ((a (Array Int Int))) Int (+ (select a 0) (* 18446744073709551616 (select a 1)) (* 340282366920938463463374607431768211456 (select a 2)) (* 6277101735386680763835789423207666416102355444464034512896 (select a 3))))",
+    "(define-fun bv256 ((a (Array Int Int))) (_ BitVec 256) (concat ((_ int2bv 64) (select a 3)) (concat ((_ int2bv 64) (select a 2)) (concat ((_ int2bv 64) (select a 1)) ((_ int2bv 64) (select a 0))))))",
+    "(define-fun T256 () Int 115792089237316195423570985008687907853269984665640564039457584007913129639936)",
+    "(define-fun s256 ((v Int)) Int (ite (< v 57896044618658097711785492504343953926634992332820282019728792003956564819968) v (- v 115792089237316195423570985008687907853269984665640564039457584007913129639936)))"
+  ],
+  "specs": [
+    {
+      "id": "U256_BIT_Not",
+      "description": "Not: z = 2^256 - 1 - x",
+      "decls": [
+        {
+          "name": "x",
+          "type": "*Uint"
+        },
+        {
+          "name": "z",
+          "type": "*Uint"
+        }
+      ],
+      "steps": [
+        {
+          "receiver": "z",
+          "call": "Uint.Not",
+          "args": [
+            "x"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(= (v256 post_z_elems_arr) (- (- T256 1) (v256 pre_x_elems_arr)))"
+      ]
+    },
+    {
+      "id": "U256_BIT_Not_wrong",
+      "description": "Not: z = 2^256 - 1 - x",
+      "decls": [
+        {
+          "name": "x",
+          "type": "*Uint"
+        },
+        {
+          "name": "z",
+          "type": "*Uint"
+        }
+      ],
+      "steps": [
+        {
+          "receiver": "z",
+          "call": "Uint.Not",
+          "args": [
+            "x"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(= (v256 post_z_elems_arr) (v256 pre_x_elems_arr))"
+      ],
+      "expect": "sat"
+    }
+  ]
+}

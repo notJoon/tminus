@@ -101,7 +101,7 @@ func TestPinnedUint256(t *testing.T) {
 			t.Fatalf("Not selected %v", names)
 		}
 		_, err = lower.Lower(pkg, &one)
-		if err == nil || !strings.Contains(err.Error(), "examples/gno.land/p/gnoswap/uint256/v1/bitwise.gno:45:6: func Not: method receivers") {
+		if err != nil {
 			t.Fatalf("Not lowering: %v", err)
 		}
 	}
@@ -120,4 +120,29 @@ func TestSelectTypedConstant(t *testing.T) {
 	if len(selected.Decls) != 2 || selected.Decls[0].Name() != "Word" || selected.Decls[1].Name() != "Constant" {
 		t.Fatalf("selected %v", selected.Decls)
 	}
+}
+
+func TestUintNotGolden(t *testing.T) {
+	dir := os.Getenv("GNO_DIR")
+	if dir == "" {
+		t.Skip("requires GNO_DIR")
+	}
+	head, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+	if err != nil || strings.TrimSpace(string(head)) != "6b2fedcdc1aeb7bbc4f99c3493cea309cddfd5fa" {
+		t.Skip("requires pinned uint256 revision")
+	}
+	t.Chdir("../..")
+	suite, err := frontend.LoadSuiteSpec("testdata/uint256/not.spec.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := suite.LoadPackage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft, err := lower.Lower(pkg, suite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkGolden(t, draft, "testdata/uint256/not.program.golden.json")
 }
