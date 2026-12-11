@@ -1,9 +1,15 @@
 package ir
 
-import "math/big"
+import (
+	"encoding/json"
+	"math/big"
+)
 
 // Place is an assignable location.
-type Place interface{ isPlace() }
+type Place interface {
+	isPlace()
+	json.Marshaler
+}
 
 type Local struct {
 	Local LocalID `json:"local"`
@@ -34,7 +40,10 @@ func (FieldOf) isPlace() {}
 func (Index) isPlace()   {}
 func (Deref) isPlace()   {}
 
-type Operand interface{ isOperand() }
+type Operand interface {
+	isOperand()
+	json.Marshaler
+}
 
 type Value struct {
 	ID ValueID `json:"id"`

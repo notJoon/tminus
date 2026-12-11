@@ -1,5 +1,7 @@
 package ir
 
+import "encoding/json"
+
 type Func struct {
 	Name    string      `json:"name"` // "F", "T.M", "init#1" or a harness spec ID
 	Recv    *Receiver   `json:"recv,omitempty"`
@@ -27,7 +29,10 @@ type LocalDecl struct {
 type Block []Stmt
 
 // Stmt is one IR command. Every variant embeds Origin.
-type Stmt interface{ origin() Origin }
+type Stmt interface {
+	origin() Origin
+	json.Marshaler
+}
 
 func (o Origin) origin() Origin { return o }
 

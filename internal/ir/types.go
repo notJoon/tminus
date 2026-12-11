@@ -1,7 +1,12 @@
 package ir
 
+import "encoding/json"
+
 // Type is one entry of the type table.
-type Type interface{ isType() }
+type Type interface {
+	isType()
+	json.Marshaler // each variant emits its kind tag, see json.go
+}
 
 type IntType struct {
 	Bits   int  `json:"bits"`
