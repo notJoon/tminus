@@ -56,6 +56,8 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 		}
 	}
 	all := make(map[types.Object]bool)
+	// Track seen declarations per spec so a skip_init spec does not suppress
+	// package init functions for a later spec that touches the same global.
 	for _, spec := range suite.Specs {
 		seen := make(map[types.Object]bool)
 		var visit func(types.Object)

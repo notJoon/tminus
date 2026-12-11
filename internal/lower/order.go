@@ -69,14 +69,7 @@ func (fb *funcBuilder) effects(e ast.Expr) exprEffects {
 		}
 		switch x := n.(type) {
 		case *ast.CallExpr:
-			var id *ast.Ident
-			switch fun := ast.Unparen(x.Fun).(type) {
-			case *ast.Ident:
-				id = fun
-			case *ast.SelectorExpr:
-				id = fun.Sel
-			}
-			if f, ok := info.Uses[id].(*types.Func); ok && f.Pkg() == fb.l.pkg.Pkg {
+			if f, _ := calleeFunc(info, x.Fun); f != nil && f.Pkg() == fb.l.pkg.Pkg {
 				fx.calls++
 			}
 		case *ast.UnaryExpr:
@@ -114,16 +107,29 @@ func (fb *funcBuilder) effects(e ast.Expr) exprEffects {
 // Each independent scalar read can observe any boundary between sibling calls.
 func (fb *funcBuilder) orderedOperands(es []ast.Expr) ([]ir.Operand, error) {
 	vals := make([]ir.Operand, len(es))
-	calls := make([]int, len(es))
-	reads := make([]bool, len(es))
+	var calls []int
+	var reads []bool
 	total := 0
 	if len(es) > 1 {
+		calls = make([]int, len(es))
+		reads = make([]bool, len(es))
 		for i, e := range es {
 			fx := fb.effects(e)
 			calls[i], reads[i] = fx.calls, fx.read
 			total += calls[i]
 		}
 	}
+	if total == 0 {
+		for i, e := range es {
+			v, err := fb.evalExpr(e)
+			if err != nil {
+				return nil, err
+			}
+			vals[i] = v
+		}
+		return vals, nil
+	}
+
 	slots := make(map[int]ir.Local)
 	for i, e := range es {
 		if !reads[i] || total == calls[i] {
@@ -152,7 +158,7 @@ func (fb *funcBuilder) orderedOperands(es []ast.Expr) ([]ir.Operand, error) {
 		}
 		slot := ir.Local{Local: fb.addSpecLocal("", fb.operandType(v))}
 		slots[i] = slot
-		fb.fn.Body = append(fb.fn.Body, ir.Assign{Origin: fb.origin(fb.l.spanOf(e)), Dst: slot, Src: v})
+		fb.emit(ir.Assign{Origin: fb.at(e), Dst: slot, Src: v})
 	}
 	for i, e := range es {
 		if _, ok := slots[i]; ok {
@@ -176,8 +182,8 @@ func (fb *funcBuilder) orderedOperands(es []ast.Expr) ([]ir.Operand, error) {
 				return nil, err
 			}
 			dst := fb.allocValue(fb.l.intern(ir.BoolType{}))
-			fb.fn.Body = append(fb.fn.Body, ir.Choose{Origin: fb.origin(fb.l.spanOf(read)), Dst: dst})
-			fb.emitIf(read, ir.Value{ID: dst}, ir.Block{ir.Assign{Origin: fb.origin(fb.l.spanOf(read)), Dst: slot, Src: v}}, nil)
+			fb.emit(ir.Choose{Origin: fb.at(read), Dst: dst})
+			fb.emitIf(read, ir.Value{ID: dst}, ir.Block{ir.Assign{Origin: fb.at(read), Dst: slot, Src: v}}, nil)
 		}
 	}
 	for i, e := range es {
@@ -270,10 +276,11 @@ func (fb *funcBuilder) callMayWrite(e ast.Expr, local types.Object) bool {
 		if info.Types[c.Fun].IsType() {
 			return true
 		}
-		if sel, ok := ast.Unparen(c.Fun).(*ast.SelectorExpr); ok && info.Selections[sel] != nil && info.Selections[sel].Kind() == types.MethodVal {
-			_, ptr := info.TypeOf(sel.X).Underlying().(*types.Pointer)
-			sig := info.Selections[sel].Obj().Type().(*types.Signature)
-			found = reaches(sel.X, sig.Recv().Type(), !ptr)
+		if _, sel := calleeFunc(info, c.Fun); sel != nil {
+			if s := info.Selections[sel]; s != nil && s.Kind() == types.MethodVal {
+				addr, _ := recvMode(info, sel)
+				found = reaches(sel.X, s.Obj().Type().(*types.Signature).Recv().Type(), addr)
+			}
 		}
 		for _, arg := range c.Args {
 			found = found || reaches(arg, info.TypeOf(arg), false)
