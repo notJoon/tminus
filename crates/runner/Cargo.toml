@@ -1,0 +1,8 @@
+[package]
+name = "runner"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dev-dependencies]
+z3 = "0.25.0"

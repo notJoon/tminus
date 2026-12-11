@@ -1,0 +1,15 @@
+[tools]
+go = "1.27"
+rust = { version = "1.100", components = "clippy,rustfmt" }
+
+[env]
+LIBRARY_PATH = "{{ exec(command='brew --prefix 2>/dev/null || echo /usr/local') }}/lib"
+
+[tasks.build]
+run = ["go build ./...", "cargo build --workspace"]
+
+[tasks.test]
+run = ["go test ./...", "cargo test --workspace"]
+
+[tasks.lint]
+run = ["go vet ./...", "cargo fmt --all --check", "cargo clippy --workspace --all-targets -- -D warnings"]
