@@ -17,9 +17,14 @@ run = ["go vet ./...", "cargo fmt --all --check", "cargo clippy --workspace --al
 [tasks.baseline]
 run = "cargo test -p runner --test baseline -- --ignored --nocapture"
 
-[tasks.exchange]
-run = [
-  "mkdir -p target",
-  "go run ./cmd/tminus-lower -spec testdata/exchange/exchange.spec.json > target/exchange.json",
-  "cargo run -q -p runner --bin tminus-verify -- target/exchange.json",
-]
+[tasks.e2e]
+# An unmatched glob stays literal, so tminus-lower fails on it.
+run = """
+set -eu
+mkdir -p target
+for spec in testdata/*/*.spec.json; do
+  out="target/$(basename "$spec" .spec.json).json"
+  go run ./cmd/tminus-lower -spec "$spec" > "$out"
+  cargo run -q -p runner --bin tminus-verify -- "$out"
+done
+"""

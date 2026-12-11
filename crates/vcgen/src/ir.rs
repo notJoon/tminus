@@ -398,6 +398,25 @@ pub enum TrapKind {
     Panic,
 }
 
+impl TrapKind {
+    /// Wire name, matching the serde names above and internal/ir.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TrapKind::Bounds => "bounds",
+            TrapKind::SliceBounds => "slice_bounds",
+            TrapKind::NilDeref => "nil_deref",
+            TrapKind::NilMapWrite => "nil_map_write",
+            TrapKind::DivZero => "div_zero",
+            TrapKind::Div64Overflow => "div64_overflow",
+            TrapKind::BitsCarry => "bits_carry",
+            TrapKind::NegativeShift => "negative_shift",
+            TrapKind::TypeAssert => "type_assert",
+            TrapKind::MakeBounds => "make_bounds",
+            TrapKind::Panic => "no_panic",
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Callee {
     pub kind: CalleeKind,

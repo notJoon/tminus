@@ -4,7 +4,7 @@ use num_bigint::BigInt;
 
 use crate::ir::{self, CalleeKind, Func, FuncId, Op, Operand, Place, Program, Stmt, Type, TypeId};
 use crate::state::{Frame, Val};
-use crate::term::{self, TermId, TermOp, TermTable, Ty};
+use crate::term::{self, TermId, TermOp, TermTable, Ty, int_range};
 use crate::{
     Assumption, Obligation, ObligationKind, Origin, RawId, RawSmt, VcError, VerificationConditions,
 };
@@ -37,11 +37,12 @@ pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationCondit
         assumptions: Vec::new(),
         obligations: Vec::new(),
         call_stack: Vec::new(),
+        choose_count: 0,
         true_term,
         false_term,
     };
 
-    let results = exec.run_func(spec.harness, Vec::new())?;
+    let (results, _) = exec.run_func(spec.harness, Vec::new(), true_term)?;
     if !results.is_empty() {
         return Err(VcError::InvalidIr(format!(
             "harness {} must not return values",
@@ -60,13 +61,14 @@ pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationCondit
 
 struct Executor<'a> {
     program: &'a Program,
-    /// Raw and Assert statements are only valid in this function.
+    /// Choose, Assume, Raw and Assert statements are only valid in this function.
     harness: FuncId,
     terms: TermTable,
     raws: Vec<RawSmt>,
     assumptions: Vec<Assumption>,
     obligations: Vec<Obligation>,
     call_stack: Vec<FuncId>,
+    choose_count: u32,
     true_term: TermId,
     false_term: TermId,
 }
@@ -74,6 +76,15 @@ struct Executor<'a> {
 impl<'a> Executor<'a> {
     fn intern(&mut self, op: TermOp, ty: Ty, args: Vec<TermId>) -> TermId {
         term::intern(&mut self.terms, op, ty, args)
+    }
+
+    /// Combines `term` with the path condition by `op`, or returns it on the trivial path.
+    fn under_path(&mut self, op: TermOp, path: TermId, term: TermId) -> TermId {
+        if path == self.true_term {
+            term
+        } else {
+            self.intern(op, Ty::Bool, vec![path, term])
+        }
     }
 
     /// Every TermId comes from `intern` on this table, so the index is in range.
@@ -92,7 +103,12 @@ impl<'a> Executor<'a> {
         }
     }
 
-    fn run_func(&mut self, func_id: FuncId, args: Vec<Val>) -> Result<Vec<Val>, VcError> {
+    fn run_func(
+        &mut self,
+        func_id: FuncId,
+        args: Vec<Val>,
+        path: TermId,
+    ) -> Result<(Vec<Val>, TermId), VcError> {
         if self.call_stack.contains(&func_id) {
             return Err(VcError::Unsupported("recursive function call".into()));
         }
@@ -126,8 +142,8 @@ impl<'a> Executor<'a> {
             func: func_id,
             locals,
             values: vec![None; func.values.len()],
-            call_guard: self.true_term,
-            path: self.true_term,
+            call_guard: path,
+            path,
             returned: self.false_term,
             panicked: self.false_term,
             broke: self.false_term,
@@ -147,7 +163,7 @@ impl<'a> Executor<'a> {
                 func.name
             )));
         }
-        Ok(frame.results)
+        Ok((frame.results, frame.path))
     }
 
     fn exec_block(
@@ -166,6 +182,16 @@ impl<'a> Executor<'a> {
     }
 
     fn exec_stmt(&mut self, func: &Func, frame: &mut Frame, stmt: &Stmt) -> Result<(), VcError> {
+        let harness_only = matches!(
+            stmt,
+            Stmt::Choose { .. } | Stmt::Raw { .. } | Stmt::Assume { .. } | Stmt::Assert { .. }
+        );
+        if harness_only && frame.func != self.harness {
+            return Err(VcError::InvalidIr(format!(
+                "{} statement outside harness",
+                stmt_name(stmt)
+            )));
+        }
         match stmt {
             Stmt::Assign { dst, src, .. } => {
                 let val = self.eval_operand(frame, src)?;
@@ -211,7 +237,8 @@ impl<'a> Executor<'a> {
                     .iter()
                     .map(|arg| self.eval_operand(frame, arg))
                     .collect::<Result<Vec<_>, _>>()?;
-                let results = self.run_func(callee.func, arg_vals)?;
+                let (results, path) = self.run_func(callee.func, arg_vals, frame.path)?;
+                frame.path = path;
                 if results.len() != dsts.len() {
                     return Err(VcError::InvalidIr(format!(
                         "call returned {} values into {} destinations",
@@ -225,15 +252,51 @@ impl<'a> Executor<'a> {
                 Ok(())
             }
 
+            Stmt::Choose {
+                origin,
+                dst,
+                max_cap,
+            } => {
+                if *max_cap != 0 {
+                    return Err(VcError::Unsupported("Choose max_cap for slices".into()));
+                }
+                let dst_ty = convert_type(self.program, *at(&func.values, dst.0, "ValueId")?)?;
+                // TODO: let the encoder name free symbols from TermOp::Var ids so vcgen and
+                // smtenc stop sharing a string namespace by convention.
+                // Leading '$' avoids collisions with Go identifiers and pre_*/post_* raw bindings.
+                let sym = format!("$choose_{}", self.choose_count);
+                self.choose_count += 1;
+                let var_tid = self.intern(TermOp::Var(sym), dst_ty.clone(), vec![]);
+
+                if let Ty::Int { bits, signed } = dst_ty {
+                    let (modulus, half) = int_range(bits)
+                        .ok_or_else(|| VcError::InvalidIr("zero-width integer type".into()))?;
+                    let (min, max) = if signed {
+                        (-&half, half - 1u8)
+                    } else {
+                        (BigInt::ZERO, modulus - 1u8)
+                    };
+                    let int_ty = Ty::Int { bits, signed };
+                    let min_tid = self.intern(TermOp::Int(min), int_ty.clone(), vec![]);
+                    let max_tid = self.intern(TermOp::Int(max), int_ty, vec![]);
+                    let lo = self.intern(TermOp::Le, Ty::Bool, vec![min_tid, var_tid]);
+                    let hi = self.intern(TermOp::Le, Ty::Bool, vec![var_tid, max_tid]);
+                    let domain = self.intern(TermOp::And, Ty::Bool, vec![lo, hi]);
+                    self.assumptions.push(Assumption {
+                        term: domain,
+                        origin: to_origin(frame.func, origin),
+                    });
+                }
+
+                set_value(frame, *dst, Val::Scalar(var_tid))
+            }
+
             Stmt::Raw {
                 origin,
                 dst,
                 text,
                 binds,
             } => {
-                if frame.func != self.harness {
-                    return Err(VcError::InvalidIr("Raw statement outside harness".into()));
-                }
                 let dst_ty = convert_type(self.program, *at(&func.values, dst.0, "ValueId")?)?;
                 let bind_terms = binds
                     .iter()
@@ -250,12 +313,38 @@ impl<'a> Executor<'a> {
                 set_value(frame, *dst, Val::Scalar(tid))
             }
 
-            Stmt::Assert { origin, cond } => {
-                if frame.func != self.harness {
-                    return Err(VcError::InvalidIr(
-                        "Assert statement outside harness".into(),
-                    ));
+            Stmt::Assume { origin, cond } => {
+                let term = self.eval_scalar(frame, cond)?;
+                if *self.term_ty(term) != Ty::Bool {
+                    return Err(VcError::InvalidIr("Assume condition is not Bool".into()));
                 }
+                let term = self.under_path(TermOp::Implies, frame.path, term);
+                self.assumptions.push(Assumption {
+                    term,
+                    origin: to_origin(frame.func, origin),
+                });
+                Ok(())
+            }
+
+            // TODO: once If and conditional Return land, model traps as panicked |= path and cond
+            // and derive guards from path, returned and panicked instead of narrowing path here.
+            Stmt::Trap { origin, trap, cond } => {
+                let cond_tid = self.eval_scalar(frame, cond)?;
+                if *self.term_ty(cond_tid) != Ty::Bool {
+                    return Err(VcError::InvalidIr("Trap condition is not Bool".into()));
+                }
+                let safe = self.intern(TermOp::Not, Ty::Bool, vec![cond_tid]);
+                self.obligations.push(Obligation {
+                    kind: ObligationKind::Trap(*trap),
+                    guard: frame.path,
+                    predicate: safe,
+                    origin: to_origin(frame.func, origin),
+                });
+                frame.path = self.under_path(TermOp::And, frame.path, safe);
+                Ok(())
+            }
+
+            Stmt::Assert { origin, cond } => {
                 let pred = self.eval_scalar(frame, cond)?;
                 if *self.term_ty(pred) != Ty::Bool {
                     return Err(VcError::InvalidIr("Assert condition is not Bool".into()));
@@ -298,6 +387,7 @@ impl<'a> Executor<'a> {
             Op::Add => (TermOp::Add, res_ty),
             Op::Sub => (TermOp::Sub, res_ty),
             Op::Mul => (TermOp::Mul, res_ty),
+            Op::Quo => (TermOp::Quo, res_ty),
             Op::Neg => (TermOp::Neg, res_ty),
             Op::Eq => (TermOp::Eq, Ty::Bool),
             Op::Ne => {
@@ -427,6 +517,32 @@ fn stmt_name(stmt: &Stmt) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn later_assumption_cannot_hide_an_earlier_trap() {
+        let mut program: ir::Program = serde_json::from_str(include_str!(
+            "../../../testdata/quotient/quotient.program.golden.json"
+        ))
+        .unwrap();
+        let spec = &program.specs[2];
+        let body = &mut program.funcs[spec.harness.0 as usize].body;
+        let Stmt::Assert { origin, .. } = body.pop().unwrap() else {
+            panic!("expected final postcondition");
+        };
+        body.push(Stmt::Assume {
+            origin,
+            cond: Operand::Const {
+                ty: ir::TypeId(1),
+                int: None,
+                bool: false,
+            },
+        });
+        let vc = generate(&program, spec).unwrap();
+        let assumption = vc.assumptions.last().unwrap().term;
+        let term = &vc.terms[assumption.0 as usize];
+        assert_eq!(term.op, TermOp::Implies);
+        assert_eq!(term.args[0], vc.obligations[0].predicate);
+    }
 
     #[test]
     fn generates_vc_for_exchange_golden() {

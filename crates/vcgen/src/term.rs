@@ -16,6 +16,13 @@ pub fn intern(terms: &mut TermTable, op: TermOp, ty: Ty, args: Vec<TermId>) -> T
     TermId(idx as u32)
 }
 
+/// Modulus 2^bits and half range 2^(bits-1) of an integer width, or None for width 0.
+pub fn int_range(bits: u16) -> Option<(BigInt, BigInt)> {
+    let bits = usize::from(bits.checked_sub(1)?);
+    let half = BigInt::from(1u8) << bits;
+    Some((&half << 1u8, half))
+}
+
 /// Equality key is op, type and children. Origins live on obligations.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Term {

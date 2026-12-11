@@ -31,6 +31,8 @@ pub struct Bounds {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EncoderConfig {
     pub use_bounds: bool,
+    /// When false, trap obligations are generated but left out of the query.
+    pub check_safety: bool,
 }
 
 #[derive(Debug)]

@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::fmt::Write;
 
 use num_bigint::{BigInt, Sign};
-use vcgen::term::{Term, TermId, TermOp, Ty};
-use vcgen::{AssumptionId, ObligationId, RawId, VerificationConditions};
+use vcgen::term::{self, Term, TermId, TermOp, Ty};
+use vcgen::{AssumptionId, ObligationId, ObligationKind, RawId, VerificationConditions};
 
 use crate::{EncodeError, Encoder, EncoderConfig, Repr, SmtQuery};
 
@@ -29,7 +29,12 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut ob_exprs = Vec::with_capacity(vc.obligations.len());
-    for ob in &vc.obligations {
+    let mut included_obligations = Vec::with_capacity(vc.obligations.len());
+    for (idx, ob) in vc.obligations.iter().enumerate() {
+        // Unchecked queries skip traps and keep model bounds and postconditions.
+        if !config.check_safety && matches!(ob.kind, ObligationKind::Trap(_)) {
+            continue;
+        }
         let pred = state.encode_term(ob.predicate)?;
         if matches!(state.term_at(ob.guard)?.op, TermOp::Bool(true)) {
             ob_exprs.push(pred);
@@ -37,10 +42,11 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
             let guard = state.encode_term(ob.guard)?;
             ob_exprs.push(format!("(=> {guard} {pred})"));
         }
+        included_obligations.push(ObligationId(idx as u32));
     }
 
-    // Declarations come first because raw encoding appends define-funs while
-    // the asserts above are built.
+    // Declarations come first because term encoding appends declare-consts and
+    // define-funs while the asserts above are built.
     let mut body = String::new();
     for decl in &state.enc.decls {
         writeln!(body, "{decl}").unwrap();
@@ -54,9 +60,7 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
         spec: vc.spec.clone(),
         logic: "ALL".into(),
         body,
-        obligations: (0..vc.obligations.len())
-            .map(|i| ObligationId(i as u32))
-            .collect(),
+        obligations: included_obligations,
         assumptions: (0..vc.assumptions.len())
             .map(|i| AssumptionId(i as u32))
             .collect(),
@@ -79,6 +83,8 @@ impl<'a> EncodeState<'a> {
             .ok_or_else(|| EncodeError::InvalidVc(format!("TermId {} out of range", id.0)))
     }
 
+    /// TODO: name shared inner terms with define-fun. Path guards are pasted inline,
+    /// so query text grows quadratically with the number of traps on a path.
     fn encode_term(&mut self, id: TermId) -> Result<String, EncodeError> {
         if let Some(cached) = self.enc.memo.get(&(id, Repr::Natural)) {
             return Ok(cached.clone());
@@ -88,6 +94,7 @@ impl<'a> EncodeState<'a> {
         let expr = match &term.op {
             TermOp::Int(n) => encode_int_literal(n, &term.ty)?,
             TermOp::Bool(b) => b.to_string(),
+            TermOp::Var(name) => self.encode_var(name, &term.ty)?,
 
             TermOp::Not => {
                 let [a] = self.encode_fixed::<1>(&term.args)?;
@@ -115,6 +122,18 @@ impl<'a> EncodeState<'a> {
                 wrap_for_type(expr, &term.ty)?
             }
 
+            // Go integer division truncates toward zero before wrapping at the type width.
+            TermOp::Quo => {
+                let [a, b] = self.encode_fixed::<2>(&term.args)?;
+                let trunc = match &term.ty {
+                    Ty::Int { signed: false, .. } => format!("(div {a} {b})"),
+                    _ => format!(
+                        "(let ((a {a}) (b {b})) (ite (= (< a 0) (< b 0)) (div (abs a) (abs b)) (- (div (abs a) (abs b)))))"
+                    ),
+                };
+                wrap_for_type(trunc, &term.ty)?
+            }
+
             TermOp::Raw(raw_id) => self.encode_raw(*raw_id, &term.args)?,
 
             other => return Err(EncodeError::Unsupported(format!("term op {other:?}"))),
@@ -122,6 +141,18 @@ impl<'a> EncodeState<'a> {
 
         self.enc.memo.insert((id, Repr::Natural), expr.clone());
         Ok(expr)
+    }
+
+    fn encode_var(&mut self, name: &str, ty: &Ty) -> Result<String, EncodeError> {
+        if !is_valid_smt_ident(name) {
+            return Err(EncodeError::InvalidBindingName(name.to_owned()));
+        }
+        // The term memo encodes each Var once, so it is declared once.
+        let sort = smt_sort(ty)?;
+        self.enc
+            .decls
+            .push(format!("(declare-const {name} {sort})"));
+        Ok(name.to_owned())
     }
 
     fn encode_many(&mut self, args: &[TermId]) -> Result<Vec<String>, EncodeError> {
@@ -226,12 +257,7 @@ fn format_bigint(n: &BigInt) -> String {
 
 /// Returns 2^bits and 2^(bits-1), the modulus and half range of a `bits` wide integer.
 fn int_range(bits: u16) -> Result<(BigInt, BigInt), EncodeError> {
-    if bits == 0 {
-        return Err(EncodeError::InvalidVc("zero-width integer type".into()));
-    }
-    let modulus = BigInt::from(1u8) << usize::from(bits);
-    let half = BigInt::from(1u8) << usize::from(bits - 1);
-    Ok((modulus, half))
+    term::int_range(bits).ok_or_else(|| EncodeError::InvalidVc("zero-width integer type".into()))
 }
 
 fn encode_int_literal(n: &BigInt, ty: &Ty) -> Result<String, EncodeError> {
@@ -314,7 +340,10 @@ mod tests {
 
     use super::*;
 
-    const CFG: EncoderConfig = EncoderConfig { use_bounds: false };
+    const CFG: EncoderConfig = EncoderConfig {
+        use_bounds: false,
+        check_safety: true,
+    };
     const I64: Ty = Ty::Int {
         bits: 64,
         signed: true,
@@ -401,5 +430,100 @@ mod tests {
                 name: "post_r".into()
             }
         );
+    }
+
+    #[test]
+    fn signed_64_bit_quo_truncates_toward_zero_and_wraps_min_over_neg_one() {
+        for (lhs, rhs, expected) in [
+            (-7, 2, -3),
+            (7, -2, -3),
+            (-7, -2, 3),
+            (i64::MIN, -1, i64::MIN),
+        ] {
+            let mut terms = TermTable::new();
+            let t_true = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+            let a = int(&mut terms, lhs);
+            let b = int(&mut terms, rhs);
+            let q = intern(&mut terms, TermOp::Quo, I64, vec![a, b]);
+            let want = int(&mut terms, expected);
+            let eq = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![q, want]);
+
+            let vc = VerificationConditions {
+                spec: format!("quo_{lhs}_{rhs}"),
+                terms,
+                raws: vec![],
+                assumptions: vec![],
+                obligations: vec![post(t_true, eq)],
+            };
+            let query = encode(&vc, CFG).unwrap();
+            let solver = z3::Solver::new_for_logic("ALL").unwrap();
+            solver
+                .load_smtlib2(format!("(set-logic ALL)\n{}", query.body))
+                .unwrap();
+            assert_eq!(
+                solver.check(),
+                z3::SatResult::Unsat,
+                "failed quotient assertion {lhs} / {rhs} == {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn nested_quotients_encode_each_operand_once() {
+        let mut terms = TermTable::new();
+        let vars = ["arg_x", "arg_y", "arg_z", "arg_w"]
+            .map(|name| intern(&mut terms, TermOp::Var(name.into()), I64, vec![]));
+        let quotient = vars[1..].iter().fold(vars[0], |lhs, &rhs| {
+            intern(&mut terms, TermOp::Quo, I64, vec![lhs, rhs])
+        });
+        let zero = int(&mut terms, 0);
+        let pred = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![quotient, zero]);
+        let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+        let vc = VerificationConditions {
+            spec: "nested".into(),
+            terms,
+            raws: vec![],
+            assumptions: vec![],
+            obligations: vec![post(guard, pred)],
+        };
+        let query = encode(&vc, CFG).unwrap();
+        let assertion = query.body.lines().last().unwrap();
+        for name in ["arg_x", "arg_y", "arg_z", "arg_w"] {
+            assert_eq!(assertion.matches(name).count(), 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn check_safety_false_excludes_trap_obligations_from_query() {
+        let mut terms = TermTable::new();
+        let t_true = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+        let t_false = intern(&mut terms, TermOp::Bool(false), Ty::Bool, vec![]);
+        let trap_ob = Obligation {
+            kind: ObligationKind::Trap(vcgen::ir::TrapKind::DivZero),
+            guard: t_true,
+            predicate: t_false,
+            origin: dummy_origin(),
+        };
+
+        let vc = VerificationConditions {
+            spec: "unchecked".into(),
+            terms,
+            raws: vec![],
+            assumptions: vec![],
+            obligations: vec![
+                trap_ob,
+                post(t_true, t_true),
+                Obligation {
+                    kind: ObligationKind::LoopExhaustion,
+                    ..post(t_true, t_false)
+                },
+            ],
+        };
+        let unchecked = EncoderConfig {
+            check_safety: false,
+            ..CFG
+        };
+        let query = encode(&vc, unchecked).unwrap();
+        assert_eq!(query.obligations, vec![ObligationId(1), ObligationId(2)]);
     }
 }

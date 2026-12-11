@@ -320,7 +320,10 @@ mod tests {
             obligations: vec![ObligationId(0)],
             assumptions: vec![AssumptionId(1)],
             raws: vec![RawId(0)],
-            config: EncoderConfig { use_bounds: true },
+            config: EncoderConfig {
+                use_bounds: true,
+                check_safety: true,
+            },
         };
         let outcome = run(&ok_query, Expect::Unsat, TEST_TIMEOUT);
         assert_eq!(outcome.verdict, Verdict::Unsat);
@@ -333,7 +336,10 @@ mod tests {
             obligations: vec![],
             assumptions: vec![],
             raws: vec![],
-            config: EncoderConfig { use_bounds: false },
+            config: EncoderConfig {
+                use_bounds: false,
+                check_safety: true,
+            },
         };
         let restricted = run(&restricted_query, Expect::Sat, TEST_TIMEOUT);
         assert!(!restricted.raw_smt);

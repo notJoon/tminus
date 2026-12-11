@@ -17,7 +17,10 @@ fn verifies_exchange_golden_end_to_end() {
     let program: Program = serde_json::from_str(raw).unwrap();
     assert_eq!(program.specs.len(), 2);
 
-    let cfg = EncoderConfig { use_bounds: false };
+    let cfg = EncoderConfig {
+        use_bounds: false,
+        check_safety: true,
+    };
     let timeout = Duration::from_secs(5);
 
     let vc_ok = generate(&program, &program.specs[0]).unwrap();
