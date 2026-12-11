@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::env;
 use std::fs;
-use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -22,13 +21,9 @@ struct SpecReport {
 
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let (path, source_root) = match args.as_slice() {
-        [path] if path != "--source-root" => (path, Path::new(".")),
-        [flag, root, path] if flag == "--source-root" => (path, Path::new(root)),
-        _ => {
-            eprintln!("usage: tminus-verify [--source-root <dir>] <program.json>");
-            return ExitCode::FAILURE;
-        }
+    let [path] = args.as_slice() else {
+        eprintln!("usage: tminus-verify <program.json>");
+        return ExitCode::FAILURE;
     };
 
     let raw = match fs::read_to_string(path) {
@@ -59,23 +54,6 @@ fn main() -> ExitCode {
         }
     }
 
-    // TODO: record line and column in ir.Span at lowering, where token.FileSet already
-    // has them, and drop --source-root and this source read.
-    let sources: Vec<Option<Vec<u8>>> = program
-        .files
-        .iter()
-        .map(|f| {
-            let path = source_root.join(&f.path);
-            match fs::read(&path) {
-                Ok(bytes) => Some(bytes),
-                Err(err) => {
-                    eprintln!("warning: read {}: {err}", path.display());
-                    None
-                }
-            }
-        })
-        .collect();
-
     let mut rows = Vec::with_capacity(program.specs.len());
     let mut all_passed = true;
 
@@ -98,12 +76,8 @@ fn main() -> ExitCode {
                 if !passed {
                     all_passed = false;
                 }
-                let obligations = format_obligations(
-                    &program.files,
-                    &sources,
-                    &vc.obligations,
-                    &outcome.obligations,
-                );
+                let obligations =
+                    format_obligations(&program.files, &vc.obligations, &outcome.obligations);
                 rows.push(SpecReport {
                     spec: spec.id.clone(),
                     expect: exp_str,
@@ -162,7 +136,6 @@ fn main() -> ExitCode {
 
 fn format_obligations(
     files: &[File],
-    sources: &[Option<Vec<u8>>],
     all: &[Obligation],
     included: &[ObligationId],
 ) -> Vec<String> {
@@ -172,7 +145,7 @@ fn format_obligations(
             continue;
         }
         let kind = obligation_kind_label(ob.kind);
-        let loc = format_origin_location(files, sources, &ob.origin);
+        let loc = format_origin_location(files, &ob.origin);
         let excluded = if included.contains(&ObligationId(idx as u32)) {
             ""
         } else {
@@ -193,9 +166,9 @@ fn obligation_kind_label(kind: ObligationKind) -> &'static str {
     }
 }
 
-fn format_origin_location(files: &[File], sources: &[Option<Vec<u8>>], origin: &Origin) -> String {
+fn format_origin_location(files: &[File], origin: &Origin) -> String {
     if let Some(span) = origin.span {
-        return format_span(files, sources, span);
+        return format_span(files, span);
     }
     if let Some(spec) = &origin.spec {
         return format!("{}:{}", spec.spec, spec.field);
@@ -203,28 +176,13 @@ fn format_origin_location(files: &[File], sources: &[Option<Vec<u8>>], origin: &
     format!("func#{}@stmt#{}", origin.func.0, origin.stmt.0)
 }
 
-fn format_span(files: &[File], sources: &[Option<Vec<u8>>], span: Span) -> String {
+fn format_span(files: &[File], span: Span) -> String {
     let idx = span.file.0 as usize;
     let path = files
         .get(idx)
         .map(|f| f.path.as_str())
         .unwrap_or("<unknown>");
-    if let Some(Some(bytes)) = sources.get(idx)
-        && let Some((line, col)) = byte_offset_to_line_col(bytes, span.start as usize)
-    {
-        return format!("{path}:{line}:{col}");
-    }
-    format!("{path}:{}..{}", span.start, span.end)
-}
-
-fn byte_offset_to_line_col(bytes: &[u8], offset: usize) -> Option<(usize, usize)> {
-    let before = bytes.get(..offset)?;
-    let line = before.iter().filter(|&&b| b == b'\n').count() + 1;
-    let line_start = before
-        .iter()
-        .rposition(|&b| b == b'\n')
-        .map_or(0, |i| i + 1);
-    Some((line, offset - line_start + 1))
+    format!("{path}:{}:{}", span.line, span.col)
 }
 
 fn expect_label(e: Expect) -> &'static str {

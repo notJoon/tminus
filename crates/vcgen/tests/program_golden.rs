@@ -57,6 +57,7 @@ fn reads_go_program() {
     };
     assert_eq!(origin.stmt, StmtId(0));
     let span = origin.span.unwrap();
+    assert_eq!((span.line, span.col), (2, 5));
     assert_eq!((span.file.0, span.start, span.end), (1, 17, 29));
     assert_eq!(program.files[span.file.0 as usize].path, "wide.go");
     assert_eq!(wide, "36893488147419103232");

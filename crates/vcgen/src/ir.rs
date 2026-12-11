@@ -45,6 +45,8 @@ pub struct Span {
     pub file: FileId,
     pub start: u32,
     pub end: u32,
+    pub line: u32,
+    pub col: u32,
 }
 
 #[derive(Clone, Debug, Deserialize)]

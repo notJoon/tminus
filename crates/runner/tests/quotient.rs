@@ -116,8 +116,6 @@ fn tminus_verify_rejects_empty_specs_and_prints_obligation_locations() {
     let golden_path = repo_root().join("testdata/quotient/quotient.program.golden.json");
     let ok = Command::new(bin)
         .current_dir(std::env::temp_dir())
-        .arg("--source-root")
-        .arg(repo_root())
         .arg(&golden_path)
         .output()
         .unwrap();
@@ -158,17 +156,8 @@ fn tminus_verify_rejects_empty_specs_and_prints_obligation_locations() {
         .unwrap();
     let _ = std::fs::remove_file(&missing_path);
     assert!(fallback_out.status.success());
-    let warnings = String::from_utf8_lossy(&fallback_out.stderr);
-    assert_eq!(
-        warnings
-            .lines()
-            .filter(|line| line.contains("missing/quotient.go"))
-            .count(),
-        1
-    );
-    let fallback_stdout = String::from_utf8_lossy(&fallback_out.stdout);
+    assert!(fallback_out.stderr.is_empty());
     assert!(
-        fallback_stdout.contains("div_zero missing/quotient.go:171..177"),
-        "expected byte-range fallback when source cannot be read:\n{fallback_stdout}"
+        String::from_utf8_lossy(&fallback_out.stdout).contains("div_zero missing/quotient.go:6:9")
     );
 }
