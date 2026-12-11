@@ -34,11 +34,9 @@ func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*CoreDraft, e
 		pkg:       pkg,
 		fileIDs:   make(map[*token.File]ir.FileID, len(pkg.Files)),
 		funcByKey: make(map[string]ir.FuncID),
-		int64ID:   -1,
-		boolID:    -1,
+		typeIDs:   make(map[ir.Type]ir.TypeID),
 	}
 	l.prog.Version = ir.Version
-	l.prog.GlobalInit = 0
 	l.prog.Funcs = append(l.prog.Funcs, ir.Func{Name: "global_init"})
 
 	for _, af := range pkg.Files {
@@ -77,24 +75,19 @@ type lowerer struct {
 	prog      ir.Program
 	fileIDs   map[*token.File]ir.FileID
 	funcByKey map[string]ir.FuncID
-	int64ID   ir.TypeID
-	boolID    ir.TypeID
+	// typeIDs holds scalar types only. StructType and InterfaceType hold
+	// slices and would panic as map keys.
+	typeIDs map[ir.Type]ir.TypeID
 }
 
-func (l *lowerer) internInt64() ir.TypeID {
-	if l.int64ID < 0 {
-		l.int64ID = ir.TypeID(len(l.prog.Types))
-		l.prog.Types = append(l.prog.Types, ir.IntType{Bits: 64, Signed: true})
+func (l *lowerer) intern(t ir.Type) ir.TypeID {
+	if id, ok := l.typeIDs[t]; ok {
+		return id
 	}
-	return l.int64ID
-}
-
-func (l *lowerer) internBool() ir.TypeID {
-	if l.boolID < 0 {
-		l.boolID = ir.TypeID(len(l.prog.Types))
-		l.prog.Types = append(l.prog.Types, ir.BoolType{})
-	}
-	return l.boolID
+	id := ir.TypeID(len(l.prog.Types))
+	l.prog.Types = append(l.prog.Types, t)
+	l.typeIDs[t] = id
+	return id
 }
 
 func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
@@ -104,15 +97,16 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 	}
 	switch basic.Kind() {
 	case types.Int, types.Int64:
-		return l.internInt64(), nil
+		return l.intern(ir.IntType{Bits: 64, Signed: true}), nil
 	case types.Bool:
-		return l.internBool(), nil
+		return l.intern(ir.BoolType{}), nil
 	default:
 		return 0, fmt.Errorf("unsupported Go basic type %s", basic)
 	}
 }
 
-func (l *lowerer) spanOf(pos, end token.Pos) *ir.Span {
+func (l *lowerer) spanOf(n ast.Node) *ir.Span {
+	pos, end := n.Pos(), n.End()
 	tf := l.pkg.Fset.File(pos)
 	if tf == nil {
 		return nil
@@ -145,14 +139,8 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl) error {
 	if name == "init" {
 		return errors.New("package init functions are not supported yet")
 	}
-	if decl.Type.TypeParams != nil && decl.Type.TypeParams.NumFields() > 0 {
-		return fmt.Errorf("func %s: type parameters are not supported", name)
-	}
 	if decl.Body == nil {
 		return fmt.Errorf("func %s: bodyless functions are not supported", name)
-	}
-	if _, exists := l.funcByKey[name]; exists {
-		return fmt.Errorf("duplicate function %s", name)
 	}
 
 	obj, ok := l.pkg.Info.Defs[decl.Name].(*types.Func)
@@ -160,53 +148,38 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl) error {
 		return fmt.Errorf("func %s: missing type info", name)
 	}
 	sig := obj.Type().(*types.Signature)
+	if sig.TypeParams().Len() > 0 {
+		return fmt.Errorf("func %s: type parameters are not supported", name)
+	}
 	if sig.Variadic() {
 		return fmt.Errorf("func %s: variadic parameters are not supported", name)
 	}
 
-	fb := &funcBuilder{
-		l:      l,
-		locals: make(map[*types.Var]ir.LocalID),
-		fn: ir.Func{
-			Name:    name,
-			Params:  []ir.LocalID{},
-			Results: []ir.TypeID{},
-			Locals:  []ir.LocalDecl{},
-			Values:  []ir.TypeID{},
-			Body:    ir.Block{},
-			Span:    l.spanOf(decl.Pos(), decl.End()),
-		},
-	}
+	fb := l.newFuncBuilder(name, l.spanOf(decl))
 
-	if decl.Type.Params != nil {
-		for _, field := range decl.Type.Params.List {
-			if len(field.Names) == 0 {
-				return fmt.Errorf("func %s: unnamed parameters are not supported yet", name)
+	for _, field := range decl.Type.Params.List {
+		if len(field.Names) == 0 {
+			return fmt.Errorf("func %s: unnamed parameters are not supported yet", name)
+		}
+		for _, ident := range field.Names {
+			v, ok := l.pkg.Info.Defs[ident].(*types.Var)
+			if !ok {
+				return fmt.Errorf("func %s: missing parameter symbol %s", name, ident.Name)
 			}
-			for _, ident := range field.Names {
-				v, ok := l.pkg.Info.Defs[ident].(*types.Var)
-				if !ok {
-					return fmt.Errorf("func %s: missing parameter symbol %s", name, ident.Name)
-				}
-				locID, err := fb.addLocal(v, l.spanOf(ident.Pos(), ident.End()))
-				if err != nil {
-					return err
-				}
-				fb.fn.Params = append(fb.fn.Params, locID)
+			locID, err := fb.addLocal(v, l.spanOf(ident))
+			if err != nil {
+				return err
 			}
+			fb.fn.Params = append(fb.fn.Params, locID)
 		}
 	}
 
-	if decl.Type.Results != nil {
-		for _, field := range decl.Type.Results.List {
-			if len(field.Names) > 0 {
-				return fmt.Errorf("func %s: named result parameters are not supported yet", name)
-			}
+	for i := range sig.Results().Len() {
+		r := sig.Results().At(i)
+		if r.Name() != "" {
+			return fmt.Errorf("func %s: named result parameters are not supported yet", name)
 		}
-	}
-	results := sig.Results()
-	for i := 0; i < results.Len(); i++ {
-		tyID, err := l.lowerType(results.At(i).Type())
+		tyID, err := l.lowerType(r.Type())
 		if err != nil {
 			return fmt.Errorf("func %s result %d: %w", name, i, err)
 		}
@@ -238,10 +211,45 @@ type funcBuilder struct {
 	nextStmt ir.StmtID
 }
 
+func (l *lowerer) newFuncBuilder(name string, span *ir.Span) *funcBuilder {
+	return &funcBuilder{
+		l:      l,
+		locals: make(map[*types.Var]ir.LocalID),
+		fn: ir.Func{
+			Name:    name,
+			Params:  []ir.LocalID{},
+			Results: []ir.TypeID{},
+			Locals:  []ir.LocalDecl{},
+			Values:  []ir.TypeID{},
+			Body:    ir.Block{},
+			Span:    span,
+		},
+	}
+}
+
 func (fb *funcBuilder) origin(span *ir.Span) ir.Origin {
 	id := fb.nextStmt
 	fb.nextStmt++
 	return ir.Origin{Stmt: id, Span: span}
+}
+
+func (fb *funcBuilder) specOrigin(specID, field string) ir.Origin {
+	o := fb.origin(nil)
+	o.Spec = &ir.SpecPath{Spec: specID, Field: field}
+	return o
+}
+
+// emitEval appends an Eval of op over args and returns its result value.
+func (fb *funcBuilder) emitEval(n ast.Node, op ir.Op, ty ir.TypeID, args ...ir.Operand) ir.Operand {
+	dst := fb.allocValue(ty)
+	fb.fn.Body = append(fb.fn.Body, ir.Eval{
+		Origin: fb.origin(fb.l.spanOf(n)),
+		Dst:    dst,
+		Op:     op,
+		Args:   args,
+		Type:   ty,
+	})
+	return ir.Value{ID: dst}
 }
 
 func (fb *funcBuilder) addLocal(v *types.Var, span *ir.Span) (ir.LocalID, error) {
@@ -293,7 +301,7 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 			rhsOps[i] = op
 		}
 
-		stmtSpan := fb.l.spanOf(s.Pos(), s.End())
+		stmtSpan := fb.l.spanOf(s)
 		for i, lhs := range s.Lhs {
 			ident, ok := lhs.(*ast.Ident)
 			if !ok {
@@ -303,31 +311,17 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 				continue
 			}
 
+			// Defs holds a Var only for names this := newly declares. Redeclared
+			// names and plain = targets resolve through Uses.
 			var locID ir.LocalID
-			if s.Tok == token.DEFINE {
-				if defObj := fb.l.pkg.Info.Defs[ident]; defObj != nil {
-					v, ok := defObj.(*types.Var)
-					if !ok {
-						return fmt.Errorf("unexpected definition object %T for %s", defObj, ident.Name)
-					}
-					var err error
-					locID, err = fb.addLocal(v, fb.l.spanOf(ident.Pos(), ident.End()))
-					if err != nil {
-						return err
-					}
-				} else {
-					var err error
-					locID, err = fb.lookupLocal(ident)
-					if err != nil {
-						return err
-					}
-				}
+			var err error
+			if v, ok := fb.l.pkg.Info.Defs[ident].(*types.Var); ok {
+				locID, err = fb.addLocal(v, fb.l.spanOf(ident))
 			} else {
-				var err error
 				locID, err = fb.lookupLocal(ident)
-				if err != nil {
-					return err
-				}
+			}
+			if err != nil {
+				return err
 			}
 
 			fb.fn.Body = append(fb.fn.Body, ir.Assign{
@@ -351,7 +345,7 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 			vals[i] = op
 		}
 		fb.fn.Body = append(fb.fn.Body, ir.Return{
-			Origin: fb.origin(fb.l.spanOf(s.Pos(), s.End())),
+			Origin: fb.origin(fb.l.spanOf(s)),
 			Vals:   vals,
 		})
 		return nil
@@ -402,7 +396,7 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 		}
 		dst := fb.allocValue(tyID)
 		fb.fn.Body = append(fb.fn.Body, ir.Load{
-			Origin: fb.origin(fb.l.spanOf(e.Pos(), e.End())),
+			Origin: fb.origin(fb.l.spanOf(e)),
 			Dst:    dst,
 			Src:    ir.Local{Local: locID},
 		})
@@ -421,15 +415,7 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 		if err != nil {
 			return nil, err
 		}
-		dst := fb.allocValue(tyID)
-		fb.fn.Body = append(fb.fn.Body, ir.Eval{
-			Origin: fb.origin(fb.l.spanOf(e.Pos(), e.End())),
-			Dst:    dst,
-			Op:     op,
-			Args:   []ir.Operand{lhs, rhs},
-			Type:   tyID,
-		})
-		return ir.Value{ID: dst}, nil
+		return fb.emitEval(e, op, tyID, lhs, rhs), nil
 
 	case *ast.UnaryExpr:
 		if e.Op == token.ADD {
@@ -443,15 +429,7 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 		if err != nil {
 			return nil, err
 		}
-		dst := fb.allocValue(tyID)
-		fb.fn.Body = append(fb.fn.Body, ir.Eval{
-			Origin: fb.origin(fb.l.spanOf(e.Pos(), e.End())),
-			Dst:    dst,
-			Op:     op,
-			Args:   []ir.Operand{arg},
-			Type:   tyID,
-		})
-		return ir.Value{ID: dst}, nil
+		return fb.emitEval(e, op, tyID, arg), nil
 
 	default:
 		return nil, fmt.Errorf("unsupported Go expression %T", expr)
@@ -560,31 +538,11 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec) error {
 		loopFuel = 34
 	}
 
-	fn := ir.Func{
-		Name:    spec.ID,
-		Params:  []ir.LocalID{},
-		Results: []ir.TypeID{},
-		Locals:  []ir.LocalDecl{},
-		Values:  []ir.TypeID{},
-		Body:    ir.Block{},
-	}
-	var nextStmt ir.StmtID
-	allocVal := func(ty ir.TypeID) ir.ValueID {
-		id := ir.ValueID(len(fn.Values))
-		fn.Values = append(fn.Values, ty)
-		return id
-	}
-	specOrigin := func(field string) ir.Origin {
-		id := nextStmt
-		nextStmt++
-		return ir.Origin{
-			Stmt: id,
-			Spec: &ir.SpecPath{Spec: spec.ID, Field: field},
-		}
-	}
+	fb := l.newFuncBuilder(spec.ID, nil)
 
-	var returnOrder []string
-	returnVals := make(map[string]ir.ValueID)
+	// binds is shared by every postcondition Raw and never mutated after the steps loop.
+	var binds []ir.Bind
+	bound := make(map[string]bool)
 
 	for i, step := range spec.Steps {
 		if err := validateSupportedStep(spec.ID, i, &step); err != nil {
@@ -605,58 +563,54 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec) error {
 
 		dsts := make([]ir.ValueID, len(calleeFn.Results))
 		for rIdx, resTy := range calleeFn.Results {
-			v := allocVal(resTy)
+			v := fb.allocValue(resTy)
 			dsts[rIdx] = v
 			if rIdx < len(step.Returns) {
 				rName := step.Returns[rIdx]
 				if rName != "" && rName != "_" {
-					if _, dup := returnVals[rName]; dup {
+					if bound[rName] {
 						return fmt.Errorf("spec %s steps[%d]: duplicate return binding %q", spec.ID, i, rName)
 					}
-					returnVals[rName] = v
-					returnOrder = append(returnOrder, rName)
+					bound[rName] = true
+					binds = append(binds, ir.Bind{Name: "post_" + rName, Val: ir.Value{ID: v}})
 				}
 			}
 		}
 
-		fn.Body = append(fn.Body, ir.Call{
-			Origin: specOrigin(fmt.Sprintf("steps[%d]", i)),
+		fb.fn.Body = append(fb.fn.Body, ir.Call{
+			Origin: fb.specOrigin(spec.ID, fmt.Sprintf("steps[%d]", i)),
 			Dsts:   dsts,
 			Callee: ir.Callee{Kind: ir.CalleeFunc, Func: calleeID},
 			Args:   []ir.Operand{},
 		})
 	}
 
-	boolTy := l.internBool()
+	if binds == nil {
+		binds = []ir.Bind{}
+	}
+	boolTy := l.intern(ir.BoolType{})
 	for j, post := range spec.Postconditions {
 		if strings.TrimSpace(post) == "" {
 			return fmt.Errorf("spec %s postconditions[%d]: empty postcondition", spec.ID, j)
 		}
-		binds := make([]ir.Bind, 0, len(returnOrder))
-		for _, rName := range returnOrder {
-			binds = append(binds, ir.Bind{
-				Name: "post_" + rName,
-				Val:  ir.Value{ID: returnVals[rName]},
-			})
-		}
 		field := fmt.Sprintf("postconditions[%d]", j)
-		rawDst := allocVal(boolTy)
-		fn.Body = append(fn.Body,
+		rawDst := fb.allocValue(boolTy)
+		fb.fn.Body = append(fb.fn.Body,
 			ir.Raw{
-				Origin: specOrigin(field),
+				Origin: fb.specOrigin(spec.ID, field),
 				Dst:    rawDst,
 				Text:   post,
 				Binds:  binds,
 			},
 			ir.Assert{
-				Origin: specOrigin(field),
+				Origin: fb.specOrigin(spec.ID, field),
 				Cond:   ir.Value{ID: rawDst},
 			},
 		)
 	}
 
 	harnessFuncID := ir.FuncID(len(l.prog.Funcs))
-	l.prog.Funcs = append(l.prog.Funcs, fn)
+	l.prog.Funcs = append(l.prog.Funcs, fb.fn)
 	l.prog.Specs = append(l.prog.Specs, ir.Spec{
 		ID:          spec.ID,
 		Description: spec.Description,

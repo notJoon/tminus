@@ -5,6 +5,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/notJoon/tminus/internal/frontend"
@@ -33,16 +34,11 @@ func TestLowerExchangeGolden(t *testing.T) {
 		t.Fatalf("Lower: %v", err)
 	}
 
-	var exchFn *ir.Func
-	for i := range draft.Funcs {
-		if draft.Funcs[i].Name == "Exchange" {
-			exchFn = &draft.Funcs[i]
-			break
-		}
-	}
-	if exchFn == nil {
+	i := slices.IndexFunc(draft.Funcs, func(f ir.Func) bool { return f.Name == "Exchange" })
+	if i < 0 {
 		t.Fatal("missing lowered function Exchange")
 	}
+	exchFn := &draft.Funcs[i]
 	if len(exchFn.Body) < 6 {
 		t.Fatalf("Exchange body too short: %d stmts", len(exchFn.Body))
 	}
@@ -88,54 +84,20 @@ func TestLowerRejectsUnsupportedSpecFeatures(t *testing.T) {
 	}
 
 	cases := []struct {
-		name  string
-		suite frontend.SuiteSpec
+		name string
+		spec frontend.VerificationSpec
 	}{
-		{
-			name: "decls",
-			suite: frontend.SuiteSpec{
-				Specs: []frontend.VerificationSpec{{
-					ID:             "bad_decl",
-					Decls:          []frontend.DeclSpec{{Name: "x", Type: "int"}},
-					Postconditions: []string{"true"},
-				}},
-			},
-		},
-		{
-			name: "preconditions",
-			suite: frontend.SuiteSpec{
-				Specs: []frontend.VerificationSpec{{
-					ID:             "bad_pre",
-					Preconditions:  []string{"true"},
-					Postconditions: []string{"true"},
-				}},
-			},
-		},
-		{
-			name: "receiver",
-			suite: frontend.SuiteSpec{
-				Specs: []frontend.VerificationSpec{{
-					ID:             "bad_recv",
-					Steps:          []frontend.CallStep{{Receiver: "r", Call: "Exchange"}},
-					Postconditions: []string{"true"},
-				}},
-			},
-		},
-		{
-			name: "set_array_slot",
-			suite: frontend.SuiteSpec{
-				Specs: []frontend.VerificationSpec{{
-					ID:             "bad_slot",
-					Steps:          []frontend.CallStep{{SetArraySlot: "xs", SlotIndex: "0", SlotValue: "1"}},
-					Postconditions: []string{"true"},
-				}},
-			},
-		},
+		{"decls", frontend.VerificationSpec{ID: "bad_decl", Decls: []frontend.DeclSpec{{Name: "x", Type: "int"}}}},
+		{"preconditions", frontend.VerificationSpec{ID: "bad_pre", Preconditions: []string{"true"}}},
+		{"receiver", frontend.VerificationSpec{ID: "bad_recv", Steps: []frontend.CallStep{{Receiver: "r", Call: "Exchange"}}}},
+		{"set_array_slot", frontend.VerificationSpec{ID: "bad_slot", Steps: []frontend.CallStep{{SetArraySlot: "xs", SlotIndex: "0", SlotValue: "1"}}}},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := lower.Lower(pkg, &tc.suite); err == nil {
+			tc.spec.Postconditions = []string{"true"}
+			suite := &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{tc.spec}}
+			if _, err := lower.Lower(pkg, suite); err == nil {
 				t.Fatalf("expected error for unsupported feature %s", tc.name)
 			}
 		})
