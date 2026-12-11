@@ -6,4 +6,8 @@ rust-version.workspace = true
 
 [dependencies]
 num-bigint = "0.5.1"
+thiserror = "2.0.21"
 vcgen = { version = "0.1.0", path = "../vcgen" }
+
+[dev-dependencies]
+z3 = "0.25.0"

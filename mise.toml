@@ -16,3 +16,10 @@ run = ["go vet ./...", "cargo fmt --all --check", "cargo clippy --workspace --al
 
 [tasks.baseline]
 run = "cargo test -p runner --test baseline -- --ignored --nocapture"
+
+[tasks.exchange]
+run = [
+  "mkdir -p target",
+  "go run ./cmd/tminus-lower -spec testdata/exchange/exchange.spec.json > target/exchange.json",
+  "cargo run -q -p runner --bin tminus-verify -- target/exchange.json",
+]

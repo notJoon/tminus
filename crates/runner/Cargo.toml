@@ -4,7 +4,12 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 
+[[bin]]
+name = "tminus-verify"
+path = "src/main.rs"
+
 [dependencies]
+serde_json = "1.0.157"
 smtenc = { version = "0.1.0", path = "../smtenc" }
 thiserror = "2.0.21"
 vcgen = { version = "0.1.0", path = "../vcgen" }
@@ -13,4 +18,3 @@ z3 = "0.25.0"
 [dev-dependencies]
 flate2 = "1.1.11"
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"

@@ -12,12 +12,16 @@ pub mod ir;
 pub mod state;
 pub mod term;
 
+mod exec;
+
 use ir::{FuncId, Span, SpecPath, StmtId, TrapKind};
 use term::{TermId, TermTable};
 
+pub use exec::generate;
+
 id!(ObligationId, AssumptionId, RawId);
 
-/// Output of VC generation for one harness.
+/// Output of VC generation for one spec.
 #[derive(Debug)]
 pub struct VerificationConditions {
     pub spec: String,
@@ -68,4 +72,14 @@ pub struct RawSmt {
     pub text: String,
     pub binds: Vec<String>,
     pub origin: Origin,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum VcError {
+    #[error("unsupported IR version {0}")]
+    UnsupportedVersion(u32),
+    #[error("unsupported feature: {0}")]
+    Unsupported(String),
+    #[error("invalid IR: {0}")]
+    InvalidIr(String),
 }

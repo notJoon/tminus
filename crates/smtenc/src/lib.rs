@@ -1,10 +1,14 @@
 //! Encodes VerificationConditions into an SmtQuery.
 
+mod encode;
+
 use std::collections::HashMap;
 
 use num_bigint::BigInt;
 use vcgen::term::TermId;
 use vcgen::{AssumptionId, ObligationId, RawId};
+
+pub use encode::encode;
 
 /// Requested SMT representation of a term.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -50,4 +54,16 @@ pub struct SmtQuery {
     pub assumptions: Vec<AssumptionId>,
     pub raws: Vec<RawId>,
     pub config: EncoderConfig,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum EncodeError {
+    #[error("conflicting binding for raw symbol {name}")]
+    ConflictingBinding { name: String },
+    #[error("invalid raw symbol name {0:?}")]
+    InvalidBindingName(String),
+    #[error("invalid VC: {0}")]
+    InvalidVc(String),
+    #[error("unsupported encoding feature: {0}")]
+    Unsupported(String),
 }

@@ -209,7 +209,9 @@ name = "smtenc"
 version = "0.1.0"
 dependencies = [
  "num-bigint",
+ "thiserror",
  "vcgen",
+ "z3",
 ]
 
 [[package]]
@@ -257,6 +259,7 @@ dependencies = [
  "num-bigint",
  "serde",
  "serde_json",
+ "thiserror",
 ]
 
 [[package]]
