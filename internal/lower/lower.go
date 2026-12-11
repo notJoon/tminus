@@ -30,15 +30,16 @@ func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*CoreDraft, e
 	if err := frontend.ValidateSuite(suite); err != nil {
 		return nil, err
 	}
-	if len(suite.SMTDefs) > 0 {
-		return nil, errors.New("suite smt_defs are not supported yet")
+	selection, err := Select(pkg, suite)
+	if err != nil {
+		return nil, err
 	}
 
 	l := &lowerer{
-		pkg:       pkg,
-		fileIDs:   make(map[*token.File]ir.FileID, len(pkg.Files)),
-		funcByKey: make(map[string]ir.FuncID),
-		typeIDs:   make(map[ir.Type]ir.TypeID),
+		pkg:     pkg,
+		fileIDs: make(map[*token.File]ir.FileID, len(pkg.Files)),
+		funcIDs: make(map[*types.Func]ir.FuncID),
+		typeIDs: make(map[ir.Type]ir.TypeID),
 	}
 	l.prog.Version = ir.Version
 	l.prog.Funcs = append(l.prog.Funcs, ir.Func{Name: "global_init"})
@@ -53,20 +54,23 @@ func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*CoreDraft, e
 		l.fileIDs[tf] = fid
 	}
 
-	for _, af := range pkg.Files {
-		for _, decl := range af.Decls {
-			fd, ok := decl.(*ast.FuncDecl)
-			if !ok {
-				return nil, fmt.Errorf("%s: unsupported package-level declaration %T", l.pos(decl), decl)
-			}
-			if err := l.lowerFuncDecl(fd); err != nil {
+	for _, obj := range selection.Decls {
+		switch d := obj.(type) {
+		case *types.Func:
+			if err := l.lowerFuncDecl(selection.nodes[obj].(*ast.FuncDecl)); err != nil {
 				return nil, err
 			}
+		case *types.TypeName:
+			if _, err := l.lowerType(d.Type()); err != nil {
+				return nil, fmt.Errorf("%s: type %s: %w", l.posOf(d.Pos()), d.Name(), err)
+			}
+		case *types.Var:
+			return nil, fmt.Errorf("%s: package variable %s is not supported yet", l.posOf(d.Pos()), d.Name())
 		}
 	}
 
 	for i := range suite.Specs {
-		if err := l.lowerSpec(&suite.Specs[i]); err != nil {
+		if err := l.lowerSpec(&suite.Specs[i], suite.SMTDefs); err != nil {
 			return nil, err
 		}
 	}
@@ -75,17 +79,22 @@ func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*CoreDraft, e
 }
 
 type lowerer struct {
-	pkg       *frontend.TypedPackage
-	prog      ir.Program
-	fileIDs   map[*token.File]ir.FileID
-	funcByKey map[string]ir.FuncID // Go func name to FuncID, used by spec steps
+	pkg     *frontend.TypedPackage
+	prog    ir.Program
+	fileIDs map[*token.File]ir.FileID
+	funcIDs map[*types.Func]ir.FuncID // used by spec steps
 	// typeIDs holds scalar types only. StructType and InterfaceType hold
 	// slices and would panic as map keys.
 	typeIDs map[ir.Type]ir.TypeID
 }
 
 func (l *lowerer) pos(n ast.Node) token.Position {
-	return l.pkg.Fset.Position(n.Pos())
+	return l.posOf(n.Pos())
+}
+
+// posOf ignores //line directives so positions match the files on disk.
+func (l *lowerer) posOf(p token.Pos) token.Position {
+	return l.pkg.Fset.PositionFor(p, false)
 }
 
 func (l *lowerer) intern(t ir.Type) ir.TypeID {
@@ -99,7 +108,7 @@ func (l *lowerer) intern(t ir.Type) ir.TypeID {
 }
 
 func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
-	basic, ok := t.(*types.Basic)
+	basic, ok := types.Unalias(t).(*types.Basic)
 	if !ok {
 		return 0, fmt.Errorf("unsupported Go type %s", t)
 	}
@@ -114,8 +123,6 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 	}
 }
 
-// TODO: resolve decl types with types.Universe and lowerType once decls need
-// more than int.
 func (l *lowerer) lowerDeclType(specID string, idx int, d *frontend.DeclSpec) (ir.TypeID, error) {
 	if d.MaxCap != 0 {
 		return 0, fmt.Errorf("spec %s decls[%d]: max_cap is not supported yet", specID, idx)
@@ -123,12 +130,15 @@ func (l *lowerer) lowerDeclType(specID string, idx int, d *frontend.DeclSpec) (i
 	if d.LenSym != "" {
 		return 0, fmt.Errorf("spec %s decls[%d]: len_sym is not supported yet", specID, idx)
 	}
-	switch strings.TrimSpace(d.Type) {
-	case "int":
-		return l.intern(ir.IntType{Bits: 64, Signed: true}), nil
-	default:
-		return 0, fmt.Errorf("spec %s decls[%d]: unsupported decl type %q", specID, idx, d.Type)
+	t, _, err := declType(l.pkg, d.Type)
+	if err != nil {
+		return 0, fmt.Errorf("spec %s decls[%d]: %w", specID, idx, err)
 	}
+	id, err := l.lowerType(t)
+	if err != nil {
+		return 0, fmt.Errorf("spec %s decls[%d]: %w", specID, idx, err)
+	}
+	return id, nil
 }
 
 func (l *lowerer) spanOf(n ast.Node) *ir.Span {
@@ -141,7 +151,10 @@ func (l *lowerer) spanOf(n ast.Node) *ir.Span {
 	if !ok {
 		return nil
 	}
+	start := tf.PositionFor(pos, false)
 	return &ir.Span{
+		Line:  start.Line,
+		Col:   start.Column,
 		File:  fid,
 		Start: tf.Offset(pos),
 		End:   tf.Offset(end),
@@ -160,7 +173,7 @@ func (l *lowerer) hashFuncDecl(decl *ast.FuncDecl) (string, error) {
 func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl) error {
 	name := decl.Name.Name
 	if decl.Recv != nil {
-		return fmt.Errorf("%s: func %s: method receivers are not supported yet", l.pos(decl), name)
+		return fmt.Errorf("%s: func %s: method receivers are not supported yet", l.pos(decl.Recv), name)
 	}
 	if name == "init" {
 		return fmt.Errorf("%s: package init functions are not supported yet", l.pos(decl))
@@ -226,7 +239,7 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl) error {
 
 	fid := ir.FuncID(len(l.prog.Funcs))
 	l.prog.Funcs = append(l.prog.Funcs, fb.fn)
-	l.funcByKey[name] = fid
+	l.funcIDs[l.pkg.Info.Defs[decl.Name].(*types.Func)] = fid
 	return nil
 }
 
@@ -563,10 +576,7 @@ func lowerUnaryOp(tok token.Token) (ir.Op, error) {
 	}
 }
 
-func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec) error {
-	if len(spec.SMTDefs) > 0 {
-		return fmt.Errorf("spec %s: smt_defs are not supported yet", spec.ID)
-	}
+func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string) error {
 	if len(spec.FuncLoopUnroll) > 0 {
 		return fmt.Errorf("spec %s: func_loop_unroll is not supported yet", spec.ID)
 	}
@@ -641,7 +651,7 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec) error {
 		if err := validateSupportedStep(spec.ID, i, &step); err != nil {
 			return err
 		}
-		calleeID, ok := l.funcByKey[step.Call]
+		calleeID, ok := l.funcIDs[resolveCall(l.pkg, step.Call)]
 		if !ok {
 			return fmt.Errorf("spec %s steps[%d]: unknown function %q", spec.ID, i, step.Call)
 		}
@@ -706,7 +716,15 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec) error {
 
 	harnessFuncID := ir.FuncID(len(l.prog.Funcs))
 	l.prog.Funcs = append(l.prog.Funcs, fb.fn)
+	var defs []ir.RawDef
+	for i, text := range suiteDefs {
+		defs = append(defs, ir.RawDef{Text: text, Spec: ir.SpecPath{Spec: spec.ID, Field: fmt.Sprintf("suite.smt_defs[%d]", i)}})
+	}
+	for i, text := range spec.SMTDefs {
+		defs = append(defs, ir.RawDef{Text: text, Spec: ir.SpecPath{Spec: spec.ID, Field: fmt.Sprintf("smt_defs[%d]", i)}})
+	}
 	l.prog.Specs = append(l.prog.Specs, ir.Spec{
+		SMTDefs:     defs,
 		ID:          spec.ID,
 		Description: spec.Description,
 		Harness:     harnessFuncID,

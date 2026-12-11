@@ -40,7 +40,9 @@
           "span": {
             "file": 0,
             "start": 150,
-            "end": 151
+            "end": 151,
+            "line": 5,
+            "col": 15
           }
         }
       ],
@@ -57,7 +59,9 @@
           "span": {
             "file": 0,
             "start": 176,
-            "end": 177
+            "end": 177,
+            "line": 6,
+            "col": 14
           },
           "dst": 0,
           "src": {
@@ -71,7 +75,9 @@
           "span": {
             "file": 0,
             "start": 171,
-            "end": 177
+            "end": 177,
+            "line": 6,
+            "col": 9
           },
           "dst": 1,
           "op": "eq",
@@ -94,7 +100,9 @@
           "span": {
             "file": 0,
             "start": 171,
-            "end": 177
+            "end": 177,
+            "line": 6,
+            "col": 9
           },
           "trap": "div_zero",
           "cond": {
@@ -108,7 +116,9 @@
           "span": {
             "file": 0,
             "start": 171,
-            "end": 177
+            "end": 177,
+            "line": 6,
+            "col": 9
           },
           "dst": 2,
           "op": "quo",
@@ -131,7 +141,9 @@
           "span": {
             "file": 0,
             "start": 164,
-            "end": 177
+            "end": 177,
+            "line": 6,
+            "col": 2
           },
           "vals": [
             {
@@ -144,7 +156,9 @@
       "span": {
         "file": 0,
         "start": 136,
-        "end": 179
+        "end": 179,
+        "line": 5,
+        "col": 1
       },
       "hash": "bddc31e3f69aec42db3750f6abbb8d689499c805050ba36bf429231f8fd4c55d"
     },

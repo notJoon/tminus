@@ -38,7 +38,9 @@
           "span": {
             "file": 0,
             "start": 149,
-            "end": 150
+            "end": 150,
+            "line": 6,
+            "col": 2
           }
         },
         {
@@ -47,7 +49,9 @@
           "span": {
             "file": 0,
             "start": 152,
-            "end": 153
+            "end": 153,
+            "line": 6,
+            "col": 5
           }
         }
       ],
@@ -66,7 +70,9 @@
           "span": {
             "file": 0,
             "start": 149,
-            "end": 161
+            "end": 161,
+            "line": 6,
+            "col": 2
           },
           "dst": {
             "kind": "local",
@@ -84,7 +90,9 @@
           "span": {
             "file": 0,
             "start": 149,
-            "end": 161
+            "end": 161,
+            "line": 6,
+            "col": 2
           },
           "dst": {
             "kind": "local",
@@ -102,7 +110,9 @@
           "span": {
             "file": 0,
             "start": 170,
-            "end": 171
+            "end": 171,
+            "line": 7,
+            "col": 9
           },
           "dst": 0,
           "src": {
@@ -116,7 +126,9 @@
           "span": {
             "file": 0,
             "start": 173,
-            "end": 174
+            "end": 174,
+            "line": 7,
+            "col": 12
           },
           "dst": 1,
           "src": {
@@ -130,7 +142,9 @@
           "span": {
             "file": 0,
             "start": 163,
-            "end": 174
+            "end": 174,
+            "line": 7,
+            "col": 2
           },
           "dst": {
             "kind": "local",
@@ -147,7 +161,9 @@
           "span": {
             "file": 0,
             "start": 163,
-            "end": 174
+            "end": 174,
+            "line": 7,
+            "col": 2
           },
           "dst": {
             "kind": "local",
@@ -164,7 +180,9 @@
           "span": {
             "file": 0,
             "start": 183,
-            "end": 184
+            "end": 184,
+            "line": 8,
+            "col": 9
           },
           "dst": 2,
           "src": {
@@ -178,7 +196,9 @@
           "span": {
             "file": 0,
             "start": 187,
-            "end": 188
+            "end": 188,
+            "line": 8,
+            "col": 13
           },
           "dst": 3,
           "src": {
@@ -192,7 +212,9 @@
           "span": {
             "file": 0,
             "start": 183,
-            "end": 188
+            "end": 188,
+            "line": 8,
+            "col": 9
           },
           "dst": 4,
           "op": "sub",
@@ -214,7 +236,9 @@
           "span": {
             "file": 0,
             "start": 176,
-            "end": 188
+            "end": 188,
+            "line": 8,
+            "col": 2
           },
           "vals": [
             {
@@ -227,7 +251,9 @@
       "span": {
         "file": 0,
         "start": 126,
-        "end": 190
+        "end": 190,
+        "line": 5,
+        "col": 1
       },
       "hash": "6ce9666dea7f86677dd9845d21de4389fb8ce4fa4d1b79d5dba13e7e317c98ca"
     },

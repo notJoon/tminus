@@ -98,7 +98,9 @@
           "span": {
             "file": 1,
             "start": 17,
-            "end": 29
+            "end": 29,
+            "line": 2,
+            "col": 5
           },
           "dst": {
             "kind": "local",
@@ -293,7 +295,9 @@
       "span": {
         "file": 1,
         "start": 17,
-        "end": 29
+        "end": 29,
+        "line": 2,
+        "col": 5
       }
     }
   ],

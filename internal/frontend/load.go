@@ -6,13 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
+	"go/importer"
 	"go/parser"
 	"go/token"
 	"go/types"
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -39,7 +40,11 @@ func LoadSuiteSpec(path string) (*SuiteSpec, error) {
 		if gnoDir == "" {
 			return nil, fmt.Errorf("spec %s references ${GNO_DIR} with empty GNO_DIR", path)
 		}
-		suite.PackageDir = strings.ReplaceAll(suite.PackageDir, "${GNO_DIR}", gnoDir)
+		suite.sourceRoot, err = filepath.Abs(gnoDir)
+		if err != nil {
+			return nil, err
+		}
+		suite.PackageDir = strings.ReplaceAll(suite.PackageDir, "${GNO_DIR}", suite.sourceRoot)
 	}
 	if suite.PackageDir == "" {
 		return nil, fmt.Errorf("spec %s: missing package_dir", path)
@@ -53,8 +58,17 @@ func LoadSuiteSpec(path string) (*SuiteSpec, error) {
 	return &suite, nil
 }
 
+// LoadPackage records source paths relative to the root used by the suite.
+func (s *SuiteSpec) LoadPackage() (*TypedPackage, error) {
+	return load(s.PackageDir, s.Files, s.sourceRoot)
+}
+
 // Load parses and type-checks the listed Go source files inside dir.
 func Load(dir string, files []string) (*TypedPackage, error) {
+	return load(dir, files, "")
+}
+
+func load(dir string, files []string, root string) (*TypedPackage, error) {
 	names := files
 	if len(names) == 0 {
 		entries, err := os.ReadDir(dir)
@@ -63,19 +77,21 @@ func Load(dir string, files []string) (*TypedPackage, error) {
 		}
 		for _, e := range entries {
 			name := e.Name()
-			if !e.IsDir() && strings.HasSuffix(name, ".go") && !strings.HasSuffix(name, "_test.go") {
+			if !e.IsDir() && isPackageSourceFile(name) {
 				names = append(names, name)
 			}
 		}
-		sort.Strings(names)
 	}
 	if len(names) == 0 {
-		return nil, fmt.Errorf("no Go source files in %s", dir)
+		return nil, fmt.Errorf("no package source files in %s", dir)
 	}
 
-	root, err := moduleRoot(dir)
-	if err != nil {
-		return nil, err
+	if root == "" {
+		var err error
+		root, err = moduleRoot(dir)
+		if err != nil {
+			return nil, err
+		}
 	}
 	fset := token.NewFileSet()
 	parsed := make([]*ast.File, 0, len(names))
@@ -84,7 +100,7 @@ func Load(dir string, files []string) (*TypedPackage, error) {
 		if !filepath.IsAbs(name) {
 			diskPath = filepath.Join(dir, name)
 		}
-		displayPath, err := moduleRelPath(root, diskPath)
+		displayPath, err := sourceRelPath(root, diskPath)
 		if err != nil {
 			return nil, err
 		}
@@ -105,7 +121,7 @@ func Load(dir string, files []string) (*TypedPackage, error) {
 		Uses:       make(map[*ast.Ident]types.Object),
 		Selections: make(map[*ast.SelectorExpr]*types.Selection),
 	}
-	var conf types.Config
+	conf := types.Config{Importer: standardImporter{importer.ForCompiler(fset, "source", nil)}}
 	pkg, err := conf.Check(parsed[0].Name.Name, fset, parsed, info)
 	if err != nil {
 		return nil, fmt.Errorf("type-check %s: %w", dir, err)
@@ -121,9 +137,26 @@ func Load(dir string, files []string) (*TypedPackage, error) {
 	}, nil
 }
 
+func isPackageSourceFile(name string) bool {
+	switch filepath.Ext(name) {
+	case ".go":
+		return !strings.HasSuffix(name, "_test.go")
+	case ".gno":
+		return !strings.HasSuffix(name, "_test.gno") && !strings.HasSuffix(name, "_filetest.gno")
+	}
+	return false
+}
+
+type standardImporter struct{ types.Importer }
+
+func (s standardImporter) Import(path string) (*types.Package, error) {
+	if p, err := build.Default.Import(path, "", build.FindOnly); err != nil || !p.Goroot {
+		return nil, fmt.Errorf("non-standard import %q", path)
+	}
+	return s.Importer.Import(path)
+}
+
 // moduleRoot returns the nearest directory at or above dir that holds go.mod.
-// TODO: .gno packages under ${GNO_DIR} have gnomod.toml and no go.mod here.
-// Record paths against an explicit root in the IR file table instead.
 func moduleRoot(dir string) (string, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -139,16 +172,17 @@ func moduleRoot(dir string) (string, error) {
 	}
 }
 
-// moduleRelPath names a source file relative to the module root, so recorded
-// paths do not depend on the working directory and never hold absolute paths.
-func moduleRelPath(root, path string) (string, error) {
+// sourceRelPath names a source file relative to the source root (GNO_DIR or the
+// Go module), so recorded paths do not depend on the working directory and
+// never hold absolute paths.
+func sourceRelPath(root, path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", fmt.Errorf("resolve source %s: %w", path, err)
 	}
 	rel, err := filepath.Rel(root, abs)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("source %s is outside the Go module", path)
+		return "", fmt.Errorf("source %s is outside the source root", path)
 	}
 	return filepath.ToSlash(rel), nil
 }

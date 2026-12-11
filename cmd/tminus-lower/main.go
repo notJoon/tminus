@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ircheck"
@@ -28,6 +29,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("tminus-lower", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	specPath := flags.String("spec", "", "path to .spec.json")
+	id := flags.String("spec-id", "", "select one verification spec")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -35,13 +37,20 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return flagError{err}
 	}
 	if *specPath == "" || flags.NArg() != 0 {
-		return errors.New("usage: tminus-lower -spec <spec.json>")
+		return errors.New("usage: tminus-lower -spec <spec.json> [-spec-id <id>]")
 	}
 	suite, err := frontend.LoadSuiteSpec(*specPath)
 	if err != nil {
 		return err
 	}
-	pkg, err := frontend.Load(suite.PackageDir, suite.Files)
+	if *id != "" {
+		i := slices.IndexFunc(suite.Specs, func(s frontend.VerificationSpec) bool { return s.ID == *id })
+		if i < 0 {
+			return fmt.Errorf("unknown spec id %q", *id)
+		}
+		suite.Specs = suite.Specs[i : i+1]
+	}
+	pkg, err := suite.LoadPackage()
 	if err != nil {
 		return err
 	}

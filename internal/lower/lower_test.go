@@ -27,7 +27,7 @@ func TestLowerExchangeGolden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSuiteSpec: %v", err)
 	}
-	pkg, err := frontend.Load(suite.PackageDir, suite.Files)
+	pkg, err := suite.LoadPackage()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -68,7 +68,7 @@ func TestLowerQuotientGolden(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSuiteSpec: %v", err)
 	}
-	pkg, err := frontend.Load(suite.PackageDir, suite.Files)
+	pkg, err := suite.LoadPackage()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}

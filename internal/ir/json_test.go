@@ -33,7 +33,7 @@ func TestProgramGolden(t *testing.T) {
 }
 
 func goldenProgram() Program {
-	span := Span{File: 1, Start: 17, End: 29}
+	span := Span{File: 1, Start: 17, End: 29, Line: 2, Col: 5}
 	spec := SpecPath{Spec: "wide", Field: "postconditions[0]"}
 	truth := Const{Type: 1, Bool: true}
 	wide := new(big.Int).Lsh(big.NewInt(1), 65)

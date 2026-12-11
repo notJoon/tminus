@@ -226,3 +226,16 @@ func TestValidateSpecAcceptsPrefixedKeywordNames(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLoadRejectsNonStandardImport(t *testing.T) {
+	dir := t.TempDir()
+	for name, src := range map[string]string{"go.mod": "module example.org/local\n", "bad.gno": "package bad\nimport _ \"chain/runtime\"\n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := frontend.Load(dir, nil)
+	if err == nil || !strings.Contains(err.Error(), "bad.gno:2:10") || !strings.Contains(err.Error(), "chain/runtime") {
+		t.Fatalf("import error: %v", err)
+	}
+}

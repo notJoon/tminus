@@ -202,7 +202,7 @@ func ValidateSuite(suite *SuiteSpec) error {
 	}
 	for i, def := range suite.SMTDefs {
 		if err := ValidateSMTDef(def); err != nil {
-			return fmt.Errorf("suite smt_defs[%d]: %w", i, err)
+			return fmt.Errorf("suite.smt_defs[%d]: %w", i, err)
 		}
 	}
 	seenIDs := make(map[string]bool, len(suite.Specs))

@@ -44,6 +44,8 @@ type Span struct {
 	File  FileID `json:"file"`
 	Start int    `json:"start"`
 	End   int    `json:"end"`
+	Line  int    `json:"line"`
+	Col   int    `json:"col"`
 }
 
 // SpecPath names a spec field, e.g. {"AUTO_MM_02", "postconditions[2]"}.
