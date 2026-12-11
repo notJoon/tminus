@@ -10,7 +10,7 @@ id!(ObjId, BufId, MapId, HasherId);
 #[derive(Clone, Debug)]
 pub enum Val {
     Scalar(TermId),
-    Array(BufId),
+    Array(TermId),
     Slice(SliceHeader),
     Struct(Vec<Val>),
     /// Object ID term, 0 is nil.
@@ -67,7 +67,7 @@ pub struct Storage {
 #[derive(Clone, Debug)]
 pub struct Object {
     pub ty: TypeId,
-    pub fields: Vec<Val>,
+    pub value: Val,
 }
 
 #[derive(Clone, Debug)]

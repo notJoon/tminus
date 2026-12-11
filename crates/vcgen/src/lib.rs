@@ -25,6 +25,7 @@ id!(ObligationId, AssumptionId, RawId);
 #[derive(Debug)]
 pub struct VerificationConditions {
     pub spec: String,
+    pub smt_defs: Vec<String>,
     pub terms: TermTable,
     pub raws: Vec<RawSmt>,
     pub assumptions: Vec<Assumption>,

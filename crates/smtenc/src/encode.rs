@@ -20,6 +20,7 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
             decls: Vec::new(),
         },
         raw_bindings: HashMap::new(),
+        binding_defs: Vec::new(),
     };
 
     let assumptions = vc
@@ -48,7 +49,13 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
     // Declarations come first because term encoding appends declare-consts and
     // define-funs while the asserts above are built.
     let mut body = String::new();
-    for decl in &state.enc.decls {
+    for decl in state
+        .enc
+        .decls
+        .iter()
+        .chain(&vc.smt_defs)
+        .chain(&state.binding_defs)
+    {
         writeln!(body, "{decl}").unwrap();
     }
     for expr in &assumptions {
@@ -73,6 +80,7 @@ struct EncodeState<'a> {
     vc: &'a VerificationConditions,
     enc: Encoder,
     raw_bindings: HashMap<String, TermId>,
+    binding_defs: Vec<String>,
 }
 
 impl<'a> EncodeState<'a> {
@@ -134,6 +142,30 @@ impl<'a> EncodeState<'a> {
                 wrap_for_type(trunc, &term.ty)?
             }
 
+            TermOp::ConstArray => {
+                let [v] = self.encode_fixed(&term.args)?;
+                format!("((as const {}) {v})", smt_sort(&term.ty)?)
+            }
+            TermOp::Select => {
+                let [a, i] = self.encode_fixed(&term.args)?;
+                format!("(select {a} {i})")
+            }
+            TermOp::Store => {
+                let [a, i, v] = self.encode_fixed(&term.args)?;
+                format!("(store {a} {i} {v})")
+            }
+            TermOp::BitNot => {
+                let [v] = self.encode_fixed(&term.args)?;
+                let Ty::Int { bits, signed } = term.ty else {
+                    return Err(EncodeError::InvalidVc("complement requires integer".into()));
+                };
+                let mask = if signed {
+                    BigInt::from(-1)
+                } else {
+                    int_range(bits)?.0 - 1u8
+                };
+                format!("(- {} {v})", format_bigint(&mask))
+            }
             TermOp::Raw(raw_id) => self.encode_raw(*raw_id, &term.args)?,
 
             other => return Err(EncodeError::Unsupported(format!("term op {other:?}"))),
@@ -203,8 +235,7 @@ impl<'a> EncodeState<'a> {
                 }
                 None => {
                     self.raw_bindings.insert(name.clone(), arg_id);
-                    self.enc
-                        .decls
+                    self.binding_defs
                         .push(format!("(define-fun {name} () {sort} {expr})"));
                 }
             }
@@ -239,10 +270,13 @@ fn smt_symbol(op: &TermOp) -> &'static str {
     }
 }
 
-fn smt_sort(ty: &Ty) -> Result<&'static str, EncodeError> {
+fn smt_sort(ty: &Ty) -> Result<String, EncodeError> {
     match ty {
-        Ty::Bool => Ok("Bool"),
-        Ty::Int { .. } | Ty::MathInt => Ok("Int"),
+        Ty::Bool => Ok("Bool".into()),
+        Ty::Int { .. } | Ty::MathInt => Ok("Int".into()),
+        Ty::Array { index, elem } => {
+            Ok(format!("(Array {} {})", smt_sort(index)?, smt_sort(elem)?))
+        }
         other => Err(EncodeError::Unsupported(format!("SMT sort for {other:?}"))),
     }
 }
@@ -390,6 +424,7 @@ mod tests {
         let t_eq = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![t_sub, t_max]);
 
         let vc = VerificationConditions {
+            smt_defs: vec![],
             spec: "wrap_min_minus_one".into(),
             terms,
             raws: vec![],
@@ -416,6 +451,7 @@ mod tests {
         let r1 = intern(&mut terms, TermOp::Raw(RawId(1)), Ty::Bool, vec![t_two]);
 
         let vc = VerificationConditions {
+            smt_defs: vec![],
             spec: "conflict".into(),
             terms,
             raws: vec![raw("(= post_r 1)", "post_r"), raw("(= post_r 2)", "post_r")],
@@ -449,6 +485,7 @@ mod tests {
             let eq = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![q, want]);
 
             let vc = VerificationConditions {
+                smt_defs: vec![],
                 spec: format!("quo_{lhs}_{rhs}"),
                 terms,
                 raws: vec![],
@@ -480,6 +517,7 @@ mod tests {
         let pred = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![quotient, zero]);
         let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
         let vc = VerificationConditions {
+            smt_defs: vec![],
             spec: "nested".into(),
             terms,
             raws: vec![],
@@ -506,6 +544,7 @@ mod tests {
         };
 
         let vc = VerificationConditions {
+            smt_defs: vec![],
             spec: "unchecked".into(),
             terms,
             raws: vec![],

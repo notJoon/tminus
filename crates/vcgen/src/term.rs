@@ -80,6 +80,7 @@ pub enum TermOp {
     Shr,
     /// From the child's type to this term's type.
     Convert,
+    ConstArray,
     Select,
     Store,
     /// Uninterpreted function such as sha256_* or b32_byte.

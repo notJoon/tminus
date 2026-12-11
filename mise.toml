@@ -23,6 +23,10 @@ run = """
 set -eu
 mkdir -p target
 for spec in testdata/*/*.spec.json; do
+  if [ -z "${GNO_DIR:-}" ] && grep -Fq '${GNO_DIR}' "$spec"; then
+    echo "Skipping $spec (GNO_DIR is unset)"
+    continue
+  fi
   out="target/$(basename "$spec" .spec.json).json"
   go run ./cmd/tminus-lower -spec "$spec" > "$out"
   cargo run -q -p runner --bin tminus-verify -- "$out"

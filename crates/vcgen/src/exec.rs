@@ -3,7 +3,7 @@
 use num_bigint::BigInt;
 
 use crate::ir::{self, CalleeKind, Func, FuncId, Op, Operand, Place, Program, Stmt, Type, TypeId};
-use crate::state::{Frame, Val};
+use crate::state::{Frame, Object, Storage, Val};
 use crate::term::{self, TermId, TermOp, TermTable, Ty, int_range};
 use crate::{
     Assumption, Obligation, ObligationKind, Origin, RawId, RawSmt, VcError, VerificationConditions,
@@ -13,9 +13,6 @@ use crate::{
 pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationConditions, VcError> {
     if program.version != 1 {
         return Err(VcError::UnsupportedVersion(program.version));
-    }
-    if !spec.smt_defs.is_empty() {
-        return Err(VcError::Unsupported("spec smt_defs".into()));
     }
     if !program.globals.is_empty() || !program.init_funcs.is_empty() {
         return Err(VcError::Unsupported("globals and init functions".into()));
@@ -31,6 +28,7 @@ pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationCondit
 
     let mut exec = Executor {
         program,
+        storage: Storage::default(),
         harness: spec.harness,
         terms,
         raws: Vec::new(),
@@ -52,6 +50,7 @@ pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationCondit
 
     Ok(VerificationConditions {
         spec: spec.id.clone(),
+        smt_defs: spec.smt_defs.iter().map(|d| d.text.clone()).collect(),
         terms: exec.terms,
         raws: exec.raws,
         assumptions: exec.assumptions,
@@ -61,6 +60,7 @@ pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationCondit
 
 struct Executor<'a> {
     program: &'a Program,
+    storage: Storage,
     /// Choose, Assume, Raw and Assert statements are only valid in this function.
     harness: FuncId,
     terms: TermTable,
@@ -93,12 +93,34 @@ impl<'a> Executor<'a> {
     }
 
     fn zero_val(&mut self, ty_id: TypeId) -> Result<Val, VcError> {
+        if matches!(
+            at(&self.program.types, ty_id.0, "TypeId")?,
+            Type::Pointer { .. }
+        ) {
+            return Ok(Val::Ptr(self.intern(
+                TermOp::Int(BigInt::ZERO),
+                Ty::MathInt,
+                vec![],
+            )));
+        }
         match convert_type(self.program, ty_id)? {
             ty @ Ty::Int { .. } => {
                 let z = self.intern(TermOp::Int(BigInt::ZERO), ty, vec![]);
                 Ok(Val::Scalar(z))
             }
             Ty::Bool => Ok(Val::Scalar(self.false_term)),
+            Ty::Array { index, elem } => {
+                let zero = match elem.as_ref() {
+                    Ty::Bool => self.false_term,
+                    Ty::Int { .. } => self.intern(TermOp::Int(BigInt::ZERO), *elem.clone(), vec![]),
+                    other => return Err(VcError::Unsupported(format!("array element {other:?}"))),
+                };
+                Ok(Val::Array(self.intern(
+                    TermOp::ConstArray,
+                    Ty::Array { index, elem },
+                    vec![zero],
+                )))
+            }
             other => Err(VcError::Unsupported(format!("zero value for {other:?}"))),
         }
     }
@@ -114,12 +136,6 @@ impl<'a> Executor<'a> {
         }
         let program = self.program;
         let func = at(&program.funcs, func_id.0, "FuncId")?;
-        if func.recv.is_some() {
-            return Err(VcError::Unsupported(format!(
-                "method receiver on {}",
-                func.name
-            )));
-        }
         if args.len() != func.params.len() {
             return Err(VcError::InvalidIr(format!(
                 "call to {}: got {} args, expected {}",
@@ -195,20 +211,20 @@ impl<'a> Executor<'a> {
         match stmt {
             Stmt::Assign { dst, src, .. } => {
                 let val = self.eval_operand(frame, src)?;
-                match dst {
-                    Place::Local { local } => {
-                        *at_mut(&mut frame.locals, local.0, "LocalId")? = val;
-                        Ok(())
-                    }
-                    other => Err(VcError::Unsupported(format!("assignment target {other:?}"))),
-                }
+                self.write_place(frame, dst, val)
             }
-
+            Stmt::New { dst, ty, .. } => {
+                let value = self.zero_val(*ty)?;
+                self.storage.objects.push(Object { ty: *ty, value });
+                let id = self.intern(
+                    TermOp::Int(self.storage.objects.len().into()),
+                    Ty::MathInt,
+                    vec![],
+                );
+                set_value(frame, *dst, Val::Ptr(id))
+            }
             Stmt::Load { dst, src, .. } => {
-                let val = match src {
-                    Place::Local { local } => at(&frame.locals, local.0, "LocalId")?.clone(),
-                    other => return Err(VcError::Unsupported(format!("load source {other:?}"))),
-                };
+                let val = self.read_place(frame, src)?;
                 set_value(frame, *dst, val)
             }
 
@@ -260,7 +276,12 @@ impl<'a> Executor<'a> {
                 if *max_cap != 0 {
                     return Err(VcError::Unsupported("Choose max_cap for slices".into()));
                 }
-                let dst_ty = convert_type(self.program, *at(&func.values, dst.0, "ValueId")?)?;
+                let id = *at(&func.values, dst.0, "ValueId")?;
+                let source_ty = underlying(self.program, id)?;
+                if matches!(source_ty, Type::Pointer { .. }) {
+                    return Err(VcError::Unsupported("symbolic pointer".into()));
+                }
+                let dst_ty = convert_type(self.program, id)?;
                 // TODO: let the encoder name free symbols from TermOp::Var ids so vcgen and
                 // smtenc stop sharing a string namespace by convention.
                 // Leading '$' avoids collisions with Go identifiers and pre_*/post_* raw bindings.
@@ -268,27 +289,21 @@ impl<'a> Executor<'a> {
                 self.choose_count += 1;
                 let var_tid = self.intern(TermOp::Var(sym), dst_ty.clone(), vec![]);
 
-                if let Ty::Int { bits, signed } = dst_ty {
-                    let (modulus, half) = int_range(bits)
-                        .ok_or_else(|| VcError::InvalidIr("zero-width integer type".into()))?;
-                    let (min, max) = if signed {
-                        (-&half, half - 1u8)
-                    } else {
-                        (BigInt::ZERO, modulus - 1u8)
-                    };
-                    let int_ty = Ty::Int { bits, signed };
-                    let min_tid = self.intern(TermOp::Int(min), int_ty.clone(), vec![]);
-                    let max_tid = self.intern(TermOp::Int(max), int_ty, vec![]);
-                    let lo = self.intern(TermOp::Le, Ty::Bool, vec![min_tid, var_tid]);
-                    let hi = self.intern(TermOp::Le, Ty::Bool, vec![var_tid, max_tid]);
-                    let domain = self.intern(TermOp::And, Ty::Bool, vec![lo, hi]);
-                    self.assumptions.push(Assumption {
-                        term: domain,
-                        origin: to_origin(frame.func, origin),
-                    });
-                }
-
-                set_value(frame, *dst, Val::Scalar(var_tid))
+                let origin = to_origin(frame.func, origin);
+                let val = if let Type::Array { len, elem } = source_ty {
+                    let elem_ty = convert_type(self.program, *elem)?;
+                    for i in 0..*len {
+                        let index = self.intern(TermOp::Int(i.into()), Ty::MathInt, vec![]);
+                        let value =
+                            self.intern(TermOp::Select, elem_ty.clone(), vec![var_tid, index]);
+                        self.assume_domain(value, origin.clone())?;
+                    }
+                    Val::Array(var_tid)
+                } else {
+                    self.assume_domain(var_tid, origin)?;
+                    Val::Scalar(var_tid)
+                };
+                set_value(frame, *dst, val)
             }
 
             Stmt::Raw {
@@ -381,6 +396,95 @@ impl<'a> Executor<'a> {
         }
     }
 
+    fn assume_domain(&mut self, value: TermId, origin: Origin) -> Result<(), VcError> {
+        if let Ty::Int { bits, signed } = *self.term_ty(value) {
+            let (modulus, half) = int_range(bits)
+                .ok_or_else(|| VcError::InvalidIr("zero-width integer type".into()))?;
+            let (min, max) = if signed {
+                (-&half, half - 1u8)
+            } else {
+                (BigInt::ZERO, modulus - 1u8)
+            };
+            let int_ty = Ty::Int { bits, signed };
+            let min_tid = self.intern(TermOp::Int(min), int_ty.clone(), vec![]);
+            let max_tid = self.intern(TermOp::Int(max), int_ty, vec![]);
+            let lo = self.intern(TermOp::Le, Ty::Bool, vec![min_tid, value]);
+            let hi = self.intern(TermOp::Le, Ty::Bool, vec![value, max_tid]);
+            let domain = self.intern(TermOp::And, Ty::Bool, vec![lo, hi]);
+            self.assumptions.push(Assumption {
+                term: domain,
+                origin,
+            });
+        }
+        Ok(())
+    }
+
+    fn object_index(&mut self, frame: &Frame, ptr: &Operand) -> Result<usize, VcError> {
+        let Val::Ptr(t) = self.eval_operand(frame, ptr)? else {
+            return Err(VcError::Unsupported("non-concrete pointer".into()));
+        };
+        let TermOp::Int(n) = &self.terms[t.0 as usize].op else {
+            return Err(VcError::Unsupported("symbolic pointer".into()));
+        };
+        usize::try_from(n)
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .filter(|&i| i < self.storage.objects.len())
+            .ok_or_else(|| VcError::InvalidIr("invalid object ID".into()))
+    }
+
+    fn read_place(&mut self, frame: &Frame, place: &Place) -> Result<Val, VcError> {
+        match place {
+            Place::Local { local } => Ok(at(&frame.locals, local.0, "LocalId")?.clone()),
+            Place::Deref { ptr } => {
+                let i = self.object_index(frame, ptr)?;
+                Ok(self.storage.objects[i].value.clone())
+            }
+            Place::Index { base, index } => {
+                let Val::Array(arr) = self.read_place(frame, base)? else {
+                    return Err(VcError::InvalidIr("index requires array".into()));
+                };
+                let idx = self.eval_scalar(frame, index)?;
+                let Ty::Array { elem, .. } = self.term_ty(arr) else {
+                    return Err(VcError::InvalidIr("expected array term".into()));
+                };
+                Ok(Val::Scalar(self.intern(
+                    TermOp::Select,
+                    *elem.clone(),
+                    vec![arr, idx],
+                )))
+            }
+            other => Err(VcError::Unsupported(format!("load source {other:?}"))),
+        }
+    }
+
+    fn write_place(&mut self, frame: &mut Frame, place: &Place, val: Val) -> Result<(), VcError> {
+        match place {
+            Place::Local { local } => *at_mut(&mut frame.locals, local.0, "LocalId")? = val,
+            Place::Deref { ptr } => {
+                let i = self.object_index(frame, ptr)?;
+                self.storage.objects[i].value = val;
+            }
+            Place::Index { base, index } => {
+                let Val::Array(arr) = self.read_place(frame, base)? else {
+                    return Err(VcError::InvalidIr("index requires array".into()));
+                };
+                let Val::Scalar(value) = val else {
+                    return Err(VcError::Unsupported("non-scalar array element".into()));
+                };
+                let idx = self.eval_scalar(frame, index)?;
+                let updated = self.intern(
+                    TermOp::Store,
+                    self.term_ty(arr).clone(),
+                    vec![arr, idx, value],
+                );
+                self.write_place(frame, base, Val::Array(updated))?;
+            }
+            other => return Err(VcError::Unsupported(format!("assignment target {other:?}"))),
+        }
+        Ok(())
+    }
+
     fn eval_op(&mut self, op: Op, res_ty: Ty, mut args: Vec<TermId>) -> Result<TermId, VcError> {
         // Ne, Gt and Ge canonicalize to Not(Eq), and Lt or Le with swapped operands.
         let (top, ty) = match op {
@@ -388,6 +492,7 @@ impl<'a> Executor<'a> {
             Op::Sub => (TermOp::Sub, res_ty),
             Op::Mul => (TermOp::Mul, res_ty),
             Op::Quo => (TermOp::Quo, res_ty),
+            Op::Com => (TermOp::BitNot, res_ty),
             Op::Neg => (TermOp::Neg, res_ty),
             Op::Eq => (TermOp::Eq, Ty::Bool),
             Op::Ne => {
@@ -419,6 +524,14 @@ impl<'a> Executor<'a> {
                 .ok_or_else(|| {
                     VcError::InvalidIr(format!("ValueId {} used before definition", id.0))
                 }),
+            Operand::Const { ty, .. }
+                if matches!(
+                    at(&self.program.types, ty.0, "TypeId")?,
+                    Type::Pointer { .. }
+                ) =>
+            {
+                self.zero_val(*ty)
+            }
             Operand::Const { ty, int, bool: b } => match convert_type(self.program, *ty)? {
                 int_ty @ Ty::Int { .. } => {
                     let n = match int {
@@ -441,7 +554,7 @@ impl<'a> Executor<'a> {
 
     fn eval_scalar(&mut self, frame: &Frame, op: &Operand) -> Result<TermId, VcError> {
         match self.eval_operand(frame, op)? {
-            Val::Scalar(id) => Ok(id),
+            Val::Scalar(id) | Val::Ptr(id) | Val::Array(id) => Ok(id),
             other => Err(VcError::Unsupported(format!(
                 "non-scalar operand {other:?}"
             ))),
@@ -471,8 +584,29 @@ fn set_value(frame: &mut Frame, dst: ir::ValueId, val: Val) -> Result<(), VcErro
     Ok(())
 }
 
-fn convert_type(program: &Program, id: TypeId) -> Result<Ty, VcError> {
+fn underlying(program: &Program, id: TypeId) -> Result<&Type, VcError> {
     match at(&program.types, id.0, "TypeId")? {
+        Type::Named { underlying, .. } => at(&program.types, underlying.0, "TypeId"),
+        ty => Ok(ty),
+    }
+}
+
+fn convert_type(program: &Program, id: TypeId) -> Result<Ty, VcError> {
+    match underlying(program, id)? {
+        Type::Array { elem, .. } => {
+            let elem = match underlying(program, *elem)? {
+                Type::Int { bits, signed } => Ty::Int {
+                    bits: *bits,
+                    signed: *signed,
+                },
+                Type::Bool => Ty::Bool,
+                other => return Err(VcError::Unsupported(format!("array element {other:?}"))),
+            };
+            Ok(Ty::Array {
+                index: Box::new(Ty::MathInt),
+                elem: Box::new(elem),
+            })
+        }
         Type::Int { bits, signed } => Ok(Ty::Int {
             bits: *bits,
             signed: *signed,
