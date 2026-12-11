@@ -43,7 +43,7 @@ func (fc *funcChecker) block(body ir.Block) error {
 		}
 
 		switch stmt.(type) {
-		case ir.Choose, ir.Assume, ir.Assert, ir.Raw:
+		case ir.Assume, ir.Assert, ir.Raw:
 			if !fc.harness {
 				return fmt.Errorf("func %s body[%d]: %T outside harness", fc.fn.Name, i, stmt)
 			}
@@ -97,7 +97,7 @@ func (fc *funcChecker) operandType(op ir.Operand) (ir.TypeID, error) {
 		if !validTypeID(fc.prog, v.Type) {
 			return 0, fmt.Errorf("Const TypeID %d out of range", v.Type)
 		}
-		switch fc.prog.Types[v.Type].(type) {
+		switch fc.underlying(v.Type).(type) {
 		case ir.IntType:
 			if v.Bool {
 				return 0, errors.New("bool literal on int Const")
@@ -130,6 +130,16 @@ func (fc *funcChecker) placeType(pl ir.Place) (ir.TypeID, error) {
 			return 0, errors.New("deref requires pointer")
 		}
 		return ptr.Elem, nil
+	case ir.FieldOf:
+		ty, err := fc.placeType(p.Base)
+		if err != nil {
+			return 0, err
+		}
+		base, ok := fc.underlying(ty).(ir.StructType)
+		if !ok || !inRange(p.Field, len(base.Fields)) {
+			return 0, errors.New("invalid struct field")
+		}
+		return base.Fields[p.Field].Type, nil
 	case ir.Index:
 		ty, err := fc.placeType(p.Base)
 		if err != nil {
@@ -143,7 +153,7 @@ func (fc *funcChecker) placeType(pl ir.Place) (ir.TypeID, error) {
 		if err != nil {
 			return 0, err
 		}
-		if !isType[ir.IntType](fc.prog, index) {
+		if _, ok := fc.underlying(index).(ir.IntType); !ok {
 			return 0, errors.New("index requires integer")
 		}
 		return arr.Elem, nil
@@ -158,11 +168,7 @@ func (fc *funcChecker) placeType(pl ir.Place) (ir.TypeID, error) {
 }
 
 func (fc *funcChecker) underlying(id ir.TypeID) ir.Type {
-	t := fc.prog.Types[id]
-	if n, ok := t.(ir.NamedType); ok {
-		return fc.prog.Types[n.Underlying]
-	}
-	return t
+	return fc.prog.Types[fc.prog.Underlying(id)]
 }
 
 func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
@@ -215,6 +221,26 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		return checkSpan(fc.prog, s.Span)
 	case ir.Break, ir.Continue:
 		return fmt.Errorf("%T outside loop", s)
+	case ir.AddrOf:
+		if err := checkSpan(fc.prog, s.Span); err != nil {
+			return err
+		}
+		if _, ok := s.Src.(ir.Local); !ok {
+			return errors.New("address requires local")
+		}
+		ty, err := fc.placeType(s.Src)
+		if err != nil {
+			return err
+		}
+		dst, err := fc.defineValue(s.Dst)
+		if err != nil {
+			return err
+		}
+		ptr, ok := fc.prog.Types[dst].(ir.PointerType)
+		if !ok || ptr.Elem != ty {
+			return errors.New("address type mismatch")
+		}
+		return nil
 	case ir.New:
 		if err := checkSpan(fc.prog, s.Span); err != nil {
 			return err
@@ -301,6 +327,9 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 			return err
 		}
 
+		if s.Callee.Kind == ir.CalleeIntrinsic {
+			return fc.checkIntrinsic(s)
+		}
 		if s.Callee.Kind != ir.CalleeFunc {
 			return fmt.Errorf("unsupported callee kind %q", s.Callee.Kind)
 		}
@@ -349,8 +378,14 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		if err != nil {
 			return err
 		}
-		_, array := fc.underlying(dstTy).(ir.ArrayType)
-		if !array && !isType[ir.IntType](fc.prog, dstTy) && !isType[ir.BoolType](fc.prog, dstTy) {
+		base := fc.underlying(dstTy)
+		_, boolean := base.(ir.BoolType)
+		if !fc.harness && !boolean {
+			return errors.New("only evaluation order choices allowed outside harness")
+		}
+		_, array := base.(ir.ArrayType)
+		_, integer := base.(ir.IntType)
+		if !array && !integer && !boolean {
 			return fmt.Errorf("unsupported choose destination TypeID %d", dstTy)
 		}
 		if s.MaxCap != 0 {
@@ -421,7 +456,7 @@ func (fc *funcChecker) checkBoolCond(what string, sp *ir.Span, cond ir.Operand) 
 		return err
 	}
 
-	if !isType[ir.BoolType](fc.prog, condTy) {
+	if _, ok := fc.underlying(condTy).(ir.BoolType); !ok {
 		return fmt.Errorf("%s condition must be bool, got TypeID %d", what, condTy)
 	}
 

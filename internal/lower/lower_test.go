@@ -226,7 +226,7 @@ func TestUnsupportedControlFlowHasPosition(t *testing.T) {
 		{"fallthrough", "switch x{case 0:fallthrough;default:}", "fallthrough"},
 		{"break", "switch x{case 0:break}", "break statement"},
 		{"type_switch", "switch any(x).(type){case int:}", "*ast.TypeSwitchStmt"},
-		{"bit_assignment", "x &= 1", "unsupported assignment operator &="},
+		{"recursion", "return F(x)", "recursive call"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -244,6 +244,49 @@ func TestUnsupportedControlFlowHasPosition(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), "f.go:3:") || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v", err)
+			}
+		})
+	}
+}
+
+func TestReviewLowering(t *testing.T) {
+	pkg, err := frontend.Load("../../testdata/callsbits", []string{"lowering.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Copy", "Condition", "Word", "Index", "Unsafe", "Safe", "Ptr"} {
+		t.Run(name, func(t *testing.T) {
+			spec := frontend.VerificationSpec{ID: name, Postconditions: []string{"true"}}
+			switch name {
+			case "Word":
+				spec.Decls = []frontend.DeclSpec{{Name: "w", Type: "Word"}}
+			case "Ptr":
+				spec.Steps = []frontend.CallStep{{Call: name, Returns: []string{"r"}}}
+				spec.Postconditions = []string{"(= (select post_r_elems_arr 0) 0)"}
+			default:
+				spec.Steps = []frontend.CallStep{{Call: name}}
+			}
+			draft, err := lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+			if name == "Unsafe" {
+				if err == nil || !strings.Contains(err.Error(), "lowering.go:38:") || !strings.Contains(err.Error(), "evaluation order") {
+					t.Fatalf("assignment order error = %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = ircheck.Check(draft); err != nil {
+				t.Fatal(err)
+			}
+			if name == "Ptr" {
+				body := draft.Funcs[draft.Specs[0].Harness].Body
+				raw := body[len(body)-2].(ir.Raw)
+				for _, want := range []string{"post_r_ptr", "post_r_elems_arr", "post_r_elems_len"} {
+					if !slices.ContainsFunc(raw.Binds, func(b ir.Bind) bool { return b.Name == want }) {
+						t.Fatalf("missing %s", want)
+					}
+				}
 			}
 		})
 	}

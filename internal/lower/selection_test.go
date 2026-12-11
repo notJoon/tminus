@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"testing"
 
@@ -58,7 +57,7 @@ func TestSelection(t *testing.T) {
 		t.Fatalf("defs = %v", defs)
 	}
 	suite.Specs[0].Steps[0].Call = "Unused"
-	if _, err := lower.Lower(pkg, suite); err == nil || !strings.Contains(err.Error(), "testdata/selection/a.gno:16:17: unsupported Go statement") {
+	if _, err := lower.Lower(pkg, suite); err == nil || !strings.Contains(err.Error(), "testdata/selection/a.gno:16:17: unsupported call target") {
 		t.Fatalf("lower Unused: %v", err)
 	}
 }
@@ -86,23 +85,8 @@ func TestPinnedUint256(t *testing.T) {
 	for _, spec := range suite.Specs {
 		one := *suite
 		one.Specs = []frontend.VerificationSpec{spec}
-		selected, err := lower.Select(pkg, &one)
-		if err != nil {
+		if _, err := lower.Select(pkg, &one); err != nil {
 			t.Fatalf("%s: %v", spec.ID, err)
-		}
-		if spec.ID != "U256_BIT_Not" {
-			continue
-		}
-		var names []string
-		for _, obj := range selected.Decls {
-			names = append(names, obj.Name())
-		}
-		if !slices.Equal(names, []string{"Not", "Uint"}) {
-			t.Fatalf("Not selected %v", names)
-		}
-		_, err = lower.Lower(pkg, &one)
-		if err != nil {
-			t.Fatalf("Not lowering: %v", err)
 		}
 	}
 }

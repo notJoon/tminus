@@ -16,14 +16,22 @@ func Chain(x int) int {
 	return x
 }
 
+type counter struct{ calls int }
+
+func (c *counter) advance() bool {
+	c.calls++
+	return true
+}
+
 func SwitchOrder(target int) int {
-	switch target {
-	case 1, 2:
-		return target
+	var c counter
+	switch {
+	case c.advance() && c.calls == target, c.advance() && c.calls == target:
+		return c.calls
 	default:
-		return 13
-	case 3 + 0/(target-1):
-		return 3
+		return 10 + c.calls
+	case c.advance() && c.calls == target:
+		return c.calls
 	}
 }
 

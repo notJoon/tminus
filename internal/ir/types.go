@@ -75,3 +75,14 @@ func (PointerType) isType()   {}
 func (InterfaceType) isType() {}
 func (NamedType) isType()     {}
 func (ExternalType) isType()  {}
+
+// Underlying follows named types to their concrete type.
+func (p *Program) Underlying(id TypeID) TypeID {
+	for {
+		n, ok := p.Types[id].(NamedType)
+		if !ok {
+			return id
+		}
+		id = n.Underlying
+	}
+}

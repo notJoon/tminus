@@ -79,6 +79,18 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 		name   string
 		mutate func(d *lower.CoreDraft)
 	}{
+		{"unknown_intrinsic", func(d *lower.CoreDraft) {
+			d.Funcs[1].Body[0] = ir.Call{Callee: ir.Callee{Kind: ir.CalleeIntrinsic, Name: "bits.RotateLeft64"}, Dsts: []ir.ValueID{0}}
+		}},
+		{"intrinsic_arity", func(d *lower.CoreDraft) {
+			d.Funcs[1].Body[0] = ir.Call{Callee: ir.Callee{Kind: ir.CalleeIntrinsic, Name: "bits.Add64"}, Dsts: []ir.ValueID{0}}
+		}},
+		{"intrinsic_signed_arg", func(d *lower.CoreDraft) {
+			d.Funcs[1].Body[0] = ir.Call{Callee: ir.Callee{Kind: ir.CalleeIntrinsic, Name: "bits.Len64"}, Args: []ir.Operand{ir.Const{Type: 0}}, Dsts: []ir.ValueID{0}}
+		}},
+		{"bool_shift", func(d *lower.CoreDraft) {
+			d.Funcs[1].Body[0] = ir.Eval{Op: ir.OpShr, Type: 0, Dst: 0, Args: []ir.Operand{ir.Const{Type: 0}, ir.Const{Type: 1}}}
+		}},
 		{"branch_only_value", func(d *lower.CoreDraft) {
 			f := &d.Funcs[1]
 			f.Body[0] = ir.If{Cond: ir.Const{Type: 1}, Then: ir.Block{f.Body[0]}}

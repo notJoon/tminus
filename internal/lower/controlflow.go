@@ -52,9 +52,7 @@ func (fb *funcBuilder) shortCircuit(n ast.Node, left ir.Operand, or bool, right 
 	} else {
 		fb.emitIf(n, left, rhs, fixed)
 	}
-	dst := fb.allocValue(ty)
-	fb.fn.Body = append(fb.fn.Body, ir.Load{Origin: fb.origin(fb.l.spanOf(n)), Dst: dst, Src: tmp})
-	return ir.Value{ID: dst}, nil
+	return fb.load(n, ty, tmp), nil
 }
 
 func (fb *funcBuilder) lowerSwitch(s *ast.SwitchStmt) error {
@@ -122,38 +120,29 @@ func (fb *funcBuilder) lowerSwitch(s *ast.SwitchStmt) error {
 }
 
 func (fb *funcBuilder) update(n ast.Node, lhs ast.Expr, op ir.Op, rhs ast.Expr) error {
-	var place ir.Place
-	switch x := lhs.(type) {
-	case *ast.Ident:
-		loc, err := fb.lookupLocal(x)
-		if err != nil {
-			return err
-		}
-		place = ir.Local{Local: loc}
-	case *ast.IndexExpr:
-		p, err := fb.indexPlace(x)
-		if err != nil {
-			return err
-		}
-		place = p
-		fb.indexTraps(x, p)
-	default:
-		return fmt.Errorf("%s: unsupported assignment target %T", fb.l.pos(lhs), lhs)
+	if rhs != nil && fb.effects(rhs).calls > 0 && fb.effects(lhs).read {
+		return fmt.Errorf("%s: unsupported compound assignment evaluation order", fb.l.pos(n))
 	}
+	place, err := fb.place(lhs)
+	if err != nil {
+		return err
+	}
+	fb.placeTraps(lhs, place)
 	ty, err := fb.l.lowerType(fb.l.pkg.Info.TypeOf(lhs))
 	if err != nil {
 		return fmt.Errorf("%s: %w", fb.l.pos(lhs), err)
 	}
-	dst := fb.allocValue(ty)
-	fb.fn.Body = append(fb.fn.Body, ir.Load{Origin: fb.origin(fb.l.spanOf(lhs)), Dst: dst, Src: place})
+	old := fb.load(lhs, ty, place)
 	var v ir.Operand = ir.Const{Type: ty, Int: big.NewInt(1)}
-	if rhs != nil {
+	if count, ok := fb.untypedShiftCount(op, rhs); ok {
+		v = count
+	} else if rhs != nil {
 		v, err = fb.evalExpr(rhs)
 		if err != nil {
 			return err
 		}
 	}
-	v = fb.binary(n, op, ty, ir.Value{ID: dst}, v)
+	v = fb.binary(n, op, ty, old, v)
 	fb.fn.Body = append(fb.fn.Body, ir.Assign{Origin: fb.origin(fb.l.spanOf(n)), Dst: place, Src: v})
 	return nil
 }
