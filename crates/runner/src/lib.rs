@@ -1,10 +1,14 @@
 //! Runs an SmtQuery on Z3 and reports a SolverOutcome.
 
+mod scan;
+
 use std::time::{Duration, Instant};
 
 use smtenc::{EncoderConfig, SmtQuery};
 use vcgen::ir::Expect;
 use vcgen::{AssumptionId, ObligationId};
+
+use scan::{Head, Scanner};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
@@ -54,22 +58,6 @@ pub const Z3_PARAMS: &[(&str, &str)] = &[
     ("smtlib2_compliant", "true"),
 ];
 
-/// Commands a body may contain. Z3 silently ignores or resets on anything else.
-const BODY_COMMANDS: &[&str] = &[
-    "assert",
-    "declare-const",
-    "declare-datatype",
-    "declare-datatypes",
-    "declare-fun",
-    "declare-sort",
-    "define-const",
-    "define-fun",
-    "define-fun-rec",
-    "define-funs-rec",
-    "define-sort",
-    "set-info",
-];
-
 /// A CLI script split into its optional leading `set-logic` and the body before `(check-sat)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CliScript<'a> {
@@ -82,27 +70,28 @@ pub fn split_cli_script(script: &str) -> Result<CliScript<'_>, ScriptError> {
     let mut logic = None;
     let mut body_start = 0;
     let mut check_sat = None;
-    let mut first = true;
-    scan_top_commands(script, |cmd| {
-        let is_first = std::mem::replace(&mut first, false);
+    for (index, cmd) in Scanner::new(script).enumerate() {
+        let cmd = cmd?;
         if check_sat.is_some() {
-            return Err(if cmd.head == "check-sat" {
+            return Err(if cmd.head == Head::CheckSat {
                 ScriptError::MultipleCheckSat
             } else {
                 ScriptError::TrailingCommands
             });
         }
         match cmd.head {
-            "set-logic" if is_first => {
+            Head::SetLogic if index == 0 => {
                 logic = Some(cmd.args);
                 body_start = cmd.end;
             }
-            "check-sat" if cmd.args.is_empty() => check_sat = Some(cmd.start),
-            "check-sat" => return Err(ScriptError::MalformedCheckSat),
-            head => check_body_command(head)?,
+            Head::CheckSat if cmd.args.is_empty() => check_sat = Some(cmd.start),
+            Head::CheckSat => return Err(ScriptError::MalformedCheckSat),
+            Head::Body(_) => {}
+            head @ (Head::SetLogic | Head::Other(_)) => {
+                return Err(ScriptError::ForbiddenCommand(head.to_string()));
+            }
         }
-        Ok(())
-    })?;
+    }
     let end = check_sat.ok_or(ScriptError::MissingCheckSat)?;
     Ok(CliScript {
         logic,
@@ -114,7 +103,14 @@ pub fn split_cli_script(script: &str) -> Result<CliScript<'_>, ScriptError> {
 ///
 /// The timeout bounds only `check()`, unlike the CLI `-T` process limit, so overall deadlines belong to the caller.
 pub fn check_body(logic: Option<&str>, body: &str, timeout: Duration) -> Verdict {
-    if let Err(err) = scan_top_commands(body, |cmd| check_body_command(cmd.head)) {
+    let body_only = Scanner::new(body).try_for_each(|cmd| {
+        let cmd = cmd?;
+        match cmd.head {
+            Head::Body(_) => Ok(()),
+            head => Err(ScriptError::ForbiddenCommand(head.to_string())),
+        }
+    });
+    if let Err(err) = body_only {
         return Verdict::Error(err.to_string());
     }
 
@@ -172,130 +168,6 @@ pub fn run(query: &SmtQuery, expected: Expect, timeout: Duration) -> SolverOutco
         raw_smt: !query.raws.is_empty(),
         elapsed: start.elapsed(),
     }
-}
-
-fn check_body_command(head: &str) -> Result<(), ScriptError> {
-    if BODY_COMMANDS.contains(&head) {
-        Ok(())
-    } else {
-        Err(ScriptError::ForbiddenCommand(head.to_string()))
-    }
-}
-
-struct TopCommand<'a> {
-    start: usize,
-    end: usize,
-    head: &'a str,
-    /// Trimmed text between the head and the closing parenthesis.
-    args: &'a str,
-}
-
-fn is_delimiter(b: u8) -> bool {
-    matches!(
-        b,
-        b' ' | b'\t' | b'\r' | b'\n' | b'(' | b')' | b';' | b'"' | b'|'
-    )
-}
-
-fn skip_ws_and_comments(bytes: &[u8], mut i: usize) -> usize {
-    while i < bytes.len() {
-        match bytes[i] {
-            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
-            b';' => {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            _ => break,
-        }
-    }
-    i
-}
-
-/// Returns the end of the string literal, quoted symbol or atom starting at `i`.
-fn scan_token(bytes: &[u8], mut i: usize) -> Result<usize, ScriptError> {
-    match bytes.get(i) {
-        Some(b'"') => {
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] != b'"' {
-                    i += 1;
-                } else if bytes.get(i + 1) == Some(&b'"') {
-                    i += 2;
-                } else {
-                    return Ok(i + 1);
-                }
-            }
-            Err(ScriptError::Syntax("unterminated string literal"))
-        }
-        Some(b'|') => {
-            i += 1;
-            while i < bytes.len() {
-                match bytes[i] {
-                    // SMT-LIB 2.6 forbids it, while Z3 reads it as an escape.
-                    b'\\' => return Err(ScriptError::Syntax("backslash in quoted symbol")),
-                    b'|' => return Ok(i + 1),
-                    _ => i += 1,
-                }
-            }
-            Err(ScriptError::Syntax("unterminated quoted symbol"))
-        }
-        _ => {
-            while i < bytes.len() && !is_delimiter(bytes[i]) {
-                i += 1;
-            }
-            Ok(i)
-        }
-    }
-}
-
-fn scan_top_commands<'a>(
-    text: &'a str,
-    mut on_cmd: impl FnMut(TopCommand<'a>) -> Result<(), ScriptError>,
-) -> Result<(), ScriptError> {
-    let bytes = text.as_bytes();
-    let mut i = skip_ws_and_comments(bytes, 0);
-    while i < bytes.len() {
-        if bytes[i] != b'(' {
-            return Err(ScriptError::Syntax("top-level item must be a command list"));
-        }
-        let start = i;
-        let head_start = skip_ws_and_comments(bytes, i + 1);
-        let head_end = scan_token(bytes, head_start)?;
-        if head_end == head_start {
-            return Err(ScriptError::Syntax("command head must be a symbol"));
-        }
-
-        let mut depth = 1usize;
-        i = head_end;
-        let args_end = loop {
-            i = skip_ws_and_comments(bytes, i);
-            match bytes.get(i) {
-                None => return Err(ScriptError::Syntax("unclosed parenthesis")),
-                Some(b'(') => {
-                    depth += 1;
-                    i += 1;
-                }
-                Some(b')') => {
-                    depth -= 1;
-                    i += 1;
-                    if depth == 0 {
-                        break i - 1;
-                    }
-                }
-                Some(_) => i = scan_token(bytes, i)?,
-            }
-        };
-
-        on_cmd(TopCommand {
-            start,
-            end: i,
-            head: &text[head_start..head_end],
-            args: text[head_end..args_end].trim(),
-        })?;
-        i = skip_ws_and_comments(bytes, i);
-    }
-    Ok(())
 }
 
 #[cfg(test)]
