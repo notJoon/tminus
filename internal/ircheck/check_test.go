@@ -104,6 +104,23 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 		}
 	})
 
+	t.Run("distinct_struct_types", func(t *testing.T) {
+		d := validDraft()
+		d.Types = append(d.Types,
+			ir.StructType{Fields: []ir.Field{{Name: "x", Type: 0}}},
+			ir.StructType{Fields: []ir.Field{{Name: "x", Type: 0}}},
+		)
+		d.Funcs[1].Locals = append(d.Funcs[1].Locals, ir.LocalDecl{Name: "s", Type: 2})
+		d.Funcs[1].Values = append(d.Funcs[1].Values, 3)
+		d.Funcs[1].Body = ir.Block{
+			ir.Load{Origin: ir.Origin{Stmt: 0}, Dst: 2, Src: ir.Local{Local: 1}},
+			ir.Assign{Origin: ir.Origin{Stmt: 1}, Dst: ir.Local{Local: 1}, Src: ir.Value{ID: 2}},
+		}
+		if _, err := ircheck.Check(d); err == nil {
+			t.Fatal("expected distinct struct types to mismatch")
+		}
+	})
+
 	t.Run("non_bool_assert", func(t *testing.T) {
 		d := validDraft()
 		d.Funcs[2].Body[2] = ir.Assert{

@@ -454,7 +454,17 @@ func sameType(p *ir.Program, a, b ir.TypeID) bool {
 	if a == b {
 		return true
 	}
-	return p.Types[a] == p.Types[b]
+	// Only scalar types compare structurally. Interface == on struct, named
+	// or interface types panics because their fields hold slices.
+	switch ta := p.Types[a].(type) {
+	case ir.IntType:
+		tb, ok := p.Types[b].(ir.IntType)
+		return ok && ta == tb
+	case ir.BoolType:
+		_, ok := p.Types[b].(ir.BoolType)
+		return ok
+	}
+	return false
 }
 
 func checkSpan(p *ir.Program, sp *ir.Span) error {
