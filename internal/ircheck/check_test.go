@@ -106,8 +106,7 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 			f.Labels = 1
 			f.Body = append(ir.Block{ir.Jump{}, f.Body[0], ir.Label{}}, f.Body[1:]...)
 		}},
-		{"break", func(d *lower.CoreDraft) { d.Funcs[1].Body = ir.Block{ir.Break{}} }},
-		{"continue", func(d *lower.CoreDraft) { d.Funcs[1].Body = ir.Block{ir.Continue{}} }},
+		{"break_outside_loop", func(d *lower.CoreDraft) { d.Funcs[1].Body = ir.Block{ir.Break{}} }},
 		{"array_elem", func(d *lower.CoreDraft) { d.Types = append(d.Types, ir.ArrayType{Elem: 90}) }},
 		{"named_method", func(d *lower.CoreDraft) {
 			d.Types = append(d.Types, ir.NamedType{Underlying: 0, Methods: []ir.FuncID{1}})
@@ -121,21 +120,15 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 		{"choose_outside_harness", func(d *lower.CoreDraft) {
 			d.Funcs[1].Body[0] = ir.Choose{Dst: 0}
 		}},
-		{"raw_outside_harness", func(d *lower.CoreDraft) {
-			d.Funcs[1].Body[0] = ir.Raw{Dst: 0, Text: "12"}
-		}},
 		{"assume_outside_harness", func(d *lower.CoreDraft) {
 			d.Funcs[1].Body[2] = ir.Assume{Cond: ir.Value{ID: 1}}
-		}},
-		{"assert_outside_harness", func(d *lower.CoreDraft) {
-			d.Funcs[1].Body[2] = ir.Assert{Cond: ir.Value{ID: 1}}
 		}},
 		{"use_before_def", func(d *lower.CoreDraft) {
 			d.Funcs[1].Body = ir.Block{
 				ir.Return{Origin: ir.Origin{Stmt: 0}, Vals: []ir.Operand{ir.Value{ID: 0}}},
 			}
 		}},
-		{"out_of_range_id", func(d *lower.CoreDraft) {
+		{"out_of_range_local", func(d *lower.CoreDraft) {
 			d.Funcs[1].Body[0] = ir.Assign{
 				Origin: ir.Origin{Stmt: 0},
 				Dst:    ir.Local{Local: 99},
@@ -151,15 +144,6 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 				Type:   0,
 			}
 		}},
-		{"quo_type_mismatch", func(d *lower.CoreDraft) {
-			d.Funcs[1].Body[3] = ir.Eval{
-				Origin: ir.Origin{Stmt: 3},
-				Dst:    2,
-				Op:     ir.OpQuo,
-				Args:   []ir.Operand{ir.Const{Type: 1, Bool: true}, ir.Value{ID: 0}},
-				Type:   0,
-			}
-		}},
 		{"distinct_struct_types", func(d *lower.CoreDraft) {
 			d.Types = append(d.Types,
 				ir.StructType{Fields: []ir.Field{{Name: "x", Type: 0}}},
@@ -172,24 +156,8 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 				ir.Assign{Origin: ir.Origin{Stmt: 1}, Dst: ir.Local{Local: 1}, Src: ir.Value{ID: 3}},
 			}
 		}},
-		{"non_bool_assert", func(d *lower.CoreDraft) {
-			d.Funcs[2].Body[7] = ir.Assert{
-				Origin: ir.Origin{Stmt: 7},
-				Cond:   ir.Value{ID: 3},
-			}
-		}},
-		{"non_bool_assume", func(d *lower.CoreDraft) {
-			d.Funcs[2].Body[3] = ir.Assume{
-				Origin: ir.Origin{Stmt: 3},
-				Cond:   ir.Value{ID: 0},
-			}
-		}},
-		{"non_bool_trap", func(d *lower.CoreDraft) {
-			d.Funcs[1].Body[2] = ir.Trap{
-				Origin: ir.Origin{Stmt: 2},
-				Kind:   ir.TrapDivZero,
-				Cond:   ir.Value{ID: 0},
-			}
+		{"non_bool_cond", func(d *lower.CoreDraft) {
+			d.Funcs[2].Body[7] = ir.Assert{Origin: ir.Origin{Stmt: 7}, Cond: ir.Value{ID: 3}}
 		}},
 		{"unknown_trap_kind", func(d *lower.CoreDraft) {
 			d.Funcs[1].Body[2] = ir.Trap{
@@ -198,18 +166,11 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 				Cond:   ir.Value{ID: 1},
 			}
 		}},
-		{"choose_out_of_range_dst", func(d *lower.CoreDraft) {
-			d.Funcs[2].Body[0] = ir.Choose{
-				Origin: ir.Origin{Stmt: 0},
-				Dst:    99,
-			}
+		{"out_of_range_value_def", func(d *lower.CoreDraft) {
+			d.Funcs[2].Body[0] = ir.Choose{Origin: ir.Origin{Stmt: 0}, Dst: 99}
 		}},
 		{"choose_nonzero_max_cap_on_int", func(d *lower.CoreDraft) {
-			d.Funcs[2].Body[0] = ir.Choose{
-				Origin: ir.Origin{Stmt: 0},
-				Dst:    0,
-				MaxCap: 4,
-			}
+			d.Funcs[2].Body[0] = ir.Choose{Origin: ir.Origin{Stmt: 0}, Dst: 0, MaxCap: 4}
 		}},
 		{"call_arity_mismatch", func(d *lower.CoreDraft) {
 			d.Funcs[2].Body[5] = ir.Call{

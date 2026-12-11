@@ -1,0 +1,101 @@
+use std::{fs, path::Path, process::Command};
+
+use vcgen::ir::Program;
+
+const QUOTIENT_GOLDEN: &str =
+    include_str!("../../../testdata/quotient/quotient.program.golden.json");
+const EXCHANGE_GOLDEN: &str =
+    include_str!("../../../testdata/exchange/exchange.program.golden.json");
+
+#[test]
+fn tminus_verify_cli_outputs_and_rejections() {
+    let bin = env!("CARGO_BIN_EXE_tminus-verify");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pid = std::process::id();
+    let scratch = std::env::temp_dir().join(format!("tminus-verify-{pid}.json"));
+    let json_out = std::env::temp_dir().join(format!("tminus-verify-report-{pid}.json"));
+
+    // Reject program with no specs.
+    let empty_prog = r#"{"version":1,"files":[],"types":[],"funcs":[{"name":"global_init","params":null,"results":null,"locals":null,"values":null,"labels":0,"body":null}],"globals":null,"global_init":0,"init_funcs":null,"specs":[]}"#;
+    fs::write(&scratch, empty_prog).unwrap();
+    let empty = Command::new(bin).arg(&scratch).output().unwrap();
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&empty.stderr).contains("program contains no specs"));
+
+    // Reject duplicate spec IDs.
+    let mut duplicate: serde_json::Value = serde_json::from_str(QUOTIENT_GOLDEN).unwrap();
+    duplicate["specs"][1]["id"] = duplicate["specs"][0]["id"].clone();
+    fs::write(&scratch, duplicate.to_string()).unwrap();
+    let dup = Command::new(bin).arg(&scratch).output().unwrap();
+    assert_eq!(dup.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&dup.stderr).contains("duplicate spec id Quotient_d3_is_4"));
+
+    // Fail with exit code 1 on verdict mismatch.
+    let flipped = EXCHANGE_GOLDEN.replacen("\"expect\": \"sat\"", "\"expect\": \"unsat\"", 1);
+    fs::write(&scratch, flipped).unwrap();
+    let mismatch = Command::new(bin).arg(&scratch).output().unwrap();
+    let _ = fs::remove_file(&scratch);
+    assert_eq!(mismatch.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&mismatch.stdout)
+            .lines()
+            .skip(1)
+            .any(|line| line.ends_with("fail"))
+    );
+
+    // Verify multiple programs from an arbitrary working directory and emit --json report.
+    let ok = Command::new(bin)
+        .current_dir(std::env::temp_dir())
+        .args(["--timeout", "5", "--json"])
+        .arg(&json_out)
+        .arg(root.join("testdata/quotient/quotient.program.golden.json"))
+        .arg(root.join("testdata/exchange/exchange.program.golden.json"))
+        .output()
+        .unwrap();
+    assert!(
+        ok.status.success(),
+        "expected exit 0, got {}: {}",
+        ok.status,
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&ok.stdout);
+    for spec in &serde_json::from_str::<Program>(QUOTIENT_GOLDEN)
+        .unwrap()
+        .specs
+    {
+        let mut lines = stdout
+            .lines()
+            .skip_while(|line| line.split_whitespace().next() != Some(&spec.id));
+        assert!(lines.next().is_some(), "missing row for {}", spec.id);
+        let expected = if spec.check_safety {
+            "  div_zero testdata/quotient/quotient.go:6:9"
+        } else {
+            "  div_zero testdata/quotient/quotient.go:6:9 (excluded)"
+        };
+        assert_eq!(lines.next(), Some(expected), "{}", spec.id);
+    }
+
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(&json_out).unwrap()).unwrap();
+    let _ = fs::remove_file(&json_out);
+    assert_eq!(rows.len(), 8);
+    let row = &rows[3];
+    assert_eq!(row["id"], "Quotient_d0_unchecked");
+    assert_eq!(row["expect"], "unsat");
+    assert_eq!(row["verdict"], "unsat");
+    assert_eq!(row["check_safety"], false);
+    assert!(row["elapsed_ms"].is_u64());
+    assert!(
+        row["obligations"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!({
+                "kind": "div_zero",
+                "path": "testdata/quotient/quotient.go",
+                "line": 6,
+                "col": 9,
+                "included": false
+            }))
+    );
+}

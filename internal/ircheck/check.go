@@ -46,6 +46,10 @@ func checkProgram(p *ir.Program) error {
 			return fmt.Errorf("types[%d]: nil type", i)
 		}
 		switch t := ty.(type) {
+		case ir.IntType:
+			if t.Bits <= 0 {
+				return fmt.Errorf("types[%d]: invalid int bit width %d", i, t.Bits)
+			}
 		case ir.ArrayType:
 			if t.Len < 0 || !validTypeID(p, t.Elem) {
 				return fmt.Errorf("types[%d]: invalid array", i)
@@ -63,9 +67,6 @@ func checkProgram(p *ir.Program) error {
 					return fmt.Errorf("types[%d]: invalid method %d", i, m)
 				}
 			}
-		}
-		if it, ok := ty.(ir.IntType); ok && it.Bits <= 0 {
-			return fmt.Errorf("types[%d]: invalid int bit width %d", i, it.Bits)
 		}
 	}
 

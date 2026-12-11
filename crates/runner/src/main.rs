@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use runner::{Verdict, run};
 use smtenc::{EncoderConfig, encode};
-use vcgen::ir::{Expect, File, Program, Span};
+use vcgen::ir::{Expect, File, Program};
 use vcgen::{Obligation, ObligationId, ObligationKind, Origin, generate};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -209,21 +209,16 @@ fn obligation_kind_label(kind: ObligationKind) -> &'static str {
 
 fn format_origin_location(files: &[File], origin: &Origin) -> String {
     if let Some(span) = origin.span {
-        return format_span(files, span);
+        let path = files
+            .get(span.file.0 as usize)
+            .map(|f| f.path.as_str())
+            .unwrap_or("<unknown>");
+        return format!("{path}:{}:{}", span.line, span.col);
     }
     if let Some(spec) = &origin.spec {
         return format!("{}:{}", spec.spec, spec.field);
     }
     format!("func#{}@stmt#{}", origin.func.0, origin.stmt.0)
-}
-
-fn format_span(files: &[File], span: Span) -> String {
-    let idx = span.file.0 as usize;
-    let path = files
-        .get(idx)
-        .map(|f| f.path.as_str())
-        .unwrap_or("<unknown>");
-    format!("{path}:{}:{}", span.line, span.col)
 }
 
 fn expect_label(e: Expect) -> &'static str {

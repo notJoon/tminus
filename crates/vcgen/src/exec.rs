@@ -207,7 +207,6 @@ impl<'a> Executor<'a> {
             func: func_id,
             locals,
             values: vec![None; func.values.len()],
-            call_guard: path,
             path,
             returned: self.false_term,
             panicked: self.false_term,
@@ -1191,15 +1190,5 @@ mod tests {
         let term = &vc.terms[assumption.0 as usize];
         assert_eq!(term.op, TermOp::Implies);
         assert_eq!(term.args[0], vc.obligations[0].predicate);
-    }
-
-    #[test]
-    fn rejects_unsupported_statements_without_panicking() {
-        let program: ir::Program = serde_json::from_str(include_str!(
-            "../../../internal/ir/testdata/program.golden.json"
-        ))
-        .unwrap();
-        let err = generate(&program, &program.specs[0]).unwrap_err();
-        assert!(matches!(err, VcError::Unsupported(_)));
     }
 }

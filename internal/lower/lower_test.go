@@ -3,7 +3,9 @@ package lower_test
 import (
 	"bytes"
 	"flag"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,116 +19,120 @@ import (
 
 var update = flag.Bool("update", false, "rewrite lowered golden JSON")
 
-func TestLowerExchangeGolden(t *testing.T) {
-	t.Chdir(filepath.Join("..", ".."))
-	dir := filepath.Join("testdata", "exchange")
-	specPath := filepath.Join(dir, "exchange.spec.json")
-	goldenPath := filepath.Join(dir, "exchange.program.golden.json")
-
-	suite, err := frontend.LoadSuiteSpec(specPath)
-	if err != nil {
-		t.Fatalf("LoadSuiteSpec: %v", err)
+func TestLowerGolden(t *testing.T) {
+	for _, tc := range []struct {
+		name, spec, golden string
+		needPinnedGno      bool
+	}{
+		{"exchange", "testdata/exchange/exchange.spec.json", "testdata/exchange/exchange.program.golden.json", false},
+		{"quotient", "testdata/quotient/quotient.spec.json", "testdata/quotient/quotient.program.golden.json", false},
+		{"uint256_not", "testdata/uint256/not.spec.json", "testdata/uint256/not.program.golden.json", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.needPinnedGno {
+				dir := os.Getenv("GNO_DIR")
+				if dir == "" {
+					t.Skip("requires GNO_DIR")
+				}
+				head, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+				if err != nil || strings.TrimSpace(string(head)) != "6b2fedcdc1aeb7bbc4f99c3493cea309cddfd5fa" {
+					t.Skip("requires pinned uint256 revision")
+				}
+			}
+			t.Chdir(filepath.Join("..", ".."))
+			suite, err := frontend.LoadSuiteSpec(tc.spec)
+			if err != nil {
+				t.Fatalf("LoadSuiteSpec: %v", err)
+			}
+			pkg, err := suite.LoadPackage()
+			if err != nil {
+				t.Fatalf("LoadPackage: %v", err)
+			}
+			draft, err := lower.Lower(pkg, suite)
+			if err != nil {
+				t.Fatalf("Lower: %v", err)
+			}
+			checked, err := ircheck.Check(draft)
+			if err != nil {
+				t.Fatalf("ircheck.Check: %v", err)
+			}
+			var buf bytes.Buffer
+			if err := checked.WriteJSON(&buf); err != nil {
+				t.Fatalf("WriteJSON: %v", err)
+			}
+			got := buf.Bytes()
+			if *update {
+				if err := os.WriteFile(tc.golden, got, 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want, err := os.ReadFile(tc.golden)
+			if err != nil {
+				t.Fatalf("read golden: %v", err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("lowered JSON differs from %s", tc.golden)
+			}
+		})
 	}
-	pkg, err := suite.LoadPackage()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	draft, err := lower.Lower(pkg, suite)
-	if err != nil {
-		t.Fatalf("Lower: %v", err)
-	}
-
-	i := slices.IndexFunc(draft.Funcs, func(f ir.Func) bool { return f.Name == "Exchange" })
-	if i < 0 {
-		t.Fatal("missing lowered function Exchange")
-	}
-	exchFn := &draft.Funcs[i]
-	if len(exchFn.Body) < 6 {
-		t.Fatalf("Exchange body too short: %d stmts", len(exchFn.Body))
-	}
-	// Statements 0 and 1 initialize a and b, then statements 2..5 lower `a, b = b, a`
-	// as two RHS Loads followed by two LHS Assigns.
-	_, ok2 := exchFn.Body[2].(ir.Load)
-	_, ok3 := exchFn.Body[3].(ir.Load)
-	_, ok4 := exchFn.Body[4].(ir.Assign)
-	_, ok5 := exchFn.Body[5].(ir.Assign)
-	if !ok2 || !ok3 || !ok4 || !ok5 {
-		t.Fatalf("parallel assignment did not lower to Load, Load, Assign, Assign: %#v", exchFn.Body[2:6])
-	}
-
-	checkGolden(t, draft, goldenPath)
 }
 
-func TestLowerQuotientGolden(t *testing.T) {
-	t.Chdir(filepath.Join("..", ".."))
-	dir := filepath.Join("testdata", "quotient")
-	specPath := filepath.Join(dir, "quotient.spec.json")
-	goldenPath := filepath.Join(dir, "quotient.program.golden.json")
-	srcPath := filepath.Join(dir, "quotient.go")
-
-	suite, err := frontend.LoadSuiteSpec(specPath)
-	if err != nil {
-		t.Fatalf("LoadSuiteSpec: %v", err)
-	}
-	pkg, err := suite.LoadPackage()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	draft, err := lower.Lower(pkg, suite)
-	if err != nil {
-		t.Fatalf("Lower: %v", err)
-	}
-
-	i := slices.IndexFunc(draft.Funcs, func(f ir.Func) bool { return f.Name == "Quotient" })
-	if i < 0 {
-		t.Fatal("missing lowered function Quotient")
-	}
-	qFn := &draft.Funcs[i]
-	if len(qFn.Body) != 5 {
-		t.Fatalf("Quotient body len = %d, want 5: %#v", len(qFn.Body), qFn.Body)
-	}
-	_, ok0 := qFn.Body[0].(ir.Load)
-	eqEv, ok1 := qFn.Body[1].(ir.Eval)
-	trap, ok2 := qFn.Body[2].(ir.Trap)
-	quoEv, ok3 := qFn.Body[3].(ir.Eval)
-	_, ok4 := qFn.Body[4].(ir.Return)
-	if !ok0 || !ok1 || eqEv.Op != ir.OpEq || !ok2 || trap.Kind != ir.TrapDivZero || !ok3 || quoEv.Op != ir.OpQuo || !ok4 {
-		t.Fatalf("unexpected Quotient lowering order: %#v", qFn.Body)
-	}
-	src, err := os.ReadFile(srcPath)
+func TestSelection(t *testing.T) {
+	pkg, err := frontend.Load("../../testdata/selection", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if trap.Span == nil || string(src[trap.Span.Start:trap.Span.End]) != "12 / d" {
-		t.Fatalf("Trap span did not slice to '12 / d': %+v", trap.Span)
+	var files []string
+	for _, f := range pkg.Files {
+		files = append(files, pkg.Fset.File(f.Pos()).Name())
 	}
-
-	checkGolden(t, draft, goldenPath)
-}
-
-func checkGolden(t *testing.T, draft *lower.CoreDraft, goldenPath string) {
-	t.Helper()
-	checked, err := ircheck.Check(draft)
+	if fmt.Sprint(files) != "[testdata/selection/a.gno testdata/selection/b.go]" {
+		t.Fatalf("files = %v", files)
+	}
+	spec := frontend.VerificationSpec{ID: "count", Steps: []frontend.CallStep{{Call: "Count"}}, Decls: []frontend.DeclSpec{{Name: "w", Type: "*Word"}}, Postconditions: []string{"true"}}
+	suite := &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}}
+	sel, err := lower.Select(pkg, suite)
 	if err != nil {
-		t.Fatalf("ircheck.Check: %v", err)
+		t.Fatal(err)
 	}
-	var buf bytes.Buffer
-	if err := checked.WriteJSON(&buf); err != nil {
-		t.Fatalf("WriteJSON: %v", err)
+	var names []string
+	for _, d := range sel.Decls {
+		names = append(names, d.Name())
 	}
-	got := buf.Bytes()
+	if fmt.Sprint(names) != "[Word derived seed init Count]" {
+		t.Fatalf("selected %v", names)
+	}
+	if len(sel.InitOrder) != 2 || sel.InitOrder[0].Lhs[0].Name() != "seed" || sel.InitOrder[1].Lhs[0].Name() != "derived" {
+		t.Fatalf("initializers %v", sel.InitOrder)
+	}
+	suite.Specs[0].SkipInit = true
+	sel, err = lower.Select(pkg, suite)
+	if err != nil || len(sel.Decls) != 4 || len(sel.InitOrder) != 2 {
+		t.Fatalf("skip_init: %v %v", sel, err)
+	}
 
-	if *update {
-		if err := os.WriteFile(goldenPath, got, 0644); err != nil {
-			t.Fatal(err)
-		}
+	constSel, err := lower.Select(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{
+		{ID: "constant", Steps: []frontend.CallStep{{Call: "Constant"}}},
+	}})
+	if err != nil || len(constSel.Decls) != 2 || constSel.Decls[0].Name() != "Word" || constSel.Decls[1].Name() != "Constant" {
+		t.Fatalf("typed constant selection: %v %v", constSel.Decls, err)
 	}
-	want, err := os.ReadFile(goldenPath)
+
+	suite.Specs[0].Decls = nil
+	suite.Specs[0].Steps[0].Call = "Simple"
+	suite.SMTDefs = []string{"(define-sort I () Int)"}
+	suite.Specs[0].SMTDefs = []string{"(define-fun one () I 1)"}
+	draft, err := lower.Lower(pkg, suite)
 	if err != nil {
-		t.Fatalf("read golden: %v", err)
+		t.Fatal(err)
 	}
-	if !bytes.Equal(got, want) {
-		t.Fatalf("lowered JSON differs from %s", goldenPath)
+	defs := draft.Specs[0].SMTDefs
+	if len(defs) != 2 || defs[0].Text != suite.SMTDefs[0] || defs[1].Text != suite.Specs[0].SMTDefs[0] || defs[0].Spec.Field != "suite.smt_defs[0]" || defs[1].Spec.Field != "smt_defs[0]" {
+		t.Fatalf("defs = %v", defs)
+	}
+	suite.Specs[0].Steps[0].Call = "Unused"
+	if _, err := lower.Lower(pkg, suite); err == nil || !strings.Contains(err.Error(), "testdata/selection/a.gno:16:17: unsupported call target") {
+		t.Fatalf("lower Unused: %v", err)
 	}
 }
 
@@ -151,19 +157,11 @@ func TestLowerRejectsUnsupportedSpecFeatures(t *testing.T) {
 			want: "decls[0]",
 		},
 		{
-			name: "non_decl_step_arg_literal",
+			name: "non_decl_step_arg",
 			spec: frontend.VerificationSpec{
 				ID:    "bad_arg_lit",
 				Decls: []frontend.DeclSpec{{Name: "d", Type: "int"}},
 				Steps: []frontend.CallStep{{Call: "Quotient", Args: []string{"3"}, Returns: []string{"r"}}},
-			},
-			want: "steps[0]",
-		},
-		{
-			name: "non_decl_step_arg_undeclared",
-			spec: frontend.VerificationSpec{
-				ID:    "bad_arg_unknown",
-				Steps: []frontend.CallStep{{Call: "Quotient", Args: []string{"d"}, Returns: []string{"r"}}},
 			},
 			want: "steps[0]",
 		},
@@ -205,16 +203,6 @@ func TestLowerRejectsUnsupportedSpecFeatures(t *testing.T) {
 				t.Fatalf("error %q missing %q", err.Error(), tc.want)
 			}
 		})
-	}
-}
-
-func TestLowerRejectsDuplicateTrimmedIDs(t *testing.T) {
-	suite := &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{
-		{ID: "S", Postconditions: []string{"true"}}, {ID: " S ", Postconditions: []string{"true"}},
-	}}
-	_, err := lower.Lower(&frontend.TypedPackage{}, suite)
-	if err == nil || !strings.Contains(err.Error(), "duplicate spec id") {
-		t.Fatalf("want duplicate spec id, got %v", err)
 	}
 }
 

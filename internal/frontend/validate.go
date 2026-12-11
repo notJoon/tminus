@@ -22,8 +22,7 @@ var forbiddenSMTExprHeads = func() map[string]bool {
 	return m
 }()
 
-// ValidateSMTIdent checks names used in prefixed SMT symbols.
-func ValidateSMTIdent(name string) error {
+func validateSMTIdent(name string) error {
 	if name == "" {
 		return errors.New("empty identifier")
 	}
@@ -39,13 +38,11 @@ func ValidateSMTIdent(name string) error {
 	return nil
 }
 
-// ValidateSMTExpr checks balanced parentheses, single-expression structure, and absence of SMT commands.
-func ValidateSMTExpr(expr string) error {
+func validateSMTExpr(expr string) error {
 	return parseAndValidateSMTStructure(expr, false)
 }
 
-// ValidateSMTDef checks that def is a single top-level define-fun or define-sort without embedded commands.
-func ValidateSMTDef(def string) error {
+func validateSMTDef(def string) error {
 	return parseAndValidateSMTStructure(def, true)
 }
 
@@ -202,12 +199,12 @@ func ValidateSuite(suite *SuiteSpec) error {
 	}
 
 	for i, def := range suite.SMTDefs {
-		if err := ValidateSMTDef(def); err != nil {
+		if err := validateSMTDef(def); err != nil {
 			return fmt.Errorf("suite.smt_defs[%d]: %w", i, err)
 		}
 	}
 	for i := range suite.Specs {
-		if err := ValidateSpec(&suite.Specs[i]); err != nil {
+		if err := validateSpec(&suite.Specs[i]); err != nil {
 			return err
 		}
 	}
@@ -233,16 +230,15 @@ func ValidateSuiteIDs(suite *SuiteSpec) error {
 	return nil
 }
 
-// ValidateSpec validates identifiers, defs, preconditions, step expressions, and postconditions.
-func ValidateSpec(vs *VerificationSpec) error {
+func validateSpec(vs *VerificationSpec) error {
 	for i, def := range vs.SMTDefs {
-		if err := ValidateSMTDef(def); err != nil {
+		if err := validateSMTDef(def); err != nil {
 			return fmt.Errorf("spec %s smt_defs[%d]: %w", vs.ID, i, err)
 		}
 	}
 	seenDecls := make(map[string]bool, len(vs.Decls))
 	for i, d := range vs.Decls {
-		if err := ValidateSMTIdent(d.Name); err != nil {
+		if err := validateSMTIdent(d.Name); err != nil {
 			return fmt.Errorf("spec %s decls[%d].name: %w", vs.ID, i, err)
 		}
 		if seenDecls[d.Name] {
@@ -250,26 +246,26 @@ func ValidateSpec(vs *VerificationSpec) error {
 		}
 		seenDecls[d.Name] = true
 		if d.LenSym != "" {
-			if err := ValidateSMTExpr(d.LenSym); err != nil {
+			if err := validateSMTExpr(d.LenSym); err != nil {
 				return fmt.Errorf("spec %s decls[%d].len_sym: %w", vs.ID, i, err)
 			}
 		}
 	}
 	for i, pre := range vs.Preconditions {
-		if err := ValidateSMTExpr(pre); err != nil {
+		if err := validateSMTExpr(pre); err != nil {
 			return fmt.Errorf("spec %s preconditions[%d]: %w", vs.ID, i, err)
 		}
 	}
 	for i, st := range vs.Steps {
 		for j, r := range st.Returns {
 			if r != "" && r != "_" {
-				if err := ValidateSMTIdent(r); err != nil {
+				if err := validateSMTIdent(r); err != nil {
 					return fmt.Errorf("spec %s steps[%d].returns[%d]: %w", vs.ID, i, j, err)
 				}
 			}
 		}
 		if st.CloneTo != "" {
-			if err := ValidateSMTIdent(st.CloneTo); err != nil {
+			if err := validateSMTIdent(st.CloneTo); err != nil {
 				return fmt.Errorf("spec %s steps[%d].clone_to: %w", vs.ID, i, err)
 			}
 		}
@@ -282,7 +278,7 @@ func ValidateSpec(vs *VerificationSpec) error {
 			{"field_value", st.FieldValue},
 		} {
 			if f.expr != "" {
-				if err := ValidateSMTExpr(f.expr); err != nil {
+				if err := validateSMTExpr(f.expr); err != nil {
 					return fmt.Errorf("spec %s steps[%d].%s: %w", vs.ID, i, f.name, err)
 				}
 			}
@@ -291,13 +287,13 @@ func ValidateSpec(vs *VerificationSpec) error {
 			if seenDecls[arg] {
 				continue
 			}
-			if err := ValidateSMTExpr(arg); err != nil {
+			if err := validateSMTExpr(arg); err != nil {
 				return fmt.Errorf("spec %s steps[%d].args[%d]: %w", vs.ID, i, j, err)
 			}
 		}
 	}
 	for i, post := range vs.Postconditions {
-		if err := ValidateSMTExpr(post); err != nil {
+		if err := validateSMTExpr(post); err != nil {
 			return fmt.Errorf("spec %s postconditions[%d]: %w", vs.ID, i, err)
 		}
 	}

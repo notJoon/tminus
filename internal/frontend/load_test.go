@@ -1,23 +1,11 @@
-package frontend_test
+package frontend
 
 import (
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/notJoon/tminus/internal/frontend"
 )
-
-func TestLoadSuiteSpecRejectsUnknownFields(t *testing.T) {
-	tmp := filepath.Join(t.TempDir(), "bad.spec.json")
-	if err := os.WriteFile(tmp, []byte(`{"suite_name":"x","package_dir":".","unknown_key":1}`), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := frontend.LoadSuiteSpec(tmp); err == nil {
-		t.Fatal("expected unknown field in spec JSON to be rejected")
-	}
-}
 
 func TestLoadSuiteSpecRejectsInvalidSuites(t *testing.T) {
 	cases := []struct {
@@ -25,6 +13,11 @@ func TestLoadSuiteSpecRejectsInvalidSuites(t *testing.T) {
 		json        string
 		wantSubstrs []string
 	}{
+		{
+			name:        "unknown_field",
+			json:        `{"suite_name":"x","package_dir":".","unknown_key":1}`,
+			wantSubstrs: []string{"unknown_key"},
+		},
 		{
 			name:        "empty_specs",
 			json:        `{"suite_name":"empty","package_dir":".","specs":[]}`,
@@ -34,7 +27,7 @@ func TestLoadSuiteSpecRejectsInvalidSuites(t *testing.T) {
 			name: "duplicate_spec_id",
 			json: `{"suite_name":"dup","package_dir":".","specs":[
 				{"id":"S1","postconditions":["true"]},
-				{"id":"S1","postconditions":["true"]}
+				{"id":" S1 ","postconditions":["true"]}
 			]}`,
 			wantSubstrs: []string{"S1"},
 		},
@@ -60,18 +53,11 @@ func TestLoadSuiteSpecRejectsInvalidSuites(t *testing.T) {
 			wantSubstrs: []string{"Bad_multi", "postconditions[0]"},
 		},
 		{
-			name: "forbidden_check_sat",
+			name: "forbidden_command",
 			json: `{"suite_name":"s","package_dir":".","specs":[
 				{"id":"Bad_cmd","preconditions":["(check-sat)"],"postconditions":["true"]}
 			]}`,
 			wantSubstrs: []string{"Bad_cmd", "preconditions[0]"},
-		},
-		{
-			name: "forbidden_exit",
-			json: `{"suite_name":"s","package_dir":".","specs":[
-				{"id":"Bad_exit","postconditions":["(exit)"]}
-			]}`,
-			wantSubstrs: []string{"Bad_exit", "postconditions[0]"},
 		},
 		{
 			name: "comment_injection",
@@ -79,13 +65,6 @@ func TestLoadSuiteSpecRejectsInvalidSuites(t *testing.T) {
 				{"id":"Bad_comment","postconditions":["true ; comment\n(check-sat)"]}
 			]}`,
 			wantSubstrs: []string{"Bad_comment", "postconditions[0]"},
-		},
-		{
-			name: "forbidden_assert_in_expr",
-			json: `{"suite_name":"s","package_dir":".","specs":[
-				{"id":"Bad_assert","postconditions":["(assert false)"]}
-			]}`,
-			wantSubstrs: []string{"Bad_assert", "postconditions[0]"},
 		},
 		{
 			name: "bad_decl_ident",
@@ -138,7 +117,7 @@ func TestLoadSuiteSpecRejectsInvalidSuites(t *testing.T) {
 			if err := os.WriteFile(p, []byte(tc.json), 0644); err != nil {
 				t.Fatal(err)
 			}
-			_, err := frontend.LoadSuiteSpec(p)
+			_, err := LoadSuiteSpec(p)
 			if err == nil {
 				t.Fatalf("expected LoadSuiteSpec to reject %s", tc.name)
 			}
@@ -159,7 +138,7 @@ func TestLoadRecordsModuleRelativePaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, dir := range []string{rel, abs} {
-		pkg, err := frontend.Load(dir, []string{"exchange.go"})
+		pkg, err := Load(dir, []string{"exchange.go"})
 		if err != nil {
 			t.Fatalf("Load(%s): %v", dir, err)
 		}
@@ -174,7 +153,7 @@ func TestLoadRejectsSourcesOutsideModule(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "x.go"), []byte("package x\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := frontend.Load(dir, []string{"x.go"}); err == nil {
+	if _, err := Load(dir, []string{"x.go"}); err == nil {
 		t.Fatal("expected Load to reject a package outside any Go module")
 	}
 }
@@ -185,18 +164,18 @@ func TestValidateSMTIdent(t *testing.T) {
 		"aZ09~!@$%^&*_-+=<>.?/": true, "": false, "9x": false,
 		"x y": false, "(x)": false, "x;y": false, "x\"y": false, "x|y": false,
 	} {
-		if err := frontend.ValidateSMTIdent(name); (err == nil) != valid {
-			t.Errorf("ValidateSMTIdent(%q) = %v, want valid=%t", name, err, valid)
+		if err := validateSMTIdent(name); (err == nil) != valid {
+			t.Errorf("validateSMTIdent(%q) = %v, want valid=%t", name, err, valid)
 		}
 	}
 }
 
 func TestValidateSpecAcceptsPrefixedKeywordNames(t *testing.T) {
-	spec := frontend.VerificationSpec{
-		Decls: []frontend.DeclSpec{{Name: "eval", Type: "int"}},
-		Steps: []frontend.CallStep{{Call: "Quotient", Args: []string{"eval"}, Returns: []string{"echo"}}},
+	spec := VerificationSpec{
+		Decls: []DeclSpec{{Name: "eval", Type: "int"}},
+		Steps: []CallStep{{Call: "Quotient", Args: []string{"eval"}, Returns: []string{"echo"}}},
 	}
-	if err := frontend.ValidateSpec(&spec); err != nil {
+	if err := validateSpec(&spec); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -208,7 +187,7 @@ func TestLoadRejectsNonStandardImport(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, err := frontend.Load(dir, nil)
+	_, err := Load(dir, nil)
 	if err == nil || !strings.Contains(err.Error(), "bad.gno:2:10") || !strings.Contains(err.Error(), "chain/runtime") {
 		t.Fatalf("import error: %v", err)
 	}

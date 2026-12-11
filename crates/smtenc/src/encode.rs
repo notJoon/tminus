@@ -479,34 +479,6 @@ mod tests {
     }
 
     #[test]
-    fn signed_64_bit_sub_wraps_i64_min_minus_one_to_i64_max() {
-        let mut terms = TermTable::new();
-        let t_true = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
-        let t_min = int(&mut terms, i64::MIN);
-        let t_one = int(&mut terms, 1);
-        let t_sub = intern(&mut terms, TermOp::Sub, I64, vec![t_min, t_one]);
-        let t_max = int(&mut terms, i64::MAX);
-        let t_eq = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![t_sub, t_max]);
-
-        let vc = VerificationConditions {
-            smt_defs: vec![],
-            spec: "wrap_min_minus_one".into(),
-            terms,
-            raws: vec![],
-            assumptions: vec![],
-            obligations: vec![post(t_true, t_eq)],
-        };
-
-        let query = encode(&vc, CFG).unwrap();
-        assert_eq!(query.logic, "ALL");
-        let solver = z3::Solver::new_for_logic("ALL").unwrap();
-        solver
-            .load_smtlib2(format!("(set-logic ALL)\n{}", query.body))
-            .unwrap();
-        assert_eq!(solver.check(), z3::SatResult::Unsat);
-    }
-
-    #[test]
     fn conflicting_raw_bindings_in_same_harness_return_error() {
         let mut terms = TermTable::new();
         let t_true = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
@@ -534,30 +506,32 @@ mod tests {
     }
 
     #[test]
-    fn signed_64_bit_quo_truncates_toward_zero_and_wraps_min_over_neg_one() {
-        for (lhs, rhs, expected) in [
-            (-7, 2, -3),
-            (7, -2, -3),
-            (-7, -2, 3),
-            (i64::MIN, -1, i64::MIN),
+    fn signed_64_bit_arithmetic_wraps_and_quo_truncates_toward_zero() {
+        for (op, lhs, rhs, expected) in [
+            (TermOp::Sub, i64::MIN, 1, i64::MAX),
+            (TermOp::Quo, -7, 2, -3),
+            (TermOp::Quo, 7, -2, -3),
+            (TermOp::Quo, -7, -2, 3),
+            (TermOp::Quo, i64::MIN, -1, i64::MIN),
         ] {
             let mut terms = TermTable::new();
             let t_true = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
             let a = int(&mut terms, lhs);
             let b = int(&mut terms, rhs);
-            let q = intern(&mut terms, TermOp::Quo, I64, vec![a, b]);
+            let res = intern(&mut terms, op.clone(), I64, vec![a, b]);
             let want = int(&mut terms, expected);
-            let eq = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![q, want]);
+            let eq = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![res, want]);
 
             let vc = VerificationConditions {
                 smt_defs: vec![],
-                spec: format!("quo_{lhs}_{rhs}"),
+                spec: format!("{op:?}_{lhs}_{rhs}"),
                 terms,
                 raws: vec![],
                 assumptions: vec![],
                 obligations: vec![post(t_true, eq)],
             };
             let query = encode(&vc, CFG).unwrap();
+            assert_eq!(query.logic, "ALL");
             let solver = z3::Solver::new_for_logic("ALL").unwrap();
             solver
                 .load_smtlib2(format!("(set-logic ALL)\n{}", query.body))
@@ -565,7 +539,7 @@ mod tests {
             assert_eq!(
                 solver.check(),
                 z3::SatResult::Unsat,
-                "failed quotient assertion {lhs} / {rhs} == {expected}"
+                "failed {op:?}({lhs}, {rhs}) == {expected}"
             );
         }
     }

@@ -3,7 +3,7 @@
 use crate::ir::{FuncId, TypeId};
 use crate::term::TermId;
 
-id!(ObjId, BufId, MapId, HasherId);
+id!(BufId, MapId, HasherId);
 
 /// Symbolic value. Arrays and structs copy on assignment, everything else
 /// shares storage by ID.
@@ -44,7 +44,6 @@ pub struct Frame {
     pub locals: Vec<Val>,
     pub addresses: std::collections::HashMap<crate::ir::LocalId, usize>,
     pub values: Vec<Option<Val>>,
-    pub call_guard: TermId,
     pub path: TermId,
     pub returned: TermId,
     pub panicked: TermId,
@@ -108,12 +107,4 @@ pub enum HashChunk {
     B32(TermId),
     Uvarint { val: TermId, len: TermId },
     AbsBytes { rank: TermId, len: TermId },
-}
-
-/// Branch state. Each branch runs on a clone, joins select by path condition.
-#[derive(Clone, Debug)]
-pub struct Snapshot {
-    pub frame: Frame,
-    pub globals: Vec<Option<Val>>,
-    pub storage: Storage,
 }
