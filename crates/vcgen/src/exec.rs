@@ -172,14 +172,27 @@ impl<'a> Executor<'a> {
         let exec_res = self.exec_block(func, &mut frame, &func.body);
         self.call_stack.pop();
         exec_res?;
+        if frame.jumped.iter().any(Option::is_some) {
+            return Err(VcError::InvalidIr(format!(
+                "unresolved jump in {}",
+                func.name
+            )));
+        }
 
-        if !func.results.is_empty() && frame.returned != self.true_term {
+        if !func.results.is_empty()
+            && falls_through(&func.body, true, &mut std::collections::HashSet::new())
+        {
             return Err(VcError::InvalidIr(format!(
                 "function {} finished without returning",
                 func.name
             )));
         }
-        Ok((frame.results, frame.path))
+        if frame.results.is_empty() {
+            for ty in &func.results {
+                frame.results.push(self.zero_val(*ty)?);
+            }
+        }
+        Ok((frame.results, frame.panicked))
     }
 
     fn exec_block(
@@ -198,6 +211,14 @@ impl<'a> Executor<'a> {
     }
 
     fn exec_stmt(&mut self, func: &Func, frame: &mut Frame, stmt: &Stmt) -> Result<(), VcError> {
+        let active = self.active(frame);
+        if let Stmt::Label { target, .. } = stmt {
+            *at_mut(&mut frame.jumped, target.0, "LabelId")? = None;
+            return Ok(());
+        }
+        if active == self.false_term && frame.func != self.harness {
+            return Ok(());
+        }
         let harness_only = matches!(
             stmt,
             Stmt::Choose { .. } | Stmt::Raw { .. } | Stmt::Assume { .. } | Stmt::Assert { .. }
@@ -211,6 +232,8 @@ impl<'a> Executor<'a> {
         match stmt {
             Stmt::Assign { dst, src, .. } => {
                 let val = self.eval_operand(frame, src)?;
+                let old = self.read_place(frame, dst)?;
+                let val = self.mux(active, &val, &old)?;
                 self.write_place(frame, dst, val)
             }
             Stmt::New { dst, ty, .. } => {
@@ -253,8 +276,8 @@ impl<'a> Executor<'a> {
                     .iter()
                     .map(|arg| self.eval_operand(frame, arg))
                     .collect::<Result<Vec<_>, _>>()?;
-                let (results, path) = self.run_func(callee.func, arg_vals, frame.path)?;
-                frame.path = path;
+                let (results, panicked) = self.run_func(callee.func, arg_vals, active)?;
+                frame.panicked = self.or(frame.panicked, panicked);
                 if results.len() != dsts.len() {
                     return Err(VcError::InvalidIr(format!(
                         "call returned {} values into {} destinations",
@@ -333,7 +356,7 @@ impl<'a> Executor<'a> {
                 if *self.term_ty(term) != Ty::Bool {
                     return Err(VcError::InvalidIr("Assume condition is not Bool".into()));
                 }
-                let term = self.under_path(TermOp::Implies, frame.path, term);
+                let term = self.under_path(TermOp::Implies, active, term);
                 self.assumptions.push(Assumption {
                     term,
                     origin: to_origin(frame.func, origin),
@@ -341,21 +364,20 @@ impl<'a> Executor<'a> {
                 Ok(())
             }
 
-            // TODO: once If and conditional Return land, model traps as panicked |= path and cond
-            // and derive guards from path, returned and panicked instead of narrowing path here.
             Stmt::Trap { origin, trap, cond } => {
                 let cond_tid = self.eval_scalar(frame, cond)?;
                 if *self.term_ty(cond_tid) != Ty::Bool {
                     return Err(VcError::InvalidIr("Trap condition is not Bool".into()));
                 }
-                let safe = self.intern(TermOp::Not, Ty::Bool, vec![cond_tid]);
+                let safe = self.not(cond_tid);
                 self.obligations.push(Obligation {
                     kind: ObligationKind::Trap(*trap),
-                    guard: frame.path,
+                    guard: active,
                     predicate: safe,
                     origin: to_origin(frame.func, origin),
                 });
-                frame.path = self.under_path(TermOp::And, frame.path, safe);
+                let panic = self.and(active, cond_tid);
+                frame.panicked = self.or(frame.panicked, panic);
                 Ok(())
             }
 
@@ -366,7 +388,7 @@ impl<'a> Executor<'a> {
                 }
                 self.obligations.push(Obligation {
                     kind: ObligationKind::Postcondition,
-                    guard: frame.path,
+                    guard: active,
                     predicate: pred,
                     origin: to_origin(frame.func, origin),
                 });
@@ -381,11 +403,80 @@ impl<'a> Executor<'a> {
                         func.results.len()
                     )));
                 }
-                frame.results = vals
-                    .iter()
-                    .map(|v| self.eval_operand(frame, v))
-                    .collect::<Result<_, _>>()?;
-                frame.returned = self.true_term;
+                let mut results = Vec::new();
+                for (i, v) in vals.iter().enumerate() {
+                    let val = self.eval_operand(frame, v)?;
+                    results.push(match frame.results.get(i) {
+                        Some(old) => self.mux(active, &val, old)?,
+                        None => val,
+                    });
+                }
+                frame.results = results;
+                frame.returned = self.or(frame.returned, active);
+                Ok(())
+            }
+            Stmt::If {
+                cond, then, els, ..
+            } => {
+                let c = self.eval_scalar(frame, cond)?;
+                if self.term_ty(c) != &Ty::Bool {
+                    return Err(VcError::InvalidIr("If condition must be Bool".into()));
+                }
+                if c == self.true_term || c == self.false_term {
+                    return self.exec_block(
+                        func,
+                        frame,
+                        if c == self.true_term { then } else { els },
+                    );
+                }
+                let path = frame.path;
+                let mut yes = frame.clone();
+                let before = self.storage.objects.clone();
+                yes.path = self.and(active, c);
+                self.exec_block(func, &mut yes, then)?;
+                // Restore existing objects and keep newly allocated IDs.
+                let then_objects = self.storage.objects[..before.len()].to_vec();
+                self.storage.objects[..before.len()].clone_from_slice(&before);
+                let nc = self.not(c);
+                frame.path = self.and(active, nc);
+                self.exec_block(func, frame, els)?;
+                frame.path = path;
+                for (i, obj) in then_objects.iter().enumerate() {
+                    let other = self.storage.objects[i].value.clone();
+                    self.storage.objects[i].value = self.mux(c, &obj.value, &other)?;
+                }
+                for (y, n) in yes.locals.iter().zip(&mut frame.locals) {
+                    *n = self.mux(c, y, n)?;
+                }
+                for (y, n) in yes.values.into_iter().zip(&mut frame.values) {
+                    *n = match (y, n.as_ref()) {
+                        (Some(y), Some(v)) => Some(self.mux(c, &y, v)?),
+                        _ => None,
+                    };
+                }
+                if frame.results.is_empty() {
+                    frame.results = yes.results;
+                } else {
+                    for (y, n) in yes.results.iter().zip(&mut frame.results) {
+                        *n = self.mux(c, y, n)?;
+                    }
+                }
+                frame.panicked = self.ite(c, yes.panicked, frame.panicked);
+                frame.returned = self.ite(c, yes.returned, frame.returned);
+                for (y, n) in yes.jumped.into_iter().zip(&mut frame.jumped) {
+                    if y.is_some() || n.is_some() {
+                        *n = Some(self.ite(
+                            c,
+                            y.unwrap_or(self.false_term),
+                            n.unwrap_or(self.false_term),
+                        ));
+                    }
+                }
+                Ok(())
+            }
+            Stmt::Jump { target, .. } => {
+                let slot = at_mut(&mut frame.jumped, target.0, "LabelId")?;
+                *slot = Some(self.or(slot.unwrap_or(self.false_term), active));
                 Ok(())
             }
 
@@ -394,6 +485,68 @@ impl<'a> Executor<'a> {
                 stmt_name(other)
             ))),
         }
+    }
+
+    fn active(&mut self, frame: &Frame) -> TermId {
+        let mut stopped = self.or(frame.returned, frame.panicked);
+        for jump in frame.jumped.iter().flatten() {
+            stopped = self.or(stopped, *jump);
+        }
+        let live = self.not(stopped);
+        self.and(frame.path, live)
+    }
+
+    fn not(&mut self, a: TermId) -> TermId {
+        match self.terms[a.0 as usize].op {
+            TermOp::Bool(true) => self.false_term,
+            TermOp::Bool(false) => self.true_term,
+            TermOp::Not => self.terms[a.0 as usize].args[0],
+            _ => self.intern(TermOp::Not, Ty::Bool, vec![a]),
+        }
+    }
+    fn and(&mut self, a: TermId, b: TermId) -> TermId {
+        if a == self.false_term || b == self.false_term {
+            return self.false_term;
+        }
+        if a == self.true_term || a == b {
+            return b;
+        }
+        if b == self.true_term {
+            return a;
+        }
+        self.intern(TermOp::And, Ty::Bool, vec![a, b])
+    }
+    fn or(&mut self, a: TermId, b: TermId) -> TermId {
+        if a == self.true_term || b == self.true_term {
+            return self.true_term;
+        }
+        if a == self.false_term || a == b {
+            return b;
+        }
+        if b == self.false_term {
+            return a;
+        }
+        self.intern(TermOp::Or, Ty::Bool, vec![a, b])
+    }
+    fn ite(&mut self, c: TermId, y: TermId, n: TermId) -> TermId {
+        if c == self.true_term || y == n {
+            return y;
+        }
+        if c == self.false_term {
+            return n;
+        }
+        if y == self.true_term && n == self.false_term {
+            return c;
+        }
+        self.intern(TermOp::Ite, self.term_ty(y).clone(), vec![c, y, n])
+    }
+    fn mux(&mut self, c: TermId, y: &Val, n: &Val) -> Result<Val, VcError> {
+        Ok(match (y, n) {
+            (Val::Scalar(y), Val::Scalar(n)) => Val::Scalar(self.ite(c, *y, *n)),
+            (Val::Ptr(y), Val::Ptr(n)) => Val::Ptr(self.ite(c, *y, *n)),
+            (Val::Array(y), Val::Array(n)) => Val::Array(self.ite(c, *y, *n)),
+            _ => return Err(VcError::Unsupported("branch value type".into())),
+        })
     }
 
     fn assume_domain(&mut self, value: TermId, origin: Origin) -> Result<(), VcError> {
@@ -419,26 +572,62 @@ impl<'a> Executor<'a> {
         Ok(())
     }
 
-    fn object_index(&mut self, frame: &Frame, ptr: &Operand) -> Result<usize, VcError> {
-        let Val::Ptr(t) = self.eval_operand(frame, ptr)? else {
-            return Err(VcError::Unsupported("non-concrete pointer".into()));
+    fn pointer(&mut self, frame: &Frame, ptr: &Operand) -> Result<(TermId, TypeId), VcError> {
+        let ty = match ptr {
+            Operand::Value { id } => *at(
+                &self.program.funcs[frame.func.0 as usize].values,
+                id.0,
+                "ValueId",
+            )?,
+            Operand::Const { ty, .. } => *ty,
         };
-        let TermOp::Int(n) = &self.terms[t.0 as usize].op else {
-            return Err(VcError::Unsupported("symbolic pointer".into()));
+        let Type::Pointer { elem } = at(&self.program.types, ty.0, "TypeId")? else {
+            return Err(VcError::InvalidIr("deref requires pointer".into()));
         };
-        usize::try_from(n)
-            .ok()
-            .and_then(|n| n.checked_sub(1))
-            .filter(|&i| i < self.storage.objects.len())
-            .ok_or_else(|| VcError::InvalidIr("invalid object ID".into()))
+        let Val::Ptr(id) = self.eval_operand(frame, ptr)? else {
+            return Err(VcError::InvalidIr("deref requires pointer value".into()));
+        };
+        Ok((id, *elem))
+    }
+
+    fn object_candidates(
+        &mut self,
+        id: TermId,
+        ty: TypeId,
+    ) -> Result<Vec<(usize, TermId)>, VcError> {
+        if let TermOp::Int(n) = &self.terms[id.0 as usize].op {
+            if *n == BigInt::ZERO {
+                return Ok(Vec::new());
+            }
+            let i = usize::try_from(n)
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .filter(|&i| self.storage.objects.get(i).is_some_and(|o| o.ty == ty))
+                .ok_or_else(|| VcError::InvalidIr("invalid object ID".into()))?;
+            return Ok(vec![(i, self.true_term)]);
+        }
+        let mut candidates = Vec::new();
+        for i in 0..self.storage.objects.len() {
+            if self.storage.objects[i].ty == ty {
+                let obj = self.intern(TermOp::Int((i + 1).into()), Ty::MathInt, vec![]);
+                let selected = self.intern(TermOp::Eq, Ty::Bool, vec![id, obj]);
+                candidates.push((i, selected));
+            }
+        }
+        Ok(candidates)
     }
 
     fn read_place(&mut self, frame: &Frame, place: &Place) -> Result<Val, VcError> {
         match place {
             Place::Local { local } => Ok(at(&frame.locals, local.0, "LocalId")?.clone()),
             Place::Deref { ptr } => {
-                let i = self.object_index(frame, ptr)?;
-                Ok(self.storage.objects[i].value.clone())
+                let (id, ty) = self.pointer(frame, ptr)?;
+                let mut value = self.zero_val(ty)?;
+                for (i, selected) in self.object_candidates(id, ty)? {
+                    let object = self.storage.objects[i].value.clone();
+                    value = self.mux(selected, &object, &value)?;
+                }
+                Ok(value)
             }
             Place::Index { base, index } => {
                 let Val::Array(arr) = self.read_place(frame, base)? else {
@@ -462,8 +651,11 @@ impl<'a> Executor<'a> {
         match place {
             Place::Local { local } => *at_mut(&mut frame.locals, local.0, "LocalId")? = val,
             Place::Deref { ptr } => {
-                let i = self.object_index(frame, ptr)?;
-                self.storage.objects[i].value = val;
+                let (id, ty) = self.pointer(frame, ptr)?;
+                for (i, selected) in self.object_candidates(id, ty)? {
+                    let old = self.storage.objects[i].value.clone();
+                    self.storage.objects[i].value = self.mux(selected, &val, &old)?;
+                }
             }
             Place::Index { base, index } => {
                 let Val::Array(arr) = self.read_place(frame, base)? else {
@@ -560,6 +752,30 @@ impl<'a> Executor<'a> {
             ))),
         }
     }
+}
+
+fn falls_through(
+    block: &[Stmt],
+    mut live: bool,
+    jumps: &mut std::collections::HashSet<ir::LabelId>,
+) -> bool {
+    for stmt in block {
+        match stmt {
+            Stmt::Label { target, .. } => live |= jumps.remove(target),
+            Stmt::Jump { target, .. } if live => {
+                jumps.insert(*target);
+                live = false;
+            }
+            Stmt::Return { .. } => live = false,
+            Stmt::If { then, els, .. } if live => {
+                let y = falls_through(then, true, jumps);
+                let n = falls_through(els, true, jumps);
+                live = y || n;
+            }
+            _ => (),
+        }
+    }
+    live
 }
 
 fn at<'v, T>(v: &'v [T], id: u32, what: &str) -> Result<&'v T, VcError> {

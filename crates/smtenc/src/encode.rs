@@ -11,7 +11,14 @@ use crate::{EncodeError, Encoder, EncoderConfig, Repr, SmtQuery};
 
 /// Encodes `vc` into an SMT-LIB2 query body under logic `ALL`.
 pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQuery, EncodeError> {
+    let mut uses = HashMap::<TermId, usize>::new();
+    for term in &vc.terms {
+        for &arg in &term.args {
+            *uses.entry(arg).or_default() += 1;
+        }
+    }
     let mut state = EncodeState {
+        uses,
         vc,
         enc: Encoder {
             config,
@@ -79,6 +86,7 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
 struct EncodeState<'a> {
     vc: &'a VerificationConditions,
     enc: Encoder,
+    uses: HashMap<TermId, usize>,
     raw_bindings: HashMap<String, TermId>,
     binding_defs: Vec<String>,
 }
@@ -91,8 +99,6 @@ impl<'a> EncodeState<'a> {
             .ok_or_else(|| EncodeError::InvalidVc(format!("TermId {} out of range", id.0)))
     }
 
-    /// TODO: name shared inner terms with define-fun. Path guards are pasted inline,
-    /// so query text grows quadratically with the number of traps on a path.
     fn encode_term(&mut self, id: TermId) -> Result<String, EncodeError> {
         if let Some(cached) = self.enc.memo.get(&(id, Repr::Natural)) {
             return Ok(cached.clone());
@@ -171,6 +177,18 @@ impl<'a> EncodeState<'a> {
             other => return Err(EncodeError::Unsupported(format!("term op {other:?}"))),
         };
 
+        let expr = if !term.args.is_empty()
+            && !matches!(term.op, TermOp::Raw(_))
+            && self.uses.get(&id).copied().unwrap_or(0) > 1
+        {
+            let name = format!("$term_{}", id.0);
+            let sort = smt_sort(&term.ty)?;
+            self.binding_defs
+                .push(format!("(define-fun {name} () {sort} {expr})"));
+            name
+        } else {
+            expr
+        };
         self.enc.memo.insert((id, Repr::Natural), expr.clone());
         Ok(expr)
     }
@@ -503,6 +521,30 @@ mod tests {
                 "failed quotient assertion {lhs} / {rhs} == {expected}"
             );
         }
+    }
+
+    #[test]
+    fn shared_branch_results_grow_linearly() {
+        let mut terms = TermTable::new();
+        let cond = intern(&mut terms, TermOp::Var("c".into()), Ty::Bool, vec![]);
+        let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+        let one = int(&mut terms, 1);
+        let mut value = one;
+        for _ in 0..12 {
+            let inc = intern(&mut terms, TermOp::Add, I64, vec![value, one]);
+            value = intern(&mut terms, TermOp::Ite, I64, vec![cond, inc, value]);
+        }
+        let pred = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![value, one]);
+        let vc = VerificationConditions {
+            spec: "shared".into(),
+            terms,
+            smt_defs: vec![],
+            assumptions: vec![],
+            raws: vec![],
+            obligations: vec![post(guard, pred)],
+        };
+        let query = encode(&vc, CFG).unwrap();
+        assert_eq!(query.body.matches("(ite ").count(), 12);
     }
 
     #[test]
