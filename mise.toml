@@ -13,3 +13,6 @@ run = ["go test ./...", "cargo test --workspace"]
 
 [tasks.lint]
 run = ["go vet ./...", "cargo fmt --all --check", "cargo clippy --workspace --all-targets -- -D warnings"]
+
+[tasks.baseline]
+run = "cargo test -p runner --test baseline -- --ignored --nocapture"
