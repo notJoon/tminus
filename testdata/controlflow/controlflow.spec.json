@@ -1,0 +1,33 @@
+{
+  "suite_name": "Control flow",
+  "package_dir": "../../internal/semantics/controlflow",
+  "files": ["controlflow.go"],
+  "specs": [
+    {"id":"Abs_correct","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x (- 3))"],"steps":[{"call":"Abs","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 3)"],"expect":"unsat"},
+    {"id":"Abs_wrong","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x (- 3))"],"steps":[{"call":"Abs","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 4)"],"expect":"sat"},
+    {"id":"Chain_correct","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 1)"],"steps":[{"call":"Chain","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 5)"],"expect":"unsat"},
+    {"id":"Chain_wrong","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 1)"],"steps":[{"call":"Chain","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 6)"],"expect":"sat"},
+    {"id":"SwitchOrder_correct","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 1)"],"steps":[{"call":"SwitchOrder","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 1)"],"expect":"unsat"},
+    {"id":"SwitchOrder_wrong","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 1)"],"steps":[{"call":"SwitchOrder","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 2)"],"expect":"sat"},
+    {"id":"Tagless_correct","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 0)"],"steps":[{"call":"Tagless","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 4)"],"expect":"unsat"},
+    {"id":"Tagless_wrong","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 0)"],"steps":[{"call":"Tagless","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 5)"],"expect":"sat"},
+    {"id":"Skip_correct","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 0)"],"steps":[{"call":"Skip","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 1)"],"expect":"unsat"},
+    {"id":"Skip_wrong","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 0)"],"steps":[{"call":"Skip","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 2)"],"expect":"sat"},
+    {"id":"Local_correct","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 5)"],"steps":[{"call":"Local","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 4)"],"expect":"unsat"},
+    {"id":"Local_wrong","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 5)"],"steps":[{"call":"Local","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 5)"],"expect":"sat"},
+    {"id":"Short_correct","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 0)"],"steps":[{"call":"Short","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 0)"],"expect":"unsat"},
+    {"id":"Short_wrong","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 0)"],"steps":[{"call":"Short","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 1)"],"expect":"sat"},
+    {"id":"Either_correct","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 0)"],"steps":[{"call":"Either","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 1)"],"expect":"unsat"},
+    {"id":"Either_wrong","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 0)"],"steps":[{"call":"Either","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 2)"],"expect":"sat"},
+    {"id":"Eager_correct","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 3)"],"steps":[{"call":"Eager","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 1)"],"expect":"unsat"},
+    {"id":"Eager_wrong","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 3)"],"steps":[{"call":"Eager","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 2)"],"expect":"sat"},
+    {"id":"Branch_correct","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 1)"],"steps":[{"call":"Branch","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 5)"],"expect":"unsat"},
+    {"id":"Branch_wrong","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 1)"],"steps":[{"call":"Branch","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 6)"],"expect":"sat"},
+    {"id":"Eager_zero","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 0)"],"steps":[{"call":"Eager","args":["x"],"returns":["r"]}],"postconditions":["true"],"check_safety":true,"expect":"sat"},
+    {"id":"Branch_unchecked","decls":[{"name":"x","type":"int"}],"preconditions":["(>= pre_x 0)"],"steps":[{"call":"Branch","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 5)"],"check_safety":false,"expect":"unsat"},
+    {"id":"Short_safe","decls":[{"name":"x","type":"int"}],"preconditions":[],"steps":[{"call":"Short","args":["x"],"returns":["r"]}],"postconditions":["true"],"check_safety":true,"expect":"unsat"},
+    {"id":"Write_correct","decls":[{"name":"x","type":"int"},{"name":"a","type":"*Cell"},{"name":"b","type":"*Cell"}],"preconditions":["(= pre_x 1)"],"steps":[{"call":"Write","args":["x","a","b"],"returns":["r"]}],"postconditions":["(= post_r 33)"],"expect":"unsat"},
+    {"id":"Write_wrong","decls":[{"name":"x","type":"int"},{"name":"a","type":"*Cell"},{"name":"b","type":"*Cell"}],"preconditions":["(= pre_x 1)"],"steps":[{"call":"Write","args":["x","a","b"],"returns":["r"]}],"postconditions":["(= post_r 34)"],"expect":"sat"},
+    {"id":"Branch_panic_only","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 0)"],"steps":[{"call":"Branch","args":["x"],"returns":["r"]}],"postconditions":["false"],"check_safety":false,"expect":"unsat"}
+  ]
+}

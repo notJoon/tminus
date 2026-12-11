@@ -3,31 +3,54 @@ package ircheck
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/notJoon/tminus/internal/ir"
 )
 
 func checkBody(p *ir.Program, fn *ir.Func, harness bool) error {
-	fc := &funcChecker{
-		prog:    p,
-		fn:      fn,
-		defined: make([]bool, len(fn.Values)),
+	if fn.Labels < 0 {
+		return errors.New("negative label count")
 	}
+	fc := &funcChecker{
+		prog: p, fn: fn, harness: harness,
+		defined: make([]bool, len(fn.Values)),
+		seen:    make([]bool, len(fn.Values)),
+		labels:  make(map[ir.LabelID]bool),
+		pending: make(map[ir.LabelID]incoming),
+	}
+	if err := fc.block(fn.Body); err != nil {
+		return err
+	}
+	for id := range fc.pending {
+		return fmt.Errorf("func %s: missing label %d", fn.Name, id)
+	}
+	return nil
+}
 
-	for i, stmt := range fn.Body {
+type incoming struct {
+	defined []bool
+	blocks  []int
+}
+
+func (fc *funcChecker) block(body ir.Block) error {
+	fc.nextBlock++
+	fc.blocks = append(fc.blocks, fc.nextBlock)
+	defer func() { fc.blocks = fc.blocks[:len(fc.blocks)-1] }()
+	for i, stmt := range body {
 		if stmt == nil {
-			return fmt.Errorf("func %s body[%d]: nil statement", fn.Name, i)
+			return fmt.Errorf("func %s body[%d]: nil statement", fc.fn.Name, i)
 		}
 
 		switch stmt.(type) {
 		case ir.Choose, ir.Assume, ir.Assert, ir.Raw:
-			if !harness {
-				return fmt.Errorf("func %s body[%d]: %T outside harness", fn.Name, i, stmt)
+			if !fc.harness {
+				return fmt.Errorf("func %s body[%d]: %T outside harness", fc.fn.Name, i, stmt)
 			}
 		}
 
 		if err := fc.checkStmt(stmt); err != nil {
-			return fmt.Errorf("func %s body[%d]: %w", fn.Name, i, err)
+			return fmt.Errorf("func %s body[%d]: %w", fc.fn.Name, i, err)
 		}
 	}
 
@@ -35,9 +58,15 @@ func checkBody(p *ir.Program, fn *ir.Func, harness bool) error {
 }
 
 type funcChecker struct {
-	prog    *ir.Program
-	fn      *ir.Func
-	defined []bool // indexed by ValueID. Each value is defined exactly once.
+	prog      *ir.Program
+	fn        *ir.Func
+	harness   bool
+	seen      []bool
+	labels    map[ir.LabelID]bool
+	pending   map[ir.LabelID]incoming
+	blocks    []int
+	nextBlock int
+	defined   []bool // Available on every incoming path.
 }
 
 func (fc *funcChecker) defineValue(v ir.ValueID) (ir.TypeID, error) {
@@ -45,10 +74,11 @@ func (fc *funcChecker) defineValue(v ir.ValueID) (ir.TypeID, error) {
 		return 0, fmt.Errorf("ValueID %d out of range", v)
 	}
 
-	if fc.defined[v] {
+	if fc.seen[v] {
 		return 0, fmt.Errorf("ValueID %d defined more than once", v)
 	}
 
+	fc.seen[v] = true
 	fc.defined[v] = true
 	return fc.fn.Values[v], nil
 }
@@ -137,6 +167,54 @@ func (fc *funcChecker) underlying(id ir.TypeID) ir.Type {
 
 func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 	switch s := stmt.(type) {
+	case ir.If:
+		if err := fc.checkBoolCond("if", s.Span, s.Cond); err != nil {
+			return err
+		}
+		before := slices.Clone(fc.defined)
+		if err := fc.block(s.Then); err != nil {
+			return err
+		}
+		fc.defined = slices.Clone(before)
+		if err := fc.block(s.Else); err != nil {
+			return err
+		}
+		fc.defined = before
+		return nil
+	case ir.Jump:
+		if !inRange(s.Target, fc.fn.Labels) || fc.labels[s.Target] {
+			return fmt.Errorf("invalid forward jump to label %d", s.Target)
+		}
+		edge, ok := fc.pending[s.Target]
+		if !ok {
+			edge = incoming{slices.Clone(fc.defined), slices.Clone(fc.blocks)}
+		} else {
+			for i := range edge.defined {
+				edge.defined[i] = edge.defined[i] && fc.defined[i]
+			}
+			for len(edge.blocks) > 0 && !slices.Contains(fc.blocks, edge.blocks[len(edge.blocks)-1]) {
+				edge.blocks = edge.blocks[:len(edge.blocks)-1]
+			}
+		}
+		fc.pending[s.Target] = edge
+		return checkSpan(fc.prog, s.Span)
+	case ir.Label:
+		if !inRange(s.Target, fc.fn.Labels) || fc.labels[s.Target] {
+			return fmt.Errorf("invalid label %d", s.Target)
+		}
+		fc.labels[s.Target] = true
+		if edge, ok := fc.pending[s.Target]; ok {
+			if !slices.Contains(edge.blocks, fc.blocks[len(fc.blocks)-1]) {
+				return fmt.Errorf("jump enters block at label %d", s.Target)
+			}
+			for i := range fc.defined {
+				fc.defined[i] = fc.defined[i] && edge.defined[i]
+			}
+			delete(fc.pending, s.Target)
+		}
+		return checkSpan(fc.prog, s.Span)
+	case ir.Break, ir.Continue:
+		return fmt.Errorf("%T outside loop", s)
 	case ir.New:
 		if err := checkSpan(fc.prog, s.Span); err != nil {
 			return err

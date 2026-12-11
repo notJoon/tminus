@@ -299,6 +299,7 @@ type funcBuilder struct {
 	l        *lowerer
 	fn       ir.Func
 	locals   map[*types.Var]ir.LocalID
+	labels   map[string]ir.LabelID
 	nextStmt ir.StmtID
 }
 
@@ -308,6 +309,7 @@ func (l *lowerer) newFuncBuilder(name string, span *ir.Span) *funcBuilder {
 	return &funcBuilder{
 		l:      l,
 		locals: make(map[*types.Var]ir.LocalID),
+		labels: make(map[string]ir.LabelID),
 		fn: ir.Func{
 			Name:    name,
 			Params:  []ir.LocalID{},
@@ -390,6 +392,72 @@ func (fb *funcBuilder) allocValue(ty ir.TypeID) ir.ValueID {
 
 func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 	switch s := stmt.(type) {
+	case nil, *ast.EmptyStmt:
+		return nil
+	case *ast.IfStmt:
+		if err := fb.lowerStmt(s.Init); err != nil {
+			return err
+		}
+		cond, err := fb.evalExpr(s.Cond)
+		if err != nil {
+			return err
+		}
+		then, err := fb.capture(func() error { return fb.lowerStmt(s.Body) })
+		if err != nil {
+			return err
+		}
+		els, err := fb.capture(func() error { return fb.lowerStmt(s.Else) })
+		if err != nil {
+			return err
+		}
+		fb.emitIf(s, cond, then, els)
+		return nil
+	case *ast.SwitchStmt:
+		return fb.lowerSwitch(s)
+	case *ast.LabeledStmt:
+		fb.fn.Body = append(fb.fn.Body, ir.Label{Origin: fb.origin(fb.l.spanOf(s.Label)), Target: fb.label(s.Label)})
+		return fb.lowerStmt(s.Stmt)
+	case *ast.BranchStmt:
+		if s.Tok != token.GOTO {
+			return fmt.Errorf("%s: unsupported %s statement", fb.l.pos(s), s.Tok)
+		}
+		if fb.l.pkg.Info.Uses[s.Label].Pos() <= s.Pos() {
+			return fmt.Errorf("%s: backward goto %s", fb.l.pos(s), s.Label)
+		}
+		fb.fn.Body = append(fb.fn.Body, ir.Jump{Origin: fb.origin(fb.l.spanOf(s)), Target: fb.label(s.Label)})
+		return nil
+	case *ast.DeclStmt:
+		decl, ok := s.Decl.(*ast.GenDecl)
+		if !ok || decl.Tok != token.VAR {
+			return fmt.Errorf("%s: unsupported local declaration", fb.l.pos(s))
+		}
+		for _, sp := range decl.Specs {
+			v := sp.(*ast.ValueSpec)
+			if len(v.Values) > 0 {
+				lhs := make([]ast.Expr, len(v.Names))
+				for i, n := range v.Names {
+					lhs[i] = n
+				}
+				if err := fb.lowerStmt(&ast.AssignStmt{Lhs: lhs, Tok: token.DEFINE, Rhs: v.Values}); err != nil {
+					return err
+				}
+			} else {
+				for _, n := range v.Names {
+					if n.Name != "_" {
+						if _, err := fb.addLocal(fb.l.pkg.Info.Defs[n].(*types.Var), fb.l.spanOf(n)); err != nil {
+							return fmt.Errorf("%s: %w", fb.l.pos(n), err)
+						}
+					}
+				}
+			}
+		}
+		return nil
+	case *ast.IncDecStmt:
+		op := ir.OpAdd
+		if s.Tok == token.DEC {
+			op = ir.OpSub
+		}
+		return fb.update(s, s.X, op, nil)
 	case *ast.BlockStmt:
 		for _, inner := range s.List {
 			if err := fb.lowerStmt(inner); err != nil {
@@ -400,6 +468,10 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 
 	case *ast.AssignStmt:
 		if s.Tok != token.DEFINE && s.Tok != token.ASSIGN {
+			ops := map[token.Token]ir.Op{token.ADD_ASSIGN: ir.OpAdd, token.SUB_ASSIGN: ir.OpSub, token.MUL_ASSIGN: ir.OpMul, token.QUO_ASSIGN: ir.OpQuo}
+			if op, ok := ops[s.Tok]; ok {
+				return fb.update(s, s.Lhs[0], op, s.Rhs[0])
+			}
 			return fmt.Errorf("%s: unsupported assignment operator %s", fb.l.pos(s), s.Tok)
 		}
 		if len(s.Lhs) != len(s.Rhs) {
@@ -587,6 +659,13 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 		return ir.Value{ID: dst}, nil
 
 	case *ast.BinaryExpr:
+		if e.Op == token.LAND || e.Op == token.LOR {
+			lhs, err := fb.evalExpr(e.X)
+			if err != nil {
+				return nil, err
+			}
+			return fb.shortCircuit(e, lhs, e.Op == token.LOR, func() (ir.Operand, error) { return fb.evalExpr(e.Y) })
+		}
 		op, err := lowerBinaryOp(e.Op)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", fb.l.pos(e), err)
@@ -599,19 +678,7 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 		if err != nil {
 			return nil, err
 		}
-		// TODO: route trapping ops (rem, shifts, indexing, conversions) through one
-		// op to trap table instead of a branch per op.
-		if op == ir.OpQuo {
-			boolTy := fb.l.intern(ir.BoolType{})
-			zero := ir.Const{Type: tyID, Int: big.NewInt(0)}
-			isZero := fb.emitEval(e, ir.OpEq, boolTy, rhs, zero)
-			fb.fn.Body = append(fb.fn.Body, ir.Trap{
-				Origin: fb.origin(fb.l.spanOf(e)),
-				Kind:   ir.TrapDivZero,
-				Cond:   isZero,
-			})
-		}
-		return fb.emitEval(e, op, tyID, lhs, rhs), nil
+		return fb.binary(e, op, tyID, lhs, rhs), nil
 
 	case *ast.UnaryExpr:
 		if e.Op == token.ADD {
@@ -630,6 +697,20 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 	default:
 		return nil, fmt.Errorf("%s: unsupported Go expression %T", fb.l.pos(expr), expr)
 	}
+}
+
+func (fb *funcBuilder) binary(e ast.Node, op ir.Op, tyID ir.TypeID, lhs, rhs ir.Operand) ir.Operand {
+	if op == ir.OpQuo {
+		boolTy := fb.l.intern(ir.BoolType{})
+		zero := ir.Const{Type: tyID, Int: big.NewInt(0)}
+		isZero := fb.emitEval(e, ir.OpEq, boolTy, rhs, zero)
+		fb.fn.Body = append(fb.fn.Body, ir.Trap{
+			Origin: fb.origin(fb.l.spanOf(e)),
+			Kind:   ir.TrapDivZero,
+			Cond:   isZero,
+		})
+	}
+	return fb.emitEval(e, op, tyID, lhs, rhs)
 }
 
 func (fb *funcBuilder) constOperand(tyID ir.TypeID, val constant.Value) (ir.Operand, error) {

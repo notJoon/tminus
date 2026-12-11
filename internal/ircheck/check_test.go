@@ -79,6 +79,23 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 		name   string
 		mutate func(d *lower.CoreDraft)
 	}{
+		{"branch_only_value", func(d *lower.CoreDraft) {
+			f := &d.Funcs[1]
+			f.Body[0] = ir.If{Cond: ir.Const{Type: 1}, Then: ir.Block{f.Body[0]}}
+		}},
+		{"missing_label", func(d *lower.CoreDraft) { d.Funcs[1].Labels = 1; d.Funcs[1].Body = ir.Block{ir.Jump{}} }},
+		{"backward_jump", func(d *lower.CoreDraft) { d.Funcs[1].Labels = 1; d.Funcs[1].Body = ir.Block{ir.Label{}, ir.Jump{}} }},
+		{"jump_into_branch", func(d *lower.CoreDraft) {
+			d.Funcs[1].Labels = 1
+			d.Funcs[1].Body = ir.Block{ir.Jump{}, ir.If{Cond: ir.Const{Type: 1}, Then: ir.Block{ir.Label{}}}}
+		}},
+		{"jump_skips_value", func(d *lower.CoreDraft) {
+			f := &d.Funcs[1]
+			f.Labels = 1
+			f.Body = append(ir.Block{ir.Jump{}, f.Body[0], ir.Label{}}, f.Body[1:]...)
+		}},
+		{"break", func(d *lower.CoreDraft) { d.Funcs[1].Body = ir.Block{ir.Break{}} }},
+		{"continue", func(d *lower.CoreDraft) { d.Funcs[1].Body = ir.Block{ir.Continue{}} }},
 		{"array_elem", func(d *lower.CoreDraft) { d.Types = append(d.Types, ir.ArrayType{Elem: 90}) }},
 		{"named_method", func(d *lower.CoreDraft) {
 			d.Types = append(d.Types, ir.NamedType{Underlying: 0, Methods: []ir.FuncID{1}})

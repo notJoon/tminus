@@ -217,3 +217,34 @@ func TestLowerRejectsDuplicateTrimmedIDs(t *testing.T) {
 		t.Fatalf("want duplicate spec id, got %v", err)
 	}
 }
+
+func TestUnsupportedControlFlowHasPosition(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"backward", "L: if x>0 {goto L}", "backward goto"},
+		{"enter_block", "goto L; if x>0 {L: x++}", "jumps into block"},
+		{"loop", "for x>0 {goto L}; L: x++", "*ast.ForStmt"},
+		{"fallthrough", "switch x{case 0:fallthrough;default:}", "fallthrough"},
+		{"break", "switch x{case 0:break}", "break statement"},
+		{"type_switch", "switch any(x).(type){case int:}", "*ast.TypeSwitchStmt"},
+		{"bit_assignment", "x &= 1", "unsupported assignment operator &="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module fixture\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			src := "package fixture\nfunc F(x int) int {\n" + tc.body + "\nreturn x\n}"
+			if err := os.WriteFile(filepath.Join(dir, "f.go"), []byte(src), 0600); err != nil {
+				t.Fatal(err)
+			}
+			pkg, err := frontend.Load(dir, nil)
+			if err == nil {
+				spec := frontend.VerificationSpec{ID: "reject", Decls: []frontend.DeclSpec{{Name: "x", Type: "int"}}, Steps: []frontend.CallStep{{Call: "F", Args: []string{"x"}, Returns: []string{"r"}}}, Postconditions: []string{"true"}}
+				_, err = lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+			}
+			if err == nil || !strings.Contains(err.Error(), "f.go:3:") || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+}
