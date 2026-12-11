@@ -234,6 +234,7 @@ dependencies = [
  "indexmap",
  "num-bigint",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

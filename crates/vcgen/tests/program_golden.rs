@@ -1,0 +1,83 @@
+use vcgen::ir::{LocalId, Operand, Place, Program, Stmt, StmtId, Type, TypeId, ValueId};
+
+#[test]
+fn reads_go_program() {
+    let program: Program = serde_json::from_str(include_str!(
+        "../../../internal/ir/testdata/program.golden.json"
+    ))
+    .unwrap();
+    assert!(program.init_funcs.is_empty());
+    assert!(
+        program.funcs[program.global_init.0 as usize]
+            .body
+            .is_empty()
+    );
+    let harness = &program.harnesses[0];
+    let func = &program.funcs[harness.func.0 as usize];
+    assert_eq!(func.name, harness.spec);
+    assert_eq!(harness.func_loop_fuel[&harness.func], 3);
+    let [
+        Stmt::Assign {
+            origin,
+            dst: Place::Local { local: LocalId(0) },
+            src:
+                Operand::Const {
+                    ty,
+                    int: Some(wide),
+                    ..
+                },
+        },
+        Stmt::Load { .. },
+        Stmt::AddrOf {
+            src: Place::Index { base, .. },
+            ..
+        },
+        Stmt::New { .. },
+        Stmt::Assign {
+            dst: Place::Deref { .. },
+            ..
+        },
+        Stmt::Eval { .. },
+        Stmt::Choose { .. },
+        Stmt::Assume { .. },
+        Stmt::Raw { .. },
+        Stmt::Assert {
+            origin: assertion,
+            cond: Operand::Value { id: ValueId(5) },
+        },
+        Stmt::Loop { body, .. },
+        Stmt::Trap { .. },
+        Stmt::Call { callee, .. },
+        Stmt::Jump { target, .. },
+        Stmt::Label { target: label, .. },
+        Stmt::Return { .. },
+    ] = func.body.as_slice()
+    else {
+        panic!("unexpected harness body")
+    };
+    assert_eq!(origin.stmt, StmtId(0));
+    let span = origin.span.unwrap();
+    assert_eq!((span.file.0, span.start, span.end), (1, 17, 29));
+    assert_eq!(program.files[span.file.0 as usize].path, "wide.go");
+    assert_eq!(wide, "36893488147419103232");
+    assert_eq!(func.locals[0].ty, *ty);
+    assert!(matches!(
+        program.types[ty.0 as usize],
+        Type::Int {
+            bits: 128,
+            signed: true
+        }
+    ));
+    assert!(
+        matches!(base.as_ref(), Place::FieldOf { base, field: 0 } if matches!(base.as_ref(), Place::Global { .. }))
+    );
+    let spec = assertion.spec.as_ref().unwrap();
+    assert_eq!(assertion.stmt, StmtId(9));
+    assert_eq!(spec.spec, harness.spec);
+    assert_eq!(spec.field, "postconditions[0]");
+    assert_eq!(func.values[5], TypeId(1));
+    assert!(matches!(body.as_slice(), [Stmt::If { then, els, .. }] if
+        matches!(then.as_slice(), [Stmt::Break { .. }]) && matches!(els.as_slice(), [Stmt::Continue { .. }])));
+    assert_eq!(callee.func, program.global_init);
+    assert_eq!(target, label);
+}

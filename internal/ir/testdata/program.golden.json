@@ -1,0 +1,317 @@
+{
+  "version": 1,
+  "files": [
+    {
+      "path": "init.go"
+    },
+    {
+      "path": "wide.go"
+    }
+  ],
+  "types": [
+    {
+      "kind": "int",
+      "bits": 128,
+      "signed": true
+    },
+    {
+      "kind": "bool"
+    },
+    {
+      "kind": "array",
+      "len": 2,
+      "elem": 0
+    },
+    {
+      "kind": "slice",
+      "elem": 0
+    },
+    {
+      "kind": "map",
+      "key": 0,
+      "elem": 1
+    },
+    {
+      "kind": "struct",
+      "fields": [
+        {
+          "name": "items",
+          "type": 2
+        }
+      ]
+    },
+    {
+      "kind": "pointer",
+      "elem": 0
+    },
+    {
+      "kind": "interface",
+      "methods": null,
+      "implementors": [
+        8
+      ]
+    },
+    {
+      "kind": "named",
+      "name": "Wide",
+      "underlying": 0,
+      "methods": []
+    },
+    {
+      "kind": "external",
+      "name": "hash.Hash"
+    }
+  ],
+  "funcs": [
+    {
+      "name": "global_init",
+      "params": null,
+      "results": null,
+      "locals": null,
+      "values": null,
+      "labels": 0,
+      "body": null
+    },
+    {
+      "name": "wide",
+      "params": [],
+      "results": [],
+      "locals": [
+        {
+          "name": "x",
+          "type": 0
+        }
+      ],
+      "values": [
+        0,
+        6,
+        6,
+        0,
+        1,
+        1
+      ],
+      "labels": 1,
+      "body": [
+        {
+          "kind": "assign",
+          "stmt": 0,
+          "span": {
+            "file": 1,
+            "start": 17,
+            "end": 29
+          },
+          "dst": {
+            "kind": "local",
+            "local": 0
+          },
+          "src": {
+            "kind": "const",
+            "type": 0,
+            "int": "36893488147419103232"
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 1,
+          "dst": 0,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "addr_of",
+          "stmt": 2,
+          "dst": 1,
+          "src": {
+            "kind": "index",
+            "base": {
+              "kind": "field_of",
+              "base": {
+                "kind": "global",
+                "global": 0
+              },
+              "field": 0
+            },
+            "index": {
+              "kind": "const",
+              "type": 0,
+              "int": "0"
+            }
+          }
+        },
+        {
+          "kind": "new",
+          "stmt": 3,
+          "dst": 2,
+          "type": 0
+        },
+        {
+          "kind": "assign",
+          "stmt": 4,
+          "dst": {
+            "kind": "deref",
+            "ptr": {
+              "kind": "value",
+              "id": 2
+            }
+          },
+          "src": {
+            "kind": "value",
+            "id": 0
+          }
+        },
+        {
+          "kind": "eval",
+          "stmt": 5,
+          "dst": 3,
+          "op": "neg",
+          "args": [
+            {
+              "kind": "value",
+              "id": 0
+            }
+          ],
+          "type": 0
+        },
+        {
+          "kind": "choose",
+          "stmt": 6,
+          "dst": 4
+        },
+        {
+          "kind": "assume",
+          "stmt": 7,
+          "cond": {
+            "kind": "value",
+            "id": 4
+          }
+        },
+        {
+          "kind": "raw",
+          "stmt": 8,
+          "dst": 5,
+          "text": "b",
+          "binds": [
+            {
+              "name": "b",
+              "val": {
+                "kind": "value",
+                "id": 4
+              }
+            }
+          ]
+        },
+        {
+          "kind": "assert",
+          "stmt": 9,
+          "spec": {
+            "spec": "wide",
+            "field": "postconditions[0]"
+          },
+          "cond": {
+            "kind": "value",
+            "id": 5
+          }
+        },
+        {
+          "kind": "loop",
+          "stmt": 10,
+          "head": [],
+          "cond": {
+            "kind": "const",
+            "type": 1,
+            "bool": true
+          },
+          "body": [
+            {
+              "kind": "if",
+              "stmt": 11,
+              "cond": {
+                "kind": "value",
+                "id": 4
+              },
+              "then": [
+                {
+                  "kind": "break",
+                  "stmt": 12
+                }
+              ],
+              "else": [
+                {
+                  "kind": "continue",
+                  "stmt": 13
+                }
+              ]
+            }
+          ],
+          "post": []
+        },
+        {
+          "kind": "trap",
+          "stmt": 14,
+          "trap": "bounds",
+          "cond": {
+            "kind": "const",
+            "type": 1
+          }
+        },
+        {
+          "kind": "call",
+          "stmt": 15,
+          "dsts": [],
+          "callee": {
+            "kind": "func",
+            "func": 0,
+            "iface": 0,
+            "name": ""
+          },
+          "args": []
+        },
+        {
+          "kind": "jump",
+          "stmt": 16,
+          "target": 0
+        },
+        {
+          "kind": "label",
+          "stmt": 17,
+          "target": 0
+        },
+        {
+          "kind": "return",
+          "stmt": 18,
+          "vals": []
+        }
+      ]
+    }
+  ],
+  "globals": [
+    {
+      "name": "g",
+      "type": 5,
+      "span": {
+        "file": 1,
+        "start": 17,
+        "end": 29
+      }
+    }
+  ],
+  "global_init": 0,
+  "init_funcs": null,
+  "harnesses": [
+    {
+      "spec": "wide",
+      "description": "check wide integers",
+      "func": 1,
+      "expect": "unsat",
+      "check_safety": true,
+      "skip_init": false,
+      "loop_fuel": 2,
+      "func_loop_fuel": {
+        "1": 3
+      },
+      "smt_defs": null
+    }
+  ]
+}

@@ -2,7 +2,16 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+
+// Go encodes nil slices and maps as null.
+fn null_as_empty<'de, T, D>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Deserialize<'de> + Default,
+    D: Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 id!(
     FileId, TypeId, FuncId, GlobalId, LocalId, ValueId, LabelId, StmtId
@@ -11,12 +20,18 @@ id!(
 #[derive(Debug, Deserialize)]
 pub struct Program {
     pub version: u32,
+    #[serde(deserialize_with = "null_as_empty")]
     pub files: Vec<File>,
+    #[serde(deserialize_with = "null_as_empty")]
     pub types: Vec<Type>,
+    #[serde(deserialize_with = "null_as_empty")]
     pub funcs: Vec<Func>,
+    #[serde(deserialize_with = "null_as_empty")]
     pub globals: Vec<GlobalDecl>,
     pub global_init: FuncId,
+    #[serde(deserialize_with = "null_as_empty")]
     pub init_funcs: Vec<FuncId>,
+    #[serde(deserialize_with = "null_as_empty")]
     pub harnesses: Vec<Harness>,
 }
 
@@ -56,7 +71,9 @@ pub struct Harness {
     pub check_safety: bool,
     pub skip_init: bool,
     pub loop_fuel: u32,
+    #[serde(deserialize_with = "null_as_empty")]
     pub func_loop_fuel: BTreeMap<FuncId, u32>,
+    #[serde(deserialize_with = "null_as_empty")]
     pub smt_defs: Vec<RawDef>,
 }
 
@@ -101,18 +118,22 @@ pub enum Type {
         elem: TypeId,
     },
     Struct {
+        #[serde(deserialize_with = "null_as_empty")]
         fields: Vec<Field>,
     },
     Pointer {
         elem: TypeId,
     },
     Interface {
+        #[serde(deserialize_with = "null_as_empty")]
         methods: Vec<IfaceMethod>,
+        #[serde(deserialize_with = "null_as_empty")]
         implementors: Vec<TypeId>,
     },
     Named {
         name: String,
         underlying: TypeId,
+        #[serde(deserialize_with = "null_as_empty")]
         methods: Vec<FuncId>,
     },
     External {
@@ -130,7 +151,9 @@ pub struct Field {
 #[derive(Debug, Deserialize)]
 pub struct IfaceMethod {
     pub name: String,
+    #[serde(deserialize_with = "null_as_empty")]
     pub params: Vec<TypeId>,
+    #[serde(deserialize_with = "null_as_empty")]
     pub results: Vec<TypeId>,
 }
 
@@ -139,11 +162,16 @@ pub struct Func {
     pub name: String,
     #[serde(default)]
     pub recv: Option<Receiver>,
+    #[serde(deserialize_with = "null_as_empty")]
     pub params: Vec<LocalId>,
+    #[serde(deserialize_with = "null_as_empty")]
     pub results: Vec<TypeId>,
+    #[serde(deserialize_with = "null_as_empty")]
     pub locals: Vec<LocalDecl>,
+    #[serde(deserialize_with = "null_as_empty")]
     pub values: Vec<TypeId>,
     pub labels: u32,
+    #[serde(deserialize_with = "null_as_empty")]
     pub body: Block,
     #[serde(default)]
     pub span: Option<Span>,
@@ -173,95 +201,123 @@ pub type Block = Vec<Stmt>;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Stmt {
     Assign {
+        #[serde(flatten)]
         origin: Origin,
         dst: Place,
         src: Operand,
     },
     Eval {
+        #[serde(flatten)]
         origin: Origin,
         dst: ValueId,
         op: Op,
+        #[serde(deserialize_with = "null_as_empty")]
         args: Vec<Operand>,
         #[serde(rename = "type")]
         ty: TypeId,
     },
     Call {
+        #[serde(flatten)]
         origin: Origin,
+        #[serde(deserialize_with = "null_as_empty")]
         dsts: Vec<ValueId>,
         callee: Callee,
+        #[serde(deserialize_with = "null_as_empty")]
         args: Vec<Operand>,
     },
     Load {
+        #[serde(flatten)]
         origin: Origin,
         dst: ValueId,
         src: Place,
     },
     AddrOf {
+        #[serde(flatten)]
         origin: Origin,
         dst: ValueId,
         src: Place,
     },
     New {
+        #[serde(flatten)]
         origin: Origin,
         dst: ValueId,
         #[serde(rename = "type")]
         ty: TypeId,
     },
     If {
+        #[serde(flatten)]
         origin: Origin,
         cond: Operand,
+        #[serde(deserialize_with = "null_as_empty")]
         then: Block,
         #[serde(rename = "else")]
+        #[serde(deserialize_with = "null_as_empty")]
         els: Block,
     },
     Loop {
+        #[serde(flatten)]
         origin: Origin,
+        #[serde(deserialize_with = "null_as_empty")]
         head: Block,
         cond: Operand,
+        #[serde(deserialize_with = "null_as_empty")]
         body: Block,
+        #[serde(deserialize_with = "null_as_empty")]
         post: Block,
     },
     Trap {
+        #[serde(flatten)]
         origin: Origin,
         trap: TrapKind,
         cond: Operand,
     },
     Assume {
+        #[serde(flatten)]
         origin: Origin,
         cond: Operand,
     },
     Assert {
+        #[serde(flatten)]
         origin: Origin,
         cond: Operand,
     },
     Choose {
+        #[serde(flatten)]
         origin: Origin,
         dst: ValueId,
         #[serde(default)]
         max_cap: u32,
     },
     Raw {
+        #[serde(flatten)]
         origin: Origin,
         dst: ValueId,
         text: String,
+        #[serde(deserialize_with = "null_as_empty")]
         binds: Vec<Bind>,
     },
     Label {
+        #[serde(flatten)]
         origin: Origin,
         target: LabelId,
     },
     Jump {
+        #[serde(flatten)]
         origin: Origin,
         target: LabelId,
     },
     Break {
+        #[serde(flatten)]
         origin: Origin,
     },
     Continue {
+        #[serde(flatten)]
         origin: Origin,
     },
     Return {
+        #[serde(flatten)]
         origin: Origin,
+        #[serde(deserialize_with = "null_as_empty")]
         vals: Vec<Operand>,
     },
 }

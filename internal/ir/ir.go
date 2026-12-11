@@ -2,8 +2,10 @@
 // the checker. The JSON form of Program is the boundary read by the Rust stages.
 //
 // JSON conventions shared with crates/vcgen/src/ir.rs:
-//   - Type, Stmt, Place and Operand variants carry a "kind" tag next to their fields.
+//   - Type, Stmt, Place and Operand variants carry a snake_case "kind" tag next to their fields.
+//   - Statements carry stmt, optional span and optional spec alongside kind.
 //   - Integer constants are decimal strings.
+//   - Nil slices and maps encode as null and are read as empty collections.
 //   - IDs are indexes into the owning table.
 package ir
 
