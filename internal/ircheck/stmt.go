@@ -7,7 +7,7 @@ import (
 	"github.com/notJoon/tminus/internal/ir"
 )
 
-func checkBody(p *ir.Program, fn *ir.Func) error {
+func checkBody(p *ir.Program, fn *ir.Func, harness bool) error {
 	fc := &funcChecker{
 		prog:    p,
 		fn:      fn,
@@ -17,6 +17,13 @@ func checkBody(p *ir.Program, fn *ir.Func) error {
 	for i, stmt := range fn.Body {
 		if stmt == nil {
 			return fmt.Errorf("func %s body[%d]: nil statement", fn.Name, i)
+		}
+
+		switch stmt.(type) {
+		case ir.Choose, ir.Assume, ir.Assert, ir.Raw:
+			if !harness {
+				return fmt.Errorf("func %s body[%d]: %T outside harness", fn.Name, i, stmt)
+			}
 		}
 
 		if err := fc.checkStmt(stmt); err != nil {
@@ -208,6 +215,22 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		}
 		return nil
 
+	case ir.Choose:
+		if err := checkSpan(fc.prog, s.Span); err != nil {
+			return err
+		}
+		dstTy, err := fc.defineValue(s.Dst)
+		if err != nil {
+			return err
+		}
+		if !isType[ir.IntType](fc.prog, dstTy) && !isType[ir.BoolType](fc.prog, dstTy) {
+			return fmt.Errorf("unsupported choose destination TypeID %d", dstTy)
+		}
+		if s.MaxCap != 0 {
+			return fmt.Errorf("choose max_cap %d is only valid for slices", s.MaxCap)
+		}
+		return nil
+
 	case ir.Raw:
 		if err := checkSpan(fc.prog, s.Span); err != nil {
 			return err
@@ -223,6 +246,12 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 
 		_, err := fc.defineValue(s.Dst)
 		return err
+
+	case ir.Trap:
+		if !validTrapKind(s.Kind) {
+			return fmt.Errorf("unknown trap kind %q", s.Kind)
+		}
+		return fc.checkBoolCond("trap", s.Span, s.Cond)
 
 	case ir.Assert:
 		return fc.checkBoolCond("assert", s.Span, s.Cond)
@@ -270,4 +299,23 @@ func (fc *funcChecker) checkBoolCond(what string, sp *ir.Span, cond ir.Operand) 
 	}
 
 	return nil
+}
+
+func validTrapKind(k ir.TrapKind) bool {
+	switch k {
+	case ir.TrapBounds,
+		ir.TrapSliceBounds,
+		ir.TrapNilDeref,
+		ir.TrapNilMapWrite,
+		ir.TrapDivZero,
+		ir.TrapDiv64Overflow,
+		ir.TrapBitsCarry,
+		ir.TrapNegativeShift,
+		ir.TrapTypeAssert,
+		ir.TrapMakeBounds,
+		ir.TrapPanic:
+		return true
+	default:
+		return false
+	}
 }

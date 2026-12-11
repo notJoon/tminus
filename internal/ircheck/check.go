@@ -76,16 +76,12 @@ func checkProgram(p *ir.Program) error {
 		}
 	}
 
-	for i := range p.Funcs {
-		if err := checkBody(p, &p.Funcs[i]); err != nil {
-			return err
-		}
-	}
-
+	harnesses := make([]bool, len(p.Funcs))
 	for i, h := range p.Specs {
 		if !validFuncID(p, h.Harness) {
 			return fmt.Errorf("specs[%d] (%s): harness FuncID %d out of range", i, h.ID, h.Harness)
 		}
+		harnesses[h.Harness] = true
 		if h.Expect != "sat" && h.Expect != "unsat" {
 			return fmt.Errorf("specs[%d] (%s): invalid expect %q", i, h.ID, h.Expect)
 		}
@@ -95,6 +91,12 @@ func checkProgram(p *ir.Program) error {
 			}
 		}
 	}
+	for i := range p.Funcs {
+		if err := checkBody(p, &p.Funcs[i], harnesses[i]); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 

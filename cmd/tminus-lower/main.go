@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/notJoon/tminus/internal/frontend"
@@ -10,23 +12,32 @@ import (
 	"github.com/notJoon/tminus/internal/lower"
 )
 
+type flagError struct{ error }
+
 func main() {
-	specPath := flag.String("spec", "", "path to .spec.json")
-	flag.Parse()
-
-	if *specPath == "" || flag.NArg() != 0 {
-		fmt.Fprintln(os.Stderr, "usage: tminus-lower -spec <spec.json>")
-		os.Exit(1)
-	}
-
-	if err := run(*specPath); err != nil {
+	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+		if _, ok := err.(flagError); ok {
+			os.Exit(2)
+		}
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(specPath string) error {
-	suite, err := frontend.LoadSuiteSpec(specPath)
+func run(args []string, stdout, stderr io.Writer) error {
+	flags := flag.NewFlagSet("tminus-lower", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	specPath := flags.String("spec", "", "path to .spec.json")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return flagError{err}
+	}
+	if *specPath == "" || flags.NArg() != 0 {
+		return errors.New("usage: tminus-lower -spec <spec.json>")
+	}
+	suite, err := frontend.LoadSuiteSpec(*specPath)
 	if err != nil {
 		return err
 	}
@@ -42,5 +53,5 @@ func run(specPath string) error {
 	if err != nil {
 		return err
 	}
-	return checked.WriteJSON(os.Stdout)
+	return checked.WriteJSON(stdout)
 }

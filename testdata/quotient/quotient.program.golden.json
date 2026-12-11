@@ -1,0 +1,1097 @@
+{
+  "version": 1,
+  "files": [
+    {
+      "path": "testdata/quotient/quotient.go"
+    }
+  ],
+  "types": [
+    {
+      "kind": "int",
+      "bits": 64,
+      "signed": true
+    },
+    {
+      "kind": "bool"
+    }
+  ],
+  "funcs": [
+    {
+      "name": "global_init",
+      "params": null,
+      "results": null,
+      "locals": null,
+      "values": null,
+      "labels": 0,
+      "body": null
+    },
+    {
+      "name": "Quotient",
+      "params": [
+        0
+      ],
+      "results": [
+        0
+      ],
+      "locals": [
+        {
+          "name": "d",
+          "type": 0,
+          "span": {
+            "file": 0,
+            "start": 150,
+            "end": 151
+          }
+        }
+      ],
+      "values": [
+        0,
+        1,
+        0
+      ],
+      "labels": 0,
+      "body": [
+        {
+          "kind": "load",
+          "stmt": 0,
+          "span": {
+            "file": 0,
+            "start": 176,
+            "end": 177
+          },
+          "dst": 0,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "eval",
+          "stmt": 1,
+          "span": {
+            "file": 0,
+            "start": 171,
+            "end": 177
+          },
+          "dst": 1,
+          "op": "eq",
+          "args": [
+            {
+              "kind": "value",
+              "id": 0
+            },
+            {
+              "kind": "const",
+              "type": 0,
+              "int": "0"
+            }
+          ],
+          "type": 1
+        },
+        {
+          "kind": "trap",
+          "stmt": 2,
+          "span": {
+            "file": 0,
+            "start": 171,
+            "end": 177
+          },
+          "trap": "div_zero",
+          "cond": {
+            "kind": "value",
+            "id": 1
+          }
+        },
+        {
+          "kind": "eval",
+          "stmt": 3,
+          "span": {
+            "file": 0,
+            "start": 171,
+            "end": 177
+          },
+          "dst": 2,
+          "op": "quo",
+          "args": [
+            {
+              "kind": "const",
+              "type": 0,
+              "int": "12"
+            },
+            {
+              "kind": "value",
+              "id": 0
+            }
+          ],
+          "type": 0
+        },
+        {
+          "kind": "return",
+          "stmt": 4,
+          "span": {
+            "file": 0,
+            "start": 164,
+            "end": 177
+          },
+          "vals": [
+            {
+              "kind": "value",
+              "id": 2
+            }
+          ]
+        }
+      ],
+      "span": {
+        "file": 0,
+        "start": 136,
+        "end": 179
+      },
+      "hash": "bddc31e3f69aec42db3750f6abbb8d689499c805050ba36bf429231f8fd4c55d"
+    },
+    {
+      "name": "Quotient_d3_is_4",
+      "params": [],
+      "results": [],
+      "locals": [
+        {
+          "name": "d",
+          "type": 0
+        }
+      ],
+      "values": [
+        0,
+        1,
+        0,
+        0,
+        1
+      ],
+      "labels": 0,
+      "body": [
+        {
+          "kind": "choose",
+          "stmt": 0,
+          "spec": {
+            "spec": "Quotient_d3_is_4",
+            "field": "decls[0]"
+          },
+          "dst": 0
+        },
+        {
+          "kind": "assign",
+          "stmt": 1,
+          "spec": {
+            "spec": "Quotient_d3_is_4",
+            "field": "decls[0]"
+          },
+          "dst": {
+            "kind": "local",
+            "local": 0
+          },
+          "src": {
+            "kind": "value",
+            "id": 0
+          }
+        },
+        {
+          "kind": "raw",
+          "stmt": 2,
+          "spec": {
+            "spec": "Quotient_d3_is_4",
+            "field": "preconditions[0]"
+          },
+          "dst": 1,
+          "text": "(= pre_d 3)",
+          "binds": [
+            {
+              "name": "pre_d",
+              "val": {
+                "kind": "value",
+                "id": 0
+              }
+            }
+          ]
+        },
+        {
+          "kind": "assume",
+          "stmt": 3,
+          "spec": {
+            "spec": "Quotient_d3_is_4",
+            "field": "preconditions[0]"
+          },
+          "cond": {
+            "kind": "value",
+            "id": 1
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 4,
+          "spec": {
+            "spec": "Quotient_d3_is_4",
+            "field": "steps[0]"
+          },
+          "dst": 2,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "call",
+          "stmt": 5,
+          "spec": {
+            "spec": "Quotient_d3_is_4",
+            "field": "steps[0]"
+          },
+          "dsts": [
+            3
+          ],
+          "callee": {
+            "kind": "func",
+            "func": 1,
+            "iface": 0,
+            "name": ""
+          },
+          "args": [
+            {
+              "kind": "value",
+              "id": 2
+            }
+          ]
+        },
+        {
+          "kind": "raw",
+          "stmt": 6,
+          "spec": {
+            "spec": "Quotient_d3_is_4",
+            "field": "postconditions[0]"
+          },
+          "dst": 4,
+          "text": "(= post_r 4)",
+          "binds": [
+            {
+              "name": "pre_d",
+              "val": {
+                "kind": "value",
+                "id": 0
+              }
+            },
+            {
+              "name": "post_r",
+              "val": {
+                "kind": "value",
+                "id": 3
+              }
+            }
+          ]
+        },
+        {
+          "kind": "assert",
+          "stmt": 7,
+          "spec": {
+            "spec": "Quotient_d3_is_4",
+            "field": "postconditions[0]"
+          },
+          "cond": {
+            "kind": "value",
+            "id": 4
+          }
+        }
+      ]
+    },
+    {
+      "name": "Quotient_d3_is_5",
+      "params": [],
+      "results": [],
+      "locals": [
+        {
+          "name": "d",
+          "type": 0
+        }
+      ],
+      "values": [
+        0,
+        1,
+        0,
+        0,
+        1
+      ],
+      "labels": 0,
+      "body": [
+        {
+          "kind": "choose",
+          "stmt": 0,
+          "spec": {
+            "spec": "Quotient_d3_is_5",
+            "field": "decls[0]"
+          },
+          "dst": 0
+        },
+        {
+          "kind": "assign",
+          "stmt": 1,
+          "spec": {
+            "spec": "Quotient_d3_is_5",
+            "field": "decls[0]"
+          },
+          "dst": {
+            "kind": "local",
+            "local": 0
+          },
+          "src": {
+            "kind": "value",
+            "id": 0
+          }
+        },
+        {
+          "kind": "raw",
+          "stmt": 2,
+          "spec": {
+            "spec": "Quotient_d3_is_5",
+            "field": "preconditions[0]"
+          },
+          "dst": 1,
+          "text": "(= pre_d 3)",
+          "binds": [
+            {
+              "name": "pre_d",
+              "val": {
+                "kind": "value",
+                "id": 0
+              }
+            }
+          ]
+        },
+        {
+          "kind": "assume",
+          "stmt": 3,
+          "spec": {
+            "spec": "Quotient_d3_is_5",
+            "field": "preconditions[0]"
+          },
+          "cond": {
+            "kind": "value",
+            "id": 1
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 4,
+          "spec": {
+            "spec": "Quotient_d3_is_5",
+            "field": "steps[0]"
+          },
+          "dst": 2,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "call",
+          "stmt": 5,
+          "spec": {
+            "spec": "Quotient_d3_is_5",
+            "field": "steps[0]"
+          },
+          "dsts": [
+            3
+          ],
+          "callee": {
+            "kind": "func",
+            "func": 1,
+            "iface": 0,
+            "name": ""
+          },
+          "args": [
+            {
+              "kind": "value",
+              "id": 2
+            }
+          ]
+        },
+        {
+          "kind": "raw",
+          "stmt": 6,
+          "spec": {
+            "spec": "Quotient_d3_is_5",
+            "field": "postconditions[0]"
+          },
+          "dst": 4,
+          "text": "(= post_r 5)",
+          "binds": [
+            {
+              "name": "pre_d",
+              "val": {
+                "kind": "value",
+                "id": 0
+              }
+            },
+            {
+              "name": "post_r",
+              "val": {
+                "kind": "value",
+                "id": 3
+              }
+            }
+          ]
+        },
+        {
+          "kind": "assert",
+          "stmt": 7,
+          "spec": {
+            "spec": "Quotient_d3_is_5",
+            "field": "postconditions[0]"
+          },
+          "cond": {
+            "kind": "value",
+            "id": 4
+          }
+        }
+      ]
+    },
+    {
+      "name": "Quotient_d0_div_zero",
+      "params": [],
+      "results": [],
+      "locals": [
+        {
+          "name": "d",
+          "type": 0
+        }
+      ],
+      "values": [
+        0,
+        1,
+        0,
+        0,
+        1
+      ],
+      "labels": 0,
+      "body": [
+        {
+          "kind": "choose",
+          "stmt": 0,
+          "spec": {
+            "spec": "Quotient_d0_div_zero",
+            "field": "decls[0]"
+          },
+          "dst": 0
+        },
+        {
+          "kind": "assign",
+          "stmt": 1,
+          "spec": {
+            "spec": "Quotient_d0_div_zero",
+            "field": "decls[0]"
+          },
+          "dst": {
+            "kind": "local",
+            "local": 0
+          },
+          "src": {
+            "kind": "value",
+            "id": 0
+          }
+        },
+        {
+          "kind": "raw",
+          "stmt": 2,
+          "spec": {
+            "spec": "Quotient_d0_div_zero",
+            "field": "preconditions[0]"
+          },
+          "dst": 1,
+          "text": "(= pre_d 0)",
+          "binds": [
+            {
+              "name": "pre_d",
+              "val": {
+                "kind": "value",
+                "id": 0
+              }
+            }
+          ]
+        },
+        {
+          "kind": "assume",
+          "stmt": 3,
+          "spec": {
+            "spec": "Quotient_d0_div_zero",
+            "field": "preconditions[0]"
+          },
+          "cond": {
+            "kind": "value",
+            "id": 1
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 4,
+          "spec": {
+            "spec": "Quotient_d0_div_zero",
+            "field": "steps[0]"
+          },
+          "dst": 2,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "call",
+          "stmt": 5,
+          "spec": {
+            "spec": "Quotient_d0_div_zero",
+            "field": "steps[0]"
+          },
+          "dsts": [
+            3
+          ],
+          "callee": {
+            "kind": "func",
+            "func": 1,
+            "iface": 0,
+            "name": ""
+          },
+          "args": [
+            {
+              "kind": "value",
+              "id": 2
+            }
+          ]
+        },
+        {
+          "kind": "raw",
+          "stmt": 6,
+          "spec": {
+            "spec": "Quotient_d0_div_zero",
+            "field": "postconditions[0]"
+          },
+          "dst": 4,
+          "text": "true",
+          "binds": [
+            {
+              "name": "pre_d",
+              "val": {
+                "kind": "value",
+                "id": 0
+              }
+            },
+            {
+              "name": "post_r",
+              "val": {
+                "kind": "value",
+                "id": 3
+              }
+            }
+          ]
+        },
+        {
+          "kind": "assert",
+          "stmt": 7,
+          "spec": {
+            "spec": "Quotient_d0_div_zero",
+            "field": "postconditions[0]"
+          },
+          "cond": {
+            "kind": "value",
+            "id": 4
+          }
+        }
+      ]
+    },
+    {
+      "name": "Quotient_d0_unchecked",
+      "params": [],
+      "results": [],
+      "locals": [
+        {
+          "name": "d",
+          "type": 0
+        }
+      ],
+      "values": [
+        0,
+        1,
+        0,
+        0,
+        1
+      ],
+      "labels": 0,
+      "body": [
+        {
+          "kind": "choose",
+          "stmt": 0,
+          "spec": {
+            "spec": "Quotient_d0_unchecked",
+            "field": "decls[0]"
+          },
+          "dst": 0
+        },
+        {
+          "kind": "assign",
+          "stmt": 1,
+          "spec": {
+            "spec": "Quotient_d0_unchecked",
+            "field": "decls[0]"
+          },
+          "dst": {
+            "kind": "local",
+            "local": 0
+          },
+          "src": {
+            "kind": "value",
+            "id": 0
+          }
+        },
+        {
+          "kind": "raw",
+          "stmt": 2,
+          "spec": {
+            "spec": "Quotient_d0_unchecked",
+            "field": "preconditions[0]"
+          },
+          "dst": 1,
+          "text": "(= pre_d 0)",
+          "binds": [
+            {
+              "name": "pre_d",
+              "val": {
+                "kind": "value",
+                "id": 0
+              }
+            }
+          ]
+        },
+        {
+          "kind": "assume",
+          "stmt": 3,
+          "spec": {
+            "spec": "Quotient_d0_unchecked",
+            "field": "preconditions[0]"
+          },
+          "cond": {
+            "kind": "value",
+            "id": 1
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 4,
+          "spec": {
+            "spec": "Quotient_d0_unchecked",
+            "field": "steps[0]"
+          },
+          "dst": 2,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "call",
+          "stmt": 5,
+          "spec": {
+            "spec": "Quotient_d0_unchecked",
+            "field": "steps[0]"
+          },
+          "dsts": [
+            3
+          ],
+          "callee": {
+            "kind": "func",
+            "func": 1,
+            "iface": 0,
+            "name": ""
+          },
+          "args": [
+            {
+              "kind": "value",
+              "id": 2
+            }
+          ]
+        },
+        {
+          "kind": "raw",
+          "stmt": 6,
+          "spec": {
+            "spec": "Quotient_d0_unchecked",
+            "field": "postconditions[0]"
+          },
+          "dst": 4,
+          "text": "true",
+          "binds": [
+            {
+              "name": "pre_d",
+              "val": {
+                "kind": "value",
+                "id": 0
+              }
+            },
+            {
+              "name": "post_r",
+              "val": {
+                "kind": "value",
+                "id": 3
+              }
+            }
+          ]
+        },
+        {
+          "kind": "assert",
+          "stmt": 7,
+          "spec": {
+            "spec": "Quotient_d0_unchecked",
+            "field": "postconditions[0]"
+          },
+          "cond": {
+            "kind": "value",
+            "id": 4
+          }
+        }
+      ]
+    },
+    {
+      "name": "Quotient_neg5_truncates",
+      "params": [],
+      "results": [],
+      "locals": [
+        {
+          "name": "d",
+          "type": 0
+        }
+      ],
+      "values": [
+        0,
+        1,
+        0,
+        0,
+        1
+      ],
+      "labels": 0,
+      "body": [
+        {
+          "kind": "choose",
+          "stmt": 0,
+          "spec": {
+            "spec": "Quotient_neg5_truncates",
+            "field": "decls[0]"
+          },
+          "dst": 0
+        },
+        {
+          "kind": "assign",
+          "stmt": 1,
+          "spec": {
+            "spec": "Quotient_neg5_truncates",
+            "field": "decls[0]"
+          },
+          "dst": {
+            "kind": "local",
+            "local": 0
+          },
+          "src": {
+            "kind": "value",
+            "id": 0
+          }
+        },
+        {
+          "kind": "raw",
+          "stmt": 2,
+          "spec": {
+            "spec": "Quotient_neg5_truncates",
+            "field": "preconditions[0]"
+          },
+          "dst": 1,
+          "text": "(= pre_d (- 5))",
+          "binds": [
+            {
+              "name": "pre_d",
+              "val": {
+                "kind": "value",
+                "id": 0
+              }
+            }
+          ]
+        },
+        {
+          "kind": "assume",
+          "stmt": 3,
+          "spec": {
+            "spec": "Quotient_neg5_truncates",
+            "field": "preconditions[0]"
+          },
+          "cond": {
+            "kind": "value",
+            "id": 1
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 4,
+          "spec": {
+            "spec": "Quotient_neg5_truncates",
+            "field": "steps[0]"
+          },
+          "dst": 2,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "call",
+          "stmt": 5,
+          "spec": {
+            "spec": "Quotient_neg5_truncates",
+            "field": "steps[0]"
+          },
+          "dsts": [
+            3
+          ],
+          "callee": {
+            "kind": "func",
+            "func": 1,
+            "iface": 0,
+            "name": ""
+          },
+          "args": [
+            {
+              "kind": "value",
+              "id": 2
+            }
+          ]
+        },
+        {
+          "kind": "raw",
+          "stmt": 6,
+          "spec": {
+            "spec": "Quotient_neg5_truncates",
+            "field": "postconditions[0]"
+          },
+          "dst": 4,
+          "text": "(= post_r (- 2))",
+          "binds": [
+            {
+              "name": "pre_d",
+              "val": {
+                "kind": "value",
+                "id": 0
+              }
+            },
+            {
+              "name": "post_r",
+              "val": {
+                "kind": "value",
+                "id": 3
+              }
+            }
+          ]
+        },
+        {
+          "kind": "assert",
+          "stmt": 7,
+          "spec": {
+            "spec": "Quotient_neg5_truncates",
+            "field": "postconditions[0]"
+          },
+          "cond": {
+            "kind": "value",
+            "id": 4
+          }
+        }
+      ]
+    },
+    {
+      "name": "Quotient_unchecked_bounded",
+      "params": [],
+      "results": [],
+      "locals": [
+        {
+          "name": "d",
+          "type": 0
+        }
+      ],
+      "values": [
+        0,
+        0,
+        0,
+        1
+      ],
+      "labels": 0,
+      "body": [
+        {
+          "kind": "choose",
+          "stmt": 0,
+          "spec": {
+            "spec": "Quotient_unchecked_bounded",
+            "field": "decls[0]"
+          },
+          "dst": 0
+        },
+        {
+          "kind": "assign",
+          "stmt": 1,
+          "spec": {
+            "spec": "Quotient_unchecked_bounded",
+            "field": "decls[0]"
+          },
+          "dst": {
+            "kind": "local",
+            "local": 0
+          },
+          "src": {
+            "kind": "value",
+            "id": 0
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 2,
+          "spec": {
+            "spec": "Quotient_unchecked_bounded",
+            "field": "steps[0]"
+          },
+          "dst": 1,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "call",
+          "stmt": 3,
+          "spec": {
+            "spec": "Quotient_unchecked_bounded",
+            "field": "steps[0]"
+          },
+          "dsts": [
+            2
+          ],
+          "callee": {
+            "kind": "func",
+            "func": 1,
+            "iface": 0,
+            "name": ""
+          },
+          "args": [
+            {
+              "kind": "value",
+              "id": 1
+            }
+          ]
+        },
+        {
+          "kind": "raw",
+          "stmt": 4,
+          "spec": {
+            "spec": "Quotient_unchecked_bounded",
+            "field": "postconditions[0]"
+          },
+          "dst": 3,
+          "text": "(and (\u003c= (- 12) post_r) (\u003c= post_r 12))",
+          "binds": [
+            {
+              "name": "pre_d",
+              "val": {
+                "kind": "value",
+                "id": 0
+              }
+            },
+            {
+              "name": "post_r",
+              "val": {
+                "kind": "value",
+                "id": 2
+              }
+            }
+          ]
+        },
+        {
+          "kind": "assert",
+          "stmt": 5,
+          "spec": {
+            "spec": "Quotient_unchecked_bounded",
+            "field": "postconditions[0]"
+          },
+          "cond": {
+            "kind": "value",
+            "id": 3
+          }
+        }
+      ]
+    }
+  ],
+  "globals": null,
+  "global_init": 0,
+  "init_funcs": null,
+  "specs": [
+    {
+      "id": "Quotient_d3_is_4",
+      "description": "",
+      "harness": 2,
+      "expect": "unsat",
+      "check_safety": true,
+      "skip_init": false,
+      "loop_fuel": 34,
+      "func_loop_fuel": null,
+      "smt_defs": null
+    },
+    {
+      "id": "Quotient_d3_is_5",
+      "description": "",
+      "harness": 3,
+      "expect": "sat",
+      "check_safety": true,
+      "skip_init": false,
+      "loop_fuel": 34,
+      "func_loop_fuel": null,
+      "smt_defs": null
+    },
+    {
+      "id": "Quotient_d0_div_zero",
+      "description": "",
+      "harness": 4,
+      "expect": "sat",
+      "check_safety": true,
+      "skip_init": false,
+      "loop_fuel": 34,
+      "func_loop_fuel": null,
+      "smt_defs": null
+    },
+    {
+      "id": "Quotient_d0_unchecked",
+      "description": "",
+      "harness": 5,
+      "expect": "unsat",
+      "check_safety": false,
+      "skip_init": false,
+      "loop_fuel": 34,
+      "func_loop_fuel": null,
+      "smt_defs": null
+    },
+    {
+      "id": "Quotient_neg5_truncates",
+      "description": "",
+      "harness": 6,
+      "expect": "unsat",
+      "check_safety": true,
+      "skip_init": false,
+      "loop_fuel": 34,
+      "func_loop_fuel": null,
+      "smt_defs": null
+    },
+    {
+      "id": "Quotient_unchecked_bounded",
+      "description": "",
+      "harness": 7,
+      "expect": "unsat",
+      "check_safety": false,
+      "skip_init": false,
+      "loop_fuel": 34,
+      "func_loop_fuel": null,
+      "smt_defs": null
+    }
+  ]
+}

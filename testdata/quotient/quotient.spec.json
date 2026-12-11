@@ -1,0 +1,56 @@
+{
+  "suite_name": "Quotient symbolic input and div_zero",
+  "package_dir": ".",
+  "files": ["quotient.go"],
+  "specs": [
+    {
+      "id": "Quotient_d3_is_4",
+      "decls": [{"name": "d", "type": "int"}],
+      "preconditions": ["(= pre_d 3)"],
+      "steps": [{"call": "Quotient", "args": ["d"], "returns": ["r"]}],
+      "postconditions": ["(= post_r 4)"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Quotient_d3_is_5",
+      "decls": [{"name": "d", "type": "int"}],
+      "preconditions": ["(= pre_d 3)"],
+      "steps": [{"call": "Quotient", "args": ["d"], "returns": ["r"]}],
+      "postconditions": ["(= post_r 5)"],
+      "expect": "sat"
+    },
+    {
+      "id": "Quotient_d0_div_zero",
+      "decls": [{"name": "d", "type": "int"}],
+      "preconditions": ["(= pre_d 0)"],
+      "steps": [{"call": "Quotient", "args": ["d"], "returns": ["r"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "Quotient_d0_unchecked",
+      "check_safety": false,
+      "decls": [{"name": "d", "type": "int"}],
+      "preconditions": ["(= pre_d 0)"],
+      "steps": [{"call": "Quotient", "args": ["d"], "returns": ["r"]}],
+      "postconditions": ["true"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Quotient_neg5_truncates",
+      "decls": [{"name": "d", "type": "int"}],
+      "preconditions": ["(= pre_d (- 5))"],
+      "steps": [{"call": "Quotient", "args": ["d"], "returns": ["r"]}],
+      "postconditions": ["(= post_r (- 2))"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Quotient_unchecked_bounded",
+      "check_safety": false,
+      "decls": [{"name": "d", "type": "int"}],
+      "steps": [{"call": "Quotient", "args": ["d"], "returns": ["r"]}],
+      "postconditions": ["(and (<= (- 12) post_r) (<= post_r 12))"],
+      "expect": "unsat"
+    }
+  ]
+}

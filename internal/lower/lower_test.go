@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/notJoon/tminus/internal/frontend"
@@ -17,7 +18,8 @@ import (
 var update = flag.Bool("update", false, "rewrite lowered golden JSON")
 
 func TestLowerExchangeGolden(t *testing.T) {
-	dir := filepath.Join("..", "..", "testdata", "exchange")
+	t.Chdir(filepath.Join("..", ".."))
+	dir := filepath.Join("testdata", "exchange")
 	specPath := filepath.Join(dir, "exchange.spec.json")
 	goldenPath := filepath.Join(dir, "exchange.program.golden.json")
 
@@ -52,6 +54,58 @@ func TestLowerExchangeGolden(t *testing.T) {
 		t.Fatalf("parallel assignment did not lower to Load, Load, Assign, Assign: %#v", exchFn.Body[2:6])
 	}
 
+	checkGolden(t, draft, goldenPath)
+}
+
+func TestLowerQuotientGolden(t *testing.T) {
+	t.Chdir(filepath.Join("..", ".."))
+	dir := filepath.Join("testdata", "quotient")
+	specPath := filepath.Join(dir, "quotient.spec.json")
+	goldenPath := filepath.Join(dir, "quotient.program.golden.json")
+	srcPath := filepath.Join(dir, "quotient.go")
+
+	suite, err := frontend.LoadSuiteSpec(specPath)
+	if err != nil {
+		t.Fatalf("LoadSuiteSpec: %v", err)
+	}
+	pkg, err := frontend.Load(suite.PackageDir, suite.Files)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	draft, err := lower.Lower(pkg, suite)
+	if err != nil {
+		t.Fatalf("Lower: %v", err)
+	}
+
+	i := slices.IndexFunc(draft.Funcs, func(f ir.Func) bool { return f.Name == "Quotient" })
+	if i < 0 {
+		t.Fatal("missing lowered function Quotient")
+	}
+	qFn := &draft.Funcs[i]
+	if len(qFn.Body) != 5 {
+		t.Fatalf("Quotient body len = %d, want 5: %#v", len(qFn.Body), qFn.Body)
+	}
+	_, ok0 := qFn.Body[0].(ir.Load)
+	eqEv, ok1 := qFn.Body[1].(ir.Eval)
+	trap, ok2 := qFn.Body[2].(ir.Trap)
+	quoEv, ok3 := qFn.Body[3].(ir.Eval)
+	_, ok4 := qFn.Body[4].(ir.Return)
+	if !ok0 || !ok1 || eqEv.Op != ir.OpEq || !ok2 || trap.Kind != ir.TrapDivZero || !ok3 || quoEv.Op != ir.OpQuo || !ok4 {
+		t.Fatalf("unexpected Quotient lowering order: %#v", qFn.Body)
+	}
+	src, err := os.ReadFile(srcPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trap.Span == nil || string(src[trap.Span.Start:trap.Span.End]) != "12 / d" {
+		t.Fatalf("Trap span did not slice to '12 / d': %+v", trap.Span)
+	}
+
+	checkGolden(t, draft, goldenPath)
+}
+
+func checkGolden(t *testing.T, draft *lower.CoreDraft, goldenPath string) {
+	t.Helper()
 	checked, err := ircheck.Check(draft)
 	if err != nil {
 		t.Fatalf("ircheck.Check: %v", err)
@@ -77,8 +131,8 @@ func TestLowerExchangeGolden(t *testing.T) {
 }
 
 func TestLowerRejectsUnsupportedSpecFeatures(t *testing.T) {
-	dir := filepath.Join("..", "..", "testdata", "exchange")
-	pkg, err := frontend.Load(dir, []string{"exchange.go"})
+	dir := filepath.Join("..", "..", "testdata", "quotient")
+	pkg, err := frontend.Load(dir, []string{"quotient.go"})
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -86,20 +140,80 @@ func TestLowerRejectsUnsupportedSpecFeatures(t *testing.T) {
 	cases := []struct {
 		name string
 		spec frontend.VerificationSpec
+		want string
 	}{
-		{"decls", frontend.VerificationSpec{ID: "bad_decl", Decls: []frontend.DeclSpec{{Name: "x", Type: "int"}}}},
-		{"preconditions", frontend.VerificationSpec{ID: "bad_pre", Preconditions: []string{"true"}}},
-		{"receiver", frontend.VerificationSpec{ID: "bad_recv", Steps: []frontend.CallStep{{Receiver: "r", Call: "Exchange"}}}},
-		{"set_array_slot", frontend.VerificationSpec{ID: "bad_slot", Steps: []frontend.CallStep{{SetArraySlot: "xs", SlotIndex: "0", SlotValue: "1"}}}},
+		{
+			name: "unsupported_decl_type",
+			spec: frontend.VerificationSpec{
+				ID:    "bad_decl_type",
+				Decls: []frontend.DeclSpec{{Name: "xs", Type: "[]byte"}},
+			},
+			want: "decls[0]",
+		},
+		{
+			name: "non_decl_step_arg_literal",
+			spec: frontend.VerificationSpec{
+				ID:    "bad_arg_lit",
+				Decls: []frontend.DeclSpec{{Name: "d", Type: "int"}},
+				Steps: []frontend.CallStep{{Call: "Quotient", Args: []string{"3"}, Returns: []string{"r"}}},
+			},
+			want: "steps[0]",
+		},
+		{
+			name: "non_decl_step_arg_undeclared",
+			spec: frontend.VerificationSpec{
+				ID:    "bad_arg_unknown",
+				Steps: []frontend.CallStep{{Call: "Quotient", Args: []string{"d"}, Returns: []string{"r"}}},
+			},
+			want: "steps[0]",
+		},
+		{
+			name: "step_arg_arity_mismatch",
+			spec: frontend.VerificationSpec{
+				ID:    "bad_arg_arity",
+				Steps: []frontend.CallStep{{Call: "Quotient", Returns: []string{"r"}}},
+			},
+			want: "steps[0]",
+		},
+		{
+			name: "receiver",
+			spec: frontend.VerificationSpec{
+				ID:    "bad_recv",
+				Steps: []frontend.CallStep{{Receiver: "r", Call: "Quotient"}},
+			},
+			want: "steps[0]",
+		},
+		{
+			name: "set_array_slot",
+			spec: frontend.VerificationSpec{
+				ID:    "bad_slot",
+				Steps: []frontend.CallStep{{SetArraySlot: "xs", SlotIndex: "0", SlotValue: "1"}},
+			},
+			want: "steps[0]",
+		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.spec.Postconditions = []string{"true"}
 			suite := &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{tc.spec}}
-			if _, err := lower.Lower(pkg, suite); err == nil {
-				t.Fatalf("expected error for unsupported feature %s", tc.name)
+			_, err := lower.Lower(pkg, suite)
+			if err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q missing %q", err.Error(), tc.want)
 			}
 		})
+	}
+}
+
+func TestLowerRejectsDuplicateTrimmedIDs(t *testing.T) {
+	suite := &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{
+		{ID: "S", Postconditions: []string{"true"}}, {ID: " S ", Postconditions: []string{"true"}},
+	}}
+	_, err := lower.Lower(&frontend.TypedPackage{}, suite)
+	if err == nil || !strings.Contains(err.Error(), "duplicate spec id") {
+		t.Fatalf("want duplicate spec id, got %v", err)
 	}
 }

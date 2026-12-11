@@ -12,7 +12,7 @@ import (
 func validDraft() *lower.CoreDraft {
 	return &lower.CoreDraft{
 		Program: ir.Program{
-			Files: []ir.File{{Path: "exchange.go"}},
+			Files: []ir.File{{Path: "quotient.go"}},
 			Types: []ir.Type{
 				ir.IntType{Bits: 64, Signed: true},
 				ir.BoolType{},
@@ -21,32 +21,39 @@ func validDraft() *lower.CoreDraft {
 			Funcs: []ir.Func{
 				{Name: "global_init"},
 				{
-					Name:    "Exchange",
-					Params:  []ir.LocalID{},
+					Name:    "Quotient",
+					Params:  []ir.LocalID{0},
 					Results: []ir.TypeID{0},
-					Locals:  []ir.LocalDecl{{Name: "a", Type: 0}},
-					Values:  []ir.TypeID{0, 0},
+					Locals:  []ir.LocalDecl{{Name: "d", Type: 0}},
+					Values:  []ir.TypeID{0, 1, 0},
 					Body: ir.Block{
-						ir.Assign{Origin: ir.Origin{Stmt: 0}, Dst: ir.Local{Local: 0}, Src: ir.Const{Type: 0, Int: big.NewInt(7)}},
-						ir.Load{Origin: ir.Origin{Stmt: 1}, Dst: 0, Src: ir.Local{Local: 0}},
-						ir.Eval{Origin: ir.Origin{Stmt: 2}, Dst: 1, Op: ir.OpAdd, Args: []ir.Operand{ir.Value{ID: 0}, ir.Const{Type: 0, Int: big.NewInt(0)}}, Type: 0},
-						ir.Return{Origin: ir.Origin{Stmt: 3}, Vals: []ir.Operand{ir.Value{ID: 1}}},
+						ir.Load{Origin: ir.Origin{Stmt: 0}, Dst: 0, Src: ir.Local{Local: 0}},
+						ir.Eval{Origin: ir.Origin{Stmt: 1}, Dst: 1, Op: ir.OpEq, Args: []ir.Operand{ir.Value{ID: 0}, ir.Const{Type: 0, Int: big.NewInt(0)}}, Type: 1},
+						ir.Trap{Origin: ir.Origin{Stmt: 2}, Kind: ir.TrapDivZero, Cond: ir.Value{ID: 1}},
+						ir.Eval{Origin: ir.Origin{Stmt: 3}, Dst: 2, Op: ir.OpQuo, Args: []ir.Operand{ir.Const{Type: 0, Int: big.NewInt(12)}, ir.Value{ID: 0}}, Type: 0},
+						ir.Return{Origin: ir.Origin{Stmt: 4}, Vals: []ir.Operand{ir.Value{ID: 2}}},
 					},
 				},
 				{
-					Name:    "Exchange_correct",
+					Name:    "Quotient_d3_is_4",
 					Params:  []ir.LocalID{},
 					Results: []ir.TypeID{},
-					Values:  []ir.TypeID{0, 1},
+					Locals:  []ir.LocalDecl{{Name: "d", Type: 0}},
+					Values:  []ir.TypeID{0, 1, 0, 0, 1},
 					Body: ir.Block{
-						ir.Call{Origin: ir.Origin{Stmt: 0}, Dsts: []ir.ValueID{0}, Callee: ir.Callee{Kind: ir.CalleeFunc, Func: 1}},
-						ir.Raw{Origin: ir.Origin{Stmt: 1}, Dst: 1, Text: "(= post_r 7)", Binds: []ir.Bind{{Name: "post_r", Val: ir.Value{ID: 0}}}},
-						ir.Assert{Origin: ir.Origin{Stmt: 2}, Cond: ir.Value{ID: 1}},
+						ir.Choose{Origin: ir.Origin{Stmt: 0}, Dst: 0},
+						ir.Assign{Origin: ir.Origin{Stmt: 1}, Dst: ir.Local{Local: 0}, Src: ir.Value{ID: 0}},
+						ir.Raw{Origin: ir.Origin{Stmt: 2}, Dst: 1, Text: "(= pre_d 3)", Binds: []ir.Bind{{Name: "pre_d", Val: ir.Value{ID: 0}}}},
+						ir.Assume{Origin: ir.Origin{Stmt: 3}, Cond: ir.Value{ID: 1}},
+						ir.Load{Origin: ir.Origin{Stmt: 4}, Dst: 2, Src: ir.Local{Local: 0}},
+						ir.Call{Origin: ir.Origin{Stmt: 5}, Dsts: []ir.ValueID{3}, Callee: ir.Callee{Kind: ir.CalleeFunc, Func: 1}, Args: []ir.Operand{ir.Value{ID: 2}}},
+						ir.Raw{Origin: ir.Origin{Stmt: 6}, Dst: 4, Text: "(= post_r 4)", Binds: []ir.Bind{{Name: "post_r", Val: ir.Value{ID: 3}}}},
+						ir.Assert{Origin: ir.Origin{Stmt: 7}, Cond: ir.Value{ID: 4}},
 					},
 				},
 			},
 			Specs: []ir.Spec{{
-				ID:          "Exchange_correct",
+				ID:          "Quotient_d3_is_4",
 				Harness:     2,
 				Expect:      "unsat",
 				CheckSafety: true,
@@ -72,6 +79,18 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 		name   string
 		mutate func(d *lower.CoreDraft)
 	}{
+		{"choose_outside_harness", func(d *lower.CoreDraft) {
+			d.Funcs[1].Body[0] = ir.Choose{Dst: 0}
+		}},
+		{"raw_outside_harness", func(d *lower.CoreDraft) {
+			d.Funcs[1].Body[0] = ir.Raw{Dst: 0, Text: "12"}
+		}},
+		{"assume_outside_harness", func(d *lower.CoreDraft) {
+			d.Funcs[1].Body[2] = ir.Assume{Cond: ir.Value{ID: 1}}
+		}},
+		{"assert_outside_harness", func(d *lower.CoreDraft) {
+			d.Funcs[1].Body[2] = ir.Assert{Cond: ir.Value{ID: 1}}
+		}},
 		{"use_before_def", func(d *lower.CoreDraft) {
 			d.Funcs[1].Body = ir.Block{
 				ir.Return{Origin: ir.Origin{Stmt: 0}, Vals: []ir.Operand{ir.Value{ID: 0}}},
@@ -85,11 +104,20 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 			}
 		}},
 		{"type_mismatch", func(d *lower.CoreDraft) {
-			d.Funcs[1].Body[2] = ir.Eval{
-				Origin: ir.Origin{Stmt: 2},
-				Dst:    1,
+			d.Funcs[1].Body[3] = ir.Eval{
+				Origin: ir.Origin{Stmt: 3},
+				Dst:    2,
 				Op:     ir.OpAdd,
 				Args:   []ir.Operand{ir.Value{ID: 0}, ir.Const{Type: 1, Bool: true}},
+				Type:   0,
+			}
+		}},
+		{"quo_type_mismatch", func(d *lower.CoreDraft) {
+			d.Funcs[1].Body[3] = ir.Eval{
+				Origin: ir.Origin{Stmt: 3},
+				Dst:    2,
+				Op:     ir.OpQuo,
+				Args:   []ir.Operand{ir.Const{Type: 1, Bool: true}, ir.Value{ID: 0}},
 				Type:   0,
 			}
 		}},
@@ -101,21 +129,55 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 			d.Funcs[1].Locals = append(d.Funcs[1].Locals, ir.LocalDecl{Name: "s", Type: 2})
 			d.Funcs[1].Values = append(d.Funcs[1].Values, 3)
 			d.Funcs[1].Body = ir.Block{
-				ir.Load{Origin: ir.Origin{Stmt: 0}, Dst: 2, Src: ir.Local{Local: 1}},
-				ir.Assign{Origin: ir.Origin{Stmt: 1}, Dst: ir.Local{Local: 1}, Src: ir.Value{ID: 2}},
+				ir.Load{Origin: ir.Origin{Stmt: 0}, Dst: 3, Src: ir.Local{Local: 1}},
+				ir.Assign{Origin: ir.Origin{Stmt: 1}, Dst: ir.Local{Local: 1}, Src: ir.Value{ID: 3}},
 			}
 		}},
 		{"non_bool_assert", func(d *lower.CoreDraft) {
-			d.Funcs[2].Body[2] = ir.Assert{
-				Origin: ir.Origin{Stmt: 2},
+			d.Funcs[2].Body[7] = ir.Assert{
+				Origin: ir.Origin{Stmt: 7},
+				Cond:   ir.Value{ID: 3},
+			}
+		}},
+		{"non_bool_assume", func(d *lower.CoreDraft) {
+			d.Funcs[2].Body[3] = ir.Assume{
+				Origin: ir.Origin{Stmt: 3},
 				Cond:   ir.Value{ID: 0},
 			}
 		}},
-		{"call_arity_mismatch", func(d *lower.CoreDraft) {
-			d.Funcs[2].Body[0] = ir.Call{
+		{"non_bool_trap", func(d *lower.CoreDraft) {
+			d.Funcs[1].Body[2] = ir.Trap{
+				Origin: ir.Origin{Stmt: 2},
+				Kind:   ir.TrapDivZero,
+				Cond:   ir.Value{ID: 0},
+			}
+		}},
+		{"unknown_trap_kind", func(d *lower.CoreDraft) {
+			d.Funcs[1].Body[2] = ir.Trap{
+				Origin: ir.Origin{Stmt: 2},
+				Kind:   ir.TrapKind("bogus"),
+				Cond:   ir.Value{ID: 1},
+			}
+		}},
+		{"choose_out_of_range_dst", func(d *lower.CoreDraft) {
+			d.Funcs[2].Body[0] = ir.Choose{
 				Origin: ir.Origin{Stmt: 0},
-				Dsts:   []ir.ValueID{},
+				Dst:    99,
+			}
+		}},
+		{"choose_nonzero_max_cap_on_int", func(d *lower.CoreDraft) {
+			d.Funcs[2].Body[0] = ir.Choose{
+				Origin: ir.Origin{Stmt: 0},
+				Dst:    0,
+				MaxCap: 4,
+			}
+		}},
+		{"call_arity_mismatch", func(d *lower.CoreDraft) {
+			d.Funcs[2].Body[5] = ir.Call{
+				Origin: ir.Origin{Stmt: 5},
+				Dsts:   []ir.ValueID{3},
 				Callee: ir.Callee{Kind: ir.CalleeFunc, Func: 1},
+				Args:   []ir.Operand{},
 			}
 		}},
 	}

@@ -9,7 +9,7 @@ import (
 // evalArity lists every Eval op the checker accepts. Ops missing here are
 // rejected as unsupported.
 var evalArity = map[ir.Op]int{
-	ir.OpAdd: 2, ir.OpSub: 2, ir.OpMul: 2, ir.OpNeg: 1,
+	ir.OpAdd: 2, ir.OpSub: 2, ir.OpMul: 2, ir.OpQuo: 2, ir.OpNeg: 1,
 	ir.OpEq: 2, ir.OpNe: 2, ir.OpLt: 2, ir.OpLe: 2, ir.OpGt: 2, ir.OpGe: 2,
 	ir.OpNot: 1,
 }
@@ -27,7 +27,7 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 	isBool := func(t ir.TypeID) bool { return isType[ir.BoolType](fc.prog, t) }
 
 	switch op {
-	case ir.OpAdd, ir.OpSub, ir.OpMul:
+	case ir.OpAdd, ir.OpSub, ir.OpMul, ir.OpQuo:
 		if !isInt(args[0]) || !sameType(fc.prog, args[0], args[1]) || !sameType(fc.prog, args[0], dst) {
 			return fmt.Errorf("op %s requires matching integer operand and result types", op)
 		}
