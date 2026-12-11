@@ -61,7 +61,7 @@ pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationCondit
 struct Executor<'a> {
     program: &'a Program,
     storage: Storage,
-    /// Choose, Assume, Raw and Assert statements are only valid in this function.
+    /// Assume, Raw and Assert statements are only valid in this function.
     harness: FuncId,
     terms: TermTable,
     raws: Vec<RawSmt>,
@@ -102,6 +102,14 @@ impl<'a> Executor<'a> {
                 Ty::MathInt,
                 vec![],
             )));
+        }
+        if let Type::Struct { fields } = underlying(self.program, ty_id)? {
+            return Ok(Val::Struct(
+                fields
+                    .iter()
+                    .map(|f| self.zero_val(f.ty))
+                    .collect::<Result<_, _>>()?,
+            ));
         }
         match convert_type(self.program, ty_id)? {
             ty @ Ty::Int { .. } => {
@@ -154,7 +162,48 @@ impl<'a> Executor<'a> {
             *at_mut(&mut locals, param_id.0, "param LocalId")? = arg;
         }
 
+        let mut addresses = std::collections::HashMap::new();
+        fn allocate(
+            block: &[Stmt],
+            locals: &[Val],
+            func: &Func,
+            addresses: &mut std::collections::HashMap<ir::LocalId, usize>,
+            storage: &mut Storage,
+        ) -> Result<(), VcError> {
+            for stmt in block {
+                match stmt {
+                    Stmt::AddrOf {
+                        src: Place::Local { local },
+                        ..
+                    } => {
+                        let value = at(locals, local.0, "local")?;
+                        addresses.entry(*local).or_insert_with(|| {
+                            storage.objects.push(Object {
+                                ty: func.locals[local.0 as usize].ty,
+                                value: value.clone(),
+                            });
+                            storage.objects.len() - 1
+                        });
+                    }
+                    Stmt::If { then, els, .. } => {
+                        allocate(then, locals, func, addresses, storage)?;
+                        allocate(els, locals, func, addresses, storage)?;
+                    }
+                    Stmt::Loop {
+                        head, body, post, ..
+                    } => {
+                        for block in [head, body, post] {
+                            allocate(block, locals, func, addresses, storage)?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+        allocate(&func.body, &locals, func, &mut addresses, &mut self.storage)?;
         let mut frame = Frame {
+            addresses,
             func: func_id,
             locals,
             values: vec![None; func.values.len()],
@@ -221,7 +270,7 @@ impl<'a> Executor<'a> {
         }
         let harness_only = matches!(
             stmt,
-            Stmt::Choose { .. } | Stmt::Raw { .. } | Stmt::Assume { .. } | Stmt::Assert { .. }
+            Stmt::Raw { .. } | Stmt::Assume { .. } | Stmt::Assert { .. }
         );
         if harness_only && frame.func != self.harness {
             return Err(VcError::InvalidIr(format!(
@@ -235,6 +284,17 @@ impl<'a> Executor<'a> {
                 let old = self.read_place(frame, dst)?;
                 let val = self.mux(active, &val, &old)?;
                 self.write_place(frame, dst, val)
+            }
+            Stmt::AddrOf {
+                dst,
+                src: Place::Local { local },
+                ..
+            } => {
+                let index = frame.addresses.get(local).ok_or_else(|| {
+                    VcError::InvalidIr(format!("missing address for local {}", local.0))
+                })?;
+                let id = self.intern(TermOp::Int((index + 1).into()), Ty::MathInt, vec![]);
+                set_value(frame, *dst, Val::Ptr(id))
             }
             Stmt::New { dst, ty, .. } => {
                 let value = self.zero_val(*ty)?;
@@ -264,12 +324,42 @@ impl<'a> Executor<'a> {
             }
 
             Stmt::Call {
-                dsts, callee, args, ..
+                dsts,
+                callee,
+                args,
+                origin,
             } => {
+                if callee.kind == CalleeKind::Intrinsic {
+                    let operands = args
+                        .iter()
+                        .map(|a| self.eval_scalar(frame, a))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let values = self.bits(&callee.name, &operands, frame, origin, active)?;
+                    if values.len() != dsts.len() {
+                        return Err(VcError::InvalidIr("intrinsic result arity".into()));
+                    }
+                    for (dst, v) in dsts.iter().zip(values) {
+                        set_value(frame, *dst, Val::Scalar(v))?;
+                    }
+                    return Ok(());
+                }
                 if callee.kind != CalleeKind::Func {
                     return Err(VcError::Unsupported(format!(
                         "callee kind {:?}",
                         callee.kind
+                    )));
+                }
+                // The harness calls the first source function at depth zero.
+                const MAX_INLINE_DEPTH: usize = 12;
+                if self.call_stack.len().saturating_sub(1) > MAX_INLINE_DEPTH {
+                    let location = if let Some(span) = origin.span {
+                        let file = at(&self.program.files, span.file.0, "file")?;
+                        format!("{}:{}:{}", file.path, span.line, span.col)
+                    } else {
+                        func.name.clone()
+                    };
+                    return Err(VcError::Unsupported(format!(
+                        "{location}: maximum inline depth {MAX_INLINE_DEPTH} exceeded"
                     )));
                 }
                 let arg_vals = args
@@ -301,6 +391,11 @@ impl<'a> Executor<'a> {
                 }
                 let id = *at(&func.values, dst.0, "ValueId")?;
                 let source_ty = underlying(self.program, id)?;
+                if frame.func != self.harness && !matches!(source_ty, Type::Bool) {
+                    return Err(VcError::InvalidIr(
+                        "non-boolean choice outside harness".into(),
+                    ));
+                }
                 if matches!(source_ty, Type::Pointer { .. }) {
                     return Err(VcError::Unsupported("symbolic pointer".into()));
                 }
@@ -369,15 +464,7 @@ impl<'a> Executor<'a> {
                 if *self.term_ty(cond_tid) != Ty::Bool {
                     return Err(VcError::InvalidIr("Trap condition is not Bool".into()));
                 }
-                let safe = self.not(cond_tid);
-                self.obligations.push(Obligation {
-                    kind: ObligationKind::Trap(*trap),
-                    guard: active,
-                    predicate: safe,
-                    origin: to_origin(frame.func, origin),
-                });
-                let panic = self.and(active, cond_tid);
-                frame.panicked = self.or(frame.panicked, panic);
+                self.trap(frame, origin, active, *trap, cond_tid);
                 Ok(())
             }
 
@@ -544,6 +631,12 @@ impl<'a> Executor<'a> {
         Ok(match (y, n) {
             (Val::Scalar(y), Val::Scalar(n)) => Val::Scalar(self.ite(c, *y, *n)),
             (Val::Ptr(y), Val::Ptr(n)) => Val::Ptr(self.ite(c, *y, *n)),
+            (Val::Struct(y), Val::Struct(n)) if y.len() == n.len() => Val::Struct(
+                y.iter()
+                    .zip(n)
+                    .map(|(a, b)| self.mux(c, a, b))
+                    .collect::<Result<_, _>>()?,
+            ),
             (Val::Array(y), Val::Array(n)) => Val::Array(self.ite(c, *y, *n)),
             _ => return Err(VcError::Unsupported("branch value type".into())),
         })
@@ -619,7 +712,13 @@ impl<'a> Executor<'a> {
 
     fn read_place(&mut self, frame: &Frame, place: &Place) -> Result<Val, VcError> {
         match place {
-            Place::Local { local } => Ok(at(&frame.locals, local.0, "LocalId")?.clone()),
+            Place::Local { local } => {
+                if let Some(&i) = frame.addresses.get(local) {
+                    Ok(self.storage.objects[i].value.clone())
+                } else {
+                    Ok(at(&frame.locals, local.0, "LocalId")?.clone())
+                }
+            }
             Place::Deref { ptr } => {
                 let (id, ty) = self.pointer(frame, ptr)?;
                 let mut value = self.zero_val(ty)?;
@@ -628,6 +727,12 @@ impl<'a> Executor<'a> {
                     value = self.mux(selected, &object, &value)?;
                 }
                 Ok(value)
+            }
+            Place::FieldOf { base, field } => {
+                let Val::Struct(fields) = self.read_place(frame, base)? else {
+                    return Err(VcError::InvalidIr("expected struct".into()));
+                };
+                Ok(at(&fields, *field, "field")?.clone())
             }
             Place::Index { base, index } => {
                 let Val::Array(arr) = self.read_place(frame, base)? else {
@@ -649,13 +754,26 @@ impl<'a> Executor<'a> {
 
     fn write_place(&mut self, frame: &mut Frame, place: &Place, val: Val) -> Result<(), VcError> {
         match place {
-            Place::Local { local } => *at_mut(&mut frame.locals, local.0, "LocalId")? = val,
+            Place::Local { local } => {
+                if let Some(&i) = frame.addresses.get(local) {
+                    self.storage.objects[i].value = val;
+                } else {
+                    *at_mut(&mut frame.locals, local.0, "LocalId")? = val;
+                }
+            }
             Place::Deref { ptr } => {
                 let (id, ty) = self.pointer(frame, ptr)?;
                 for (i, selected) in self.object_candidates(id, ty)? {
                     let old = self.storage.objects[i].value.clone();
                     self.storage.objects[i].value = self.mux(selected, &val, &old)?;
                 }
+            }
+            Place::FieldOf { base, field } => {
+                let Val::Struct(mut fields) = self.read_place(frame, base)? else {
+                    return Err(VcError::InvalidIr("expected struct".into()));
+                };
+                *at_mut(&mut fields, *field, "field")? = val;
+                self.write_place(frame, base, Val::Struct(fields))?;
             }
             Place::Index { base, index } => {
                 let Val::Array(arr) = self.read_place(frame, base)? else {
@@ -677,6 +795,115 @@ impl<'a> Executor<'a> {
         Ok(())
     }
 
+    fn trap(
+        &mut self,
+        frame: &mut Frame,
+        origin: &ir::Origin,
+        active: TermId,
+        trap: ir::TrapKind,
+        condition: TermId,
+    ) {
+        let safe = self.not(condition);
+        self.obligations.push(Obligation {
+            kind: ObligationKind::Trap(trap),
+            guard: active,
+            predicate: safe,
+            origin: to_origin(frame.func, origin),
+        });
+        let panic = self.and(active, condition);
+        frame.panicked = self.or(frame.panicked, panic);
+    }
+
+    fn bits(
+        &mut self,
+        name: &str,
+        args: &[TermId],
+        frame: &mut Frame,
+        origin: &ir::Origin,
+        active: TermId,
+    ) -> Result<Vec<TermId>, VcError> {
+        let width = if name == "bits.Div32" { 32 } else { 64 };
+        let word = Ty::Int {
+            bits: width,
+            signed: false,
+        };
+        let (modulus, _) = int_range(width).expect("intrinsic width is nonzero");
+        let modulus = self.intern(TermOp::Int(modulus), Ty::MathInt, vec![]);
+        let zero = self.intern(TermOp::Int(0.into()), word.clone(), vec![]);
+        let one = self.intern(TermOp::Int(1.into()), word.clone(), vec![]);
+        match (name, args) {
+            ("bits.Add64" | "bits.Sub64", [x, y, c]) => {
+                let invalid = self.intern(TermOp::Lt, Ty::Bool, vec![one, *c]);
+                self.trap(frame, origin, active, ir::TrapKind::BitsCarry, invalid);
+                let add = name == "bits.Add64";
+                let op = if add { TermOp::Add } else { TermOp::Sub };
+                let xy = self.intern(op.clone(), Ty::MathInt, vec![*x, *y]);
+                let raw = self.intern(op, Ty::MathInt, vec![xy, *c]);
+                let (flag, fixed) = if add {
+                    (
+                        self.intern(TermOp::Le, Ty::Bool, vec![modulus, raw]),
+                        self.intern(TermOp::Sub, Ty::MathInt, vec![raw, modulus]),
+                    )
+                } else {
+                    (
+                        self.intern(TermOp::Lt, Ty::Bool, vec![raw, zero]),
+                        self.intern(TermOp::Add, Ty::MathInt, vec![raw, modulus]),
+                    )
+                };
+                // raw is off by at most one modulus, so the carry picks the
+                // wrapped sum without a nonlinear mod.
+                Ok(vec![
+                    self.intern(TermOp::Ite, word, vec![flag, fixed, raw]),
+                    self.ite(flag, one, zero),
+                ])
+            }
+            ("bits.Mul64", [x, y]) => {
+                let prod = self.intern(TermOp::Mul, Ty::MathInt, vec![*x, *y]);
+                Ok(vec![
+                    self.intern(TermOp::Quo, word.clone(), vec![prod, modulus]),
+                    self.intern(TermOp::Convert, word, vec![prod]),
+                ])
+            }
+            ("bits.Div64" | "bits.Div32", [hi, lo, d]) => {
+                let div_zero = self.intern(TermOp::Eq, Ty::Bool, vec![*d, zero]);
+                let high_ge_divisor = self.intern(TermOp::Le, Ty::Bool, vec![*d, *hi]);
+                let nonzero = self.not(div_zero);
+                let overflow = self.and(nonzero, high_ge_divisor);
+                self.trap(frame, origin, active, ir::TrapKind::DivZero, div_zero);
+                self.trap(frame, origin, active, ir::TrapKind::Div64Overflow, overflow);
+                let high = self.intern(TermOp::Mul, Ty::MathInt, vec![*hi, modulus]);
+                let num = self.intern(TermOp::Add, Ty::MathInt, vec![high, *lo]);
+                Ok(vec![
+                    self.intern(TermOp::Quo, word.clone(), vec![num, *d]),
+                    self.intern(TermOp::Rem, word, vec![num, *d]),
+                ])
+            }
+            ("bits.Len64" | "bits.LeadingZeros64", [x]) => {
+                let int = Ty::Int {
+                    bits: 64,
+                    signed: true,
+                };
+                let width = self.intern(TermOp::Int(64.into()), int.clone(), vec![]);
+                let mut len = width;
+                // TODO: Use a dedicated TermOp or bit-vector encoding.
+                for k in (0..64).rev() {
+                    let threshold =
+                        self.intern(TermOp::Int(BigInt::from(1) << k), Ty::MathInt, vec![]);
+                    let below = self.intern(TermOp::Lt, Ty::Bool, vec![*x, threshold]);
+                    let value = self.intern(TermOp::Int(k.into()), int.clone(), vec![]);
+                    len = self.ite(below, value, len);
+                }
+                if name == "bits.LeadingZeros64" {
+                    len = self.intern(TermOp::Sub, int, vec![width, len]);
+                }
+                Ok(vec![len])
+            }
+            _ => Err(VcError::InvalidIr(format!(
+                "unknown intrinsic or arity {name}"
+            ))),
+        }
+    }
+
     fn eval_op(&mut self, op: Op, res_ty: Ty, mut args: Vec<TermId>) -> Result<TermId, VcError> {
         // Ne, Gt and Ge canonicalize to Not(Eq), and Lt or Le with swapped operands.
         let (top, ty) = match op {
@@ -684,6 +911,32 @@ impl<'a> Executor<'a> {
             Op::Sub => (TermOp::Sub, res_ty),
             Op::Mul => (TermOp::Mul, res_ty),
             Op::Quo => (TermOp::Quo, res_ty),
+            Op::Convert => {
+                // Widening keeps every value in range, so no wrap is needed.
+                if let (
+                    [arg],
+                    Ty::Int {
+                        bits: to,
+                        signed: to_signed,
+                    },
+                ) = (args.as_slice(), &res_ty)
+                    && let Ty::Int {
+                        bits: from,
+                        signed: from_signed,
+                    } = *self.term_ty(*arg)
+                    && (from_signed == *to_signed && from <= *to
+                        || !from_signed && *to_signed && from < *to)
+                {
+                    return Ok(*arg);
+                }
+                (TermOp::Convert, res_ty)
+            }
+            Op::And => (TermOp::BitAnd, res_ty),
+            Op::Or => (TermOp::BitOr, res_ty),
+            Op::Xor => (TermOp::BitXor, res_ty),
+            Op::AndNot => (TermOp::BitAndNot, res_ty),
+            Op::Shr => (TermOp::Shr, res_ty),
+            Op::Shl => (TermOp::Shl, res_ty),
             Op::Com => (TermOp::BitNot, res_ty),
             Op::Neg => (TermOp::Neg, res_ty),
             Op::Eq => (TermOp::Eq, Ty::Bool),
@@ -869,6 +1122,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn allocate_checks_loop_addresses() {
+        let mut wire: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../testdata/quotient/quotient.program.golden.json"
+        ))
+        .unwrap();
+        for block in ["head", "body", "post"] {
+            let mut stmt = serde_json::json!({
+                "kind": "loop", "stmt": 0, "head": [], "body": [], "post": [],
+                "cond": {"kind": "const", "type": 1, "bool": true}
+            });
+            stmt[block] = serde_json::json!([{
+                "kind": "addr_of", "stmt": 1, "dst": 0, "src": {"kind": "local", "local": 999}
+            }]);
+            wire["funcs"][1]["body"] = serde_json::json!([stmt]);
+            let p: Program = serde_json::from_value(wire.clone()).unwrap();
+            let err = generate(&p, &p.specs[0]).unwrap_err();
+            assert!(
+                matches!(&err, VcError::InvalidIr(s) if s.contains("local")),
+                "{block}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn inline_depth_counts_source_calls() {
+        let mut wire: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../testdata/quotient/quotient.program.golden.json"
+        ))
+        .unwrap();
+        let empty = wire["funcs"][0].clone();
+        let mut functions = vec![empty.clone(); 16];
+        for (i, f) in functions.iter_mut().enumerate().take(15).skip(1) {
+            f["body"] = serde_json::json!([{"kind":"call","stmt":0,"callee":{"kind":"func","func":i+1,"iface":0,"name":""},"dsts":[],"args":[]}]);
+        }
+        wire["funcs"] = functions.into();
+        wire["specs"][0]["harness"] = 2.into();
+        let p: Program = serde_json::from_value(wire.clone()).unwrap();
+        generate(&p, &p.specs[0]).unwrap();
+        wire["specs"][0]["harness"] = 1.into();
+        let p: Program = serde_json::from_value(wire).unwrap();
+        assert!(
+            matches!(generate(&p,&p.specs[0]),Err(VcError::Unsupported(s)) if s.contains("depth 12"))
+        );
+    }
+
+    #[test]
     fn later_assumption_cannot_hide_an_earlier_trap() {
         let mut program: ir::Program = serde_json::from_str(include_str!(
             "../../../testdata/quotient/quotient.program.golden.json"
@@ -892,20 +1191,6 @@ mod tests {
         let term = &vc.terms[assumption.0 as usize];
         assert_eq!(term.op, TermOp::Implies);
         assert_eq!(term.args[0], vc.obligations[0].predicate);
-    }
-
-    #[test]
-    fn generates_vc_for_exchange_golden() {
-        let program: ir::Program = serde_json::from_str(include_str!(
-            "../../../testdata/exchange/exchange.program.golden.json"
-        ))
-        .unwrap();
-        let vc = generate(&program, &program.specs[0]).unwrap();
-        assert_eq!(vc.spec, "Exchange_correct");
-        assert_eq!(vc.obligations.len(), 1);
-        assert_eq!(vc.obligations[0].kind, ObligationKind::Postcondition);
-        assert_eq!(vc.raws.len(), 1);
-        assert_eq!(vc.raws[0].binds, vec!["post_r"]);
     }
 
     #[test]

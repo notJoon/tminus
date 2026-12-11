@@ -160,6 +160,53 @@ impl<'a> EncodeState<'a> {
                 let [a, i, v] = self.encode_fixed(&term.args)?;
                 format!("(store {a} {i} {v})")
             }
+            TermOp::Convert => {
+                let [a] = self.encode_fixed(&term.args)?;
+                wrap_for_type(a, &term.ty)?
+            }
+            TermOp::Rem => {
+                let [a, b] = self.encode_fixed(&term.args)?;
+                if !matches!(term.ty, Ty::Int { signed: false, .. }) {
+                    return Err(EncodeError::Unsupported("signed remainder".into()));
+                }
+                format!("(mod {a} {b})")
+            }
+            TermOp::BitAnd
+            | TermOp::BitOr
+            | TermOp::BitXor
+            | TermOp::BitAndNot
+            | TermOp::Shr
+            | TermOp::Shl => {
+                let [a, b] = self.encode_fixed(&term.args)?;
+                let Ty::Int { bits, signed } = term.ty else {
+                    return Err(EncodeError::InvalidVc(
+                        "bit operation requires integer".into(),
+                    ));
+                };
+                let op = match term.op {
+                    TermOp::BitAnd | TermOp::BitAndNot => "bvand",
+                    TermOp::BitOr => "bvor",
+                    TermOp::BitXor => "bvxor",
+                    TermOp::Shl => "bvshl",
+                    _ if signed => "bvashr",
+                    _ => "bvlshr",
+                };
+                let count = if matches!(term.op, TermOp::Shl | TermOp::Shr) {
+                    format!("(ite (>= {b} {bits}) {bits} {b})")
+                } else {
+                    b
+                };
+                let mut rhs = format!("((_ int2bv {bits}) {count})");
+                if term.op == TermOp::BitAndNot {
+                    rhs = format!("(bvnot {rhs})");
+                }
+                let natural = format!("(bv2nat ({op} ((_ int2bv {bits}) {a}) {rhs}))");
+                if signed {
+                    wrap_for_type(natural, &term.ty)?
+                } else {
+                    natural
+                }
+            }
             TermOp::BitNot => {
                 let [v] = self.encode_fixed(&term.args)?;
                 let Ty::Int { bits, signed } = term.ty else {

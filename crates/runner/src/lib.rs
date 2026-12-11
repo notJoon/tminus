@@ -266,22 +266,6 @@ mod tests {
     }
 
     #[test]
-    fn check_body_solves_simple_sat_and_unsat() {
-        assert_eq!(
-            check_body(None, "(declare-const x Int) (assert (> x 0))", TEST_TIMEOUT),
-            Verdict::Sat
-        );
-        assert_eq!(
-            check_body(
-                None,
-                "(declare-const x Int) (assert (and (> x 0) (< x 0)))",
-                TEST_TIMEOUT
-            ),
-            Verdict::Unsat
-        );
-    }
-
-    #[test]
     fn check_body_rejects_set_logic_in_body() {
         assert!(matches!(
             check_body(

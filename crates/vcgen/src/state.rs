@@ -42,6 +42,7 @@ pub struct SliceHeader {
 pub struct Frame {
     pub func: FuncId,
     pub locals: Vec<Val>,
+    pub addresses: std::collections::HashMap<crate::ir::LocalId, usize>,
     pub values: Vec<Option<Val>>,
     pub call_guard: TermId,
     pub path: TermId,

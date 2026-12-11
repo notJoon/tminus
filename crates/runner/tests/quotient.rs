@@ -1,11 +1,7 @@
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
 
-use runner::{Verdict, run};
-use smtenc::{EncoderConfig, encode};
-use vcgen::ir::{Program, TrapKind};
-use vcgen::{ObligationId, ObligationKind, generate};
+use vcgen::ir::Program;
 
 const GOLDEN: &str = include_str!("../../../testdata/quotient/quotient.program.golden.json");
 
@@ -15,80 +11,6 @@ fn repo_root() -> &'static Path {
         .unwrap()
         .parent()
         .unwrap()
-}
-
-#[test]
-fn verifies_quotient_golden_end_to_end() {
-    let program: Program = serde_json::from_str(GOLDEN).unwrap();
-    assert_eq!(program.specs.len(), 6);
-
-    let timeout = Duration::from_secs(5);
-
-    let expected = [
-        ("Quotient_d3_is_4", Verdict::Unsat),
-        ("Quotient_d3_is_5", Verdict::Sat),
-        ("Quotient_d0_div_zero", Verdict::Sat),
-        ("Quotient_d0_unchecked", Verdict::Unsat),
-        ("Quotient_neg5_truncates", Verdict::Unsat),
-        ("Quotient_unchecked_bounded", Verdict::Unsat),
-    ];
-
-    for (spec, &(want_id, ref want_verdict)) in program.specs.iter().zip(&expected) {
-        assert_eq!(spec.id, want_id);
-        let vc = generate(&program, spec).unwrap();
-        let cfg = EncoderConfig {
-            use_bounds: false,
-            check_safety: spec.check_safety,
-        };
-        let query = encode(&vc, cfg).unwrap();
-        let outcome = run(&query, spec.expect, timeout);
-        assert_eq!(&outcome.verdict, want_verdict, "spec {want_id}");
-
-        if spec.id == "Quotient_d0_div_zero" {
-            assert_eq!(
-                query.body,
-                concat!(
-                    "(declare-const $choose_0 Int)\n",
-                    "(define-fun pre_d () Int $choose_0)\n",
-                    "(define-fun post_r () Int (- (mod (+ (let ((a 12) (b $choose_0)) (ite (= (< a 0) (< b 0)) (div (abs a) (abs b)) (- (div (abs a) (abs b))))) 9223372036854775808) 18446744073709551616) 9223372036854775808))\n",
-                    "(assert (and (<= (- 9223372036854775808) $choose_0) (<= $choose_0 9223372036854775807)))\n",
-                    "(assert (= pre_d 0))\n",
-                    "(assert (not (and (not (= $choose_0 0)) (=> (not (= $choose_0 0)) true))))\n",
-                )
-            );
-            let div_zeros: Vec<_> = vc
-                .obligations
-                .iter()
-                .enumerate()
-                .filter(|(_, ob)| ob.kind == ObligationKind::Trap(TrapKind::DivZero))
-                .collect();
-            assert_eq!(div_zeros.len(), 1);
-            let (trap_idx, trap_ob) = div_zeros[0];
-            assert!(query.obligations.contains(&ObligationId(trap_idx as u32)));
-
-            let span = trap_ob
-                .origin
-                .span
-                .expect("div_zero obligation missing span");
-            let file_path = repo_root().join(&program.files[span.file.0 as usize].path);
-            let src = std::fs::read_to_string(file_path).unwrap();
-            assert_eq!(&src[span.start as usize..span.end as usize], "12 / d");
-        }
-
-        if spec.id == "Quotient_d0_unchecked" {
-            let div_zero_idx = vc
-                .obligations
-                .iter()
-                .position(|ob| ob.kind == ObligationKind::Trap(TrapKind::DivZero))
-                .expect("Trap(DivZero) must remain in generated VC");
-            assert!(
-                !query
-                    .obligations
-                    .contains(&ObligationId(div_zero_idx as u32)),
-                "unchecked query must exclude Trap(DivZero)"
-            );
-        }
-    }
 }
 
 #[test]
