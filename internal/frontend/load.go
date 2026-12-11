@@ -20,6 +20,18 @@ import (
 // LoadSuiteSpec reads a .spec.json file with strict field checking, validates
 // raw SMT expressions, and resolves a relative PackageDir against the spec directory.
 func LoadSuiteSpec(path string) (*SuiteSpec, error) {
+	suite, err := ReadSuiteSpec(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := ValidateSuite(suite); err != nil {
+		return nil, fmt.Errorf("validate spec %s: %w", path, err)
+	}
+	return suite, nil
+}
+
+// ReadSuiteSpec reads the suite and resolves package paths for per-spec validation.
+func ReadSuiteSpec(path string) (*SuiteSpec, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read spec %s: %w", path, err)
@@ -38,22 +50,19 @@ func LoadSuiteSpec(path string) (*SuiteSpec, error) {
 	if strings.Contains(suite.PackageDir, "${GNO_DIR}") {
 		gnoDir := os.Getenv("GNO_DIR")
 		if gnoDir == "" {
-			return nil, fmt.Errorf("spec %s references ${GNO_DIR} with empty GNO_DIR", path)
+			return &suite, fmt.Errorf("spec %s references ${GNO_DIR} with empty GNO_DIR", path)
 		}
 		suite.sourceRoot, err = filepath.Abs(gnoDir)
 		if err != nil {
-			return nil, err
+			return &suite, err
 		}
 		suite.PackageDir = strings.ReplaceAll(suite.PackageDir, "${GNO_DIR}", suite.sourceRoot)
 	}
 	if suite.PackageDir == "" {
-		return nil, fmt.Errorf("spec %s: missing package_dir", path)
+		return &suite, fmt.Errorf("spec %s: missing package_dir", path)
 	}
 	if !filepath.IsAbs(suite.PackageDir) {
 		suite.PackageDir = filepath.Join(filepath.Dir(path), suite.PackageDir)
-	}
-	if err := ValidateSuite(&suite); err != nil {
-		return nil, fmt.Errorf("validate spec %s: %w", path, err)
 	}
 	return &suite, nil
 }

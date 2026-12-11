@@ -197,13 +197,27 @@ func parseAndValidateSMTStructure(raw string, allowTopDefine bool) error {
 
 // ValidateSuite validates suite-level defs, non-empty unique spec IDs, and every spec entry.
 func ValidateSuite(suite *SuiteSpec) error {
-	if len(suite.Specs) == 0 {
-		return errors.New("suite specs must not be empty")
+	if err := ValidateSuiteIDs(suite); err != nil {
+		return err
 	}
+
 	for i, def := range suite.SMTDefs {
 		if err := ValidateSMTDef(def); err != nil {
 			return fmt.Errorf("suite.smt_defs[%d]: %w", i, err)
 		}
+	}
+	for i := range suite.Specs {
+		if err := ValidateSpec(&suite.Specs[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidateSuiteIDs checks the requested inventory.
+func ValidateSuiteIDs(suite *SuiteSpec) error {
+	if len(suite.Specs) == 0 {
+		return errors.New("suite specs must not be empty")
 	}
 	seenIDs := make(map[string]bool, len(suite.Specs))
 	for i := range suite.Specs {
@@ -215,9 +229,6 @@ func ValidateSuite(suite *SuiteSpec) error {
 			return fmt.Errorf("specs[%d]: duplicate spec id %q", i, id)
 		}
 		seenIDs[id] = true
-		if err := ValidateSpec(&suite.Specs[i]); err != nil {
-			return err
-		}
 	}
 	return nil
 }

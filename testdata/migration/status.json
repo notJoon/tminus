@@ -1,0 +1,38 @@
+[
+ {
+  "id": "same",
+  "status": "lowered",
+  "stage": "check",
+  "message": ""
+ },
+ {
+  "id": "diff",
+  "status": "lowered",
+  "stage": "check",
+  "message": ""
+ },
+ {
+  "id": "wrong",
+  "status": "lowered",
+  "stage": "check",
+  "message": ""
+ },
+ {
+  "id": "blocked",
+  "status": "unsupported",
+  "stage": "lower",
+  "message": "a.go:2:3: unsupported statement"
+ },
+ {
+  "id": "late",
+  "status": "lowered",
+  "stage": "check",
+  "message": ""
+ },
+ {
+  "id": "extra",
+  "status": "lowered",
+  "stage": "check",
+  "message": ""
+ }
+]

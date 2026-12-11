@@ -30,6 +30,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 	flags.SetOutput(stderr)
 	specPath := flags.String("spec", "", "path to .spec.json")
 	id := flags.String("spec-id", "", "select one verification spec")
+	keep := flags.Bool("keep-going", false, "record each spec independently")
+	out := flags.String("out", "", "empty output directory for -keep-going")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -37,10 +39,22 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return flagError{err}
 	}
 	if *specPath == "" || flags.NArg() != 0 {
-		return errors.New("usage: tminus-lower -spec <spec.json> [-spec-id <id>]")
+		return errors.New("usage: tminus-lower -spec <spec.json> [-spec-id <id>] [-keep-going -out <dir>]")
 	}
-	suite, err := frontend.LoadSuiteSpec(*specPath)
-	if err != nil {
+	load := frontend.LoadSuiteSpec
+	if *keep {
+		if *out == "" {
+			return errors.New("-keep-going requires -out")
+		}
+		load = frontend.ReadSuiteSpec
+	} else if *out != "" {
+		return errors.New("-out requires -keep-going")
+	}
+	suite, loadErr := load(*specPath)
+	if loadErr != nil && (!*keep || suite == nil) {
+		return loadErr
+	}
+	if err := frontend.ValidateSuiteIDs(suite); err != nil {
 		return err
 	}
 	if *id != "" {
@@ -49,6 +63,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("unknown spec id %q", *id)
 		}
 		suite.Specs = suite.Specs[i : i+1]
+	}
+	if *keep {
+		return lowerEach(suite, *specPath, *out, loadErr)
 	}
 	pkg, err := suite.LoadPackage()
 	if err != nil {

@@ -1,0 +1,110 @@
+[
+ {
+  "id": "same",
+  "expect": "sat",
+  "elapsed_ms": 1,
+  "verdict": "sat",
+  "check_safety": true,
+  "obligations": [
+   {
+    "kind": "bounds",
+    "path": "a.go",
+    "line": 2,
+    "col": 3,
+    "included": true
+   },
+   {
+    "kind": "bounds",
+    "path": "a.go",
+    "line": 2,
+    "col": 3,
+    "included": true
+   }
+  ]
+ },
+ {
+  "id": "diff",
+  "expect": "sat",
+  "elapsed_ms": 1,
+  "verdict": "sat",
+  "check_safety": false,
+  "obligations": [
+   {
+    "kind": "bounds",
+    "path": "a.go",
+    "line": 2,
+    "col": 3,
+    "included": true
+   }
+  ]
+ },
+ {
+  "id": "wrong",
+  "expect": "sat",
+  "elapsed_ms": 1,
+  "verdict": "unsat",
+  "check_safety": true,
+  "obligations": [
+   {
+    "kind": "bounds",
+    "path": "a.go",
+    "line": 2,
+    "col": 3,
+    "included": true
+   },
+   {
+    "kind": "bounds",
+    "path": "a.go",
+    "line": 2,
+    "col": 3,
+    "included": true
+   }
+  ]
+ },
+ {
+  "id": "late",
+  "expect": "sat",
+  "elapsed_ms": 1,
+  "verdict": "timeout",
+  "check_safety": true,
+  "obligations": [
+   {
+    "kind": "bounds",
+    "path": "a.go",
+    "line": 2,
+    "col": 3,
+    "included": true
+   },
+   {
+    "kind": "bounds",
+    "path": "a.go",
+    "line": 2,
+    "col": 3,
+    "included": true
+   }
+  ]
+ },
+ {
+  "id": "extra",
+  "expect": "sat",
+  "elapsed_ms": 1,
+  "verdict": "sat",
+  "check_safety": true,
+  "obligations": [
+   {
+    "kind": "bounds",
+    "path": "a.go",
+    "line": 2,
+    "col": 3,
+    "included": true
+   },
+   {
+    "kind": "bounds",
+    "path": "a.go",
+    "line": 2,
+    "col": 3,
+    "included": true
+   }
+  ]
+ }
+]

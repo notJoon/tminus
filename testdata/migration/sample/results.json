@@ -1,0 +1,98 @@
+[
+ {
+  "id": "same",
+  "expected": "sat",
+  "actual": "sat",
+  "check_safety": true,
+  "obligations": [
+   {
+    "kind": "bounds",
+    "location": "a.go:2"
+   },
+   {
+    "kind": "bounds",
+    "location": "a.go:2"
+   }
+  ]
+ },
+ {
+  "id": "diff",
+  "expected": "sat",
+  "actual": "sat",
+  "check_safety": true,
+  "obligations": [
+   {
+    "kind": "bounds",
+    "location": "a.go:2"
+   },
+   {
+    "kind": "bounds",
+    "location": "a.go:2"
+   }
+  ]
+ },
+ {
+  "id": "wrong",
+  "expected": "sat",
+  "actual": "sat",
+  "check_safety": true,
+  "obligations": [
+   {
+    "kind": "bounds",
+    "location": "a.go:2"
+   },
+   {
+    "kind": "bounds",
+    "location": "a.go:2"
+   }
+  ]
+ },
+ {
+  "id": "blocked",
+  "expected": "sat",
+  "actual": "sat",
+  "check_safety": true,
+  "obligations": [
+   {
+    "kind": "bounds",
+    "location": "a.go:2"
+   },
+   {
+    "kind": "bounds",
+    "location": "a.go:2"
+   }
+  ]
+ },
+ {
+  "id": "late",
+  "expected": "sat",
+  "actual": "sat",
+  "check_safety": true,
+  "obligations": [
+   {
+    "kind": "bounds",
+    "location": "a.go:2"
+   },
+   {
+    "kind": "bounds",
+    "location": "a.go:2"
+   }
+  ]
+ },
+ {
+  "id": "absent",
+  "expected": "sat",
+  "actual": "sat",
+  "check_safety": true,
+  "obligations": [
+   {
+    "kind": "bounds",
+    "location": "a.go:2"
+   },
+   {
+    "kind": "bounds",
+    "location": "a.go:2"
+   }
+  ]
+ }
+]

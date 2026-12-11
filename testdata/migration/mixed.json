@@ -1,0 +1,27 @@
+{
+  "package_dir": "../selection",
+  "specs": [
+    {
+      "id": "Unused",
+      "steps": [
+        {
+          "call": "Unused"
+        }
+      ],
+      "postconditions": [
+        "true"
+      ]
+    },
+    {
+      "id": "Simple",
+      "steps": [
+        {
+          "call": "Simple"
+        }
+      ],
+      "postconditions": [
+        "true"
+      ]
+    }
+  ]
+}

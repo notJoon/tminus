@@ -35,6 +35,11 @@ func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*CoreDraft, e
 		return nil, err
 	}
 
+	return LowerSelected(pkg, suite, selection)
+}
+
+// LowerSelected translates the declarations selected for a validated suite.
+func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, selection Selection) (*CoreDraft, error) {
 	l := &lowerer{
 		pkg:     pkg,
 		fileIDs: make(map[*token.File]ir.FileID, len(pkg.Files)),
