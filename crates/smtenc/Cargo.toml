@@ -5,3 +5,5 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+num-bigint = "0.5.1"
+vcgen = { version = "0.1.0", path = "../vcgen" }

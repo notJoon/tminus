@@ -1,0 +1,83 @@
+// Package ir defines the structural IR built by lowering and validated by
+// the checker. The JSON form of Program is the boundary read by the Rust stages.
+//
+// JSON conventions shared with crates/vcgen/src/ir.rs:
+//   - Type, Stmt, Place and Operand variants carry a "kind" tag next to their fields.
+//   - Integer constants are decimal strings.
+//   - IDs are indexes into the owning table.
+package ir
+
+// Version is the JSON format version written to Program.Version.
+const Version = 1
+
+type (
+	FileID   int
+	TypeID   int
+	FuncID   int
+	GlobalID int
+	LocalID  int // assignable storage, may be written many times
+	ValueID  int // evaluated temporary, defined once
+	LabelID  int // valid inside one func
+	StmtID   int // unique inside one func, assigned in preorder
+)
+
+// Program holds every table of one lowered suite.
+type Program struct {
+	Version    int          `json:"version"`
+	Files      []File       `json:"files"`
+	Types      []Type       `json:"types"`
+	Funcs      []Func       `json:"funcs"`       // source declaration order, then harnesses
+	Globals    []GlobalDecl `json:"globals"`     // source declaration order
+	GlobalInit FuncID       `json:"global_init"` // synthetic func running global initializers in init order
+	InitFuncs  []FuncID     `json:"init_funcs"`  // package init() funcs in execution order
+	Harnesses  []Harness    `json:"harnesses"`   // spec input order
+}
+
+type File struct {
+	Path string `json:"path"`
+}
+
+// Span is a byte range of a source file.
+type Span struct {
+	File  FileID `json:"file"`
+	Start int    `json:"start"`
+	End   int    `json:"end"`
+}
+
+// SpecPath names a spec field, e.g. {"AUTO_MM_02", "postconditions[2]"}.
+type SpecPath struct {
+	Spec  string `json:"spec"`
+	Field string `json:"field"`
+}
+
+// Origin attributes a statement to Go source or to a spec field.
+type Origin struct {
+	Stmt StmtID    `json:"stmt"`
+	Span *Span     `json:"span,omitempty"`
+	Spec *SpecPath `json:"spec,omitempty"`
+}
+
+// Harness is a spec lowered to a synthetic func with Assume and Assert.
+type Harness struct {
+	Spec         string         `json:"spec"` // VerificationSpec.ID
+	Description  string         `json:"description"`
+	Func         FuncID         `json:"func"`
+	Expect       string         `json:"expect"` // "sat" or "unsat"
+	CheckSafety  bool           `json:"check_safety"`
+	SkipInit     bool           `json:"skip_init"`
+	LoopFuel     int            `json:"loop_fuel"`
+	FuncLoopFuel map[FuncID]int `json:"func_loop_fuel"`
+	SMTDefs      []RawDef       `json:"smt_defs"` // suite defs, then spec defs
+}
+
+// RawDef is a raw SMT `define-fun` or `define-sort` from a spec.
+type RawDef struct {
+	Text string   `json:"text"`
+	Spec SpecPath `json:"spec"`
+}
+
+type GlobalDecl struct {
+	Name string `json:"name"`
+	Type TypeID `json:"type"`
+	Span Span   `json:"span"`
+}

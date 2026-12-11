@@ -6,3 +6,7 @@ rust-version.workspace = true
 
 [dev-dependencies]
 z3 = "0.25.0"
+
+[dependencies]
+smtenc = { version = "0.1.0", path = "../smtenc" }
+vcgen = { version = "0.1.0", path = "../vcgen" }

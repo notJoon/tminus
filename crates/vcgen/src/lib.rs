@@ -1,1 +1,71 @@
 //! Reads a CheckedProgram and generates VerificationConditions.
+
+macro_rules! id {
+    ($($name:ident),* $(,)?) => {$(
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(pub u32);
+    )*};
+}
+
+pub mod ir;
+pub mod state;
+pub mod term;
+
+use ir::{FuncId, Span, SpecPath, StmtId, TrapKind};
+use term::{TermId, TermTable};
+
+id!(ObligationId, AssumptionId, RawId);
+
+/// Output of VC generation for one harness.
+#[derive(Debug)]
+pub struct VerificationConditions {
+    pub spec: String,
+    pub terms: TermTable,
+    pub raws: Vec<RawSmt>,
+    pub assumptions: Vec<Assumption>,
+    pub obligations: Vec<Obligation>,
+}
+
+/// Holds on every path of the harness, e.g. preconditions and decl domains.
+#[derive(Debug)]
+pub struct Assumption {
+    pub term: TermId,
+    pub origin: Origin,
+}
+
+/// Must be true on its path: `guard => predicate`. Two source sites that share
+/// a term stay separate obligations.
+#[derive(Debug)]
+pub struct Obligation {
+    pub kind: ObligationKind,
+    pub guard: TermId,
+    pub predicate: TermId,
+    pub origin: Origin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObligationKind {
+    Trap(TrapKind),
+    LoopExhaustion,
+    /// Model capacity limits rather than Go panics.
+    AppendBound,
+    CopyBound,
+    Postcondition,
+}
+
+#[derive(Clone, Debug)]
+pub struct Origin {
+    pub func: FuncId,
+    pub stmt: StmtId,
+    pub span: Option<Span>,
+    pub spec: Option<SpecPath>,
+}
+
+/// A raw SMT escape. Raw terms take the bound terms as args in `binds` order.
+#[derive(Debug)]
+pub struct RawSmt {
+    pub text: String,
+    pub binds: Vec<String>,
+    pub origin: Origin,
+}

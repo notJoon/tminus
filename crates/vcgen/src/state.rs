@@ -1,0 +1,118 @@
+//! Symbolic execution state of the VC generator.
+
+use crate::ir::{FuncId, TypeId};
+use crate::term::TermId;
+
+id!(ObjId, BufId, MapId, HasherId);
+
+/// Symbolic value. Arrays and structs copy on assignment, everything else
+/// shares storage by ID.
+#[derive(Clone, Debug)]
+pub enum Val {
+    Scalar(TermId),
+    Array(BufId),
+    Slice(SliceHeader),
+    Struct(Vec<Val>),
+    /// Object ID term, 0 is nil.
+    Ptr(TermId),
+    /// Object ID term of the boxed dynamic value, 0 is nil.
+    Iface(TermId),
+    Map(MapId),
+    /// Opaque `[]byte`. `known_len` is semantic, `len` needs it after `make([]byte, n)`.
+    AbsBytes {
+        rank: TermId,
+        known_len: Option<TermId>,
+    },
+    Hasher(HasherId),
+}
+
+#[derive(Clone, Debug)]
+pub struct SliceHeader {
+    /// One entry `(true, buf)` normally. After a join of different backings,
+    /// every candidate with its selection condition.
+    pub backing: Vec<(TermId, BufId)>,
+    pub off: TermId,
+    pub len: TermId,
+    pub cap: TermId,
+    pub is_nil: TermId,
+}
+
+/// Per call locals, temporaries and path flags.
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub func: FuncId,
+    pub locals: Vec<Option<Val>>,
+    pub values: Vec<Option<Val>>,
+    pub call_guard: TermId,
+    pub path: TermId,
+    pub returned: TermId,
+    pub panicked: TermId,
+    pub broke: TermId,
+    pub continued: TermId,
+    /// Path condition of pending forward jumps, by LabelId.
+    pub jumped: Vec<Option<TermId>>,
+    pub results: Vec<Val>,
+}
+
+/// Heap tables. IDs are only appended, so sibling branches never reuse one.
+#[derive(Clone, Debug, Default)]
+pub struct Storage {
+    pub objects: Vec<Object>,
+    pub buffers: Vec<Buffer>,
+    pub maps: Vec<MapState>,
+    pub hashers: Vec<HasherState>,
+}
+
+/// Heap object. Its type tag derives from `ty`.
+#[derive(Clone, Debug)]
+pub struct Object {
+    pub ty: TypeId,
+    pub fields: Vec<Val>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Buffer {
+    pub elem: TypeId,
+    pub max_cap: u32,
+    pub elems: Elems,
+}
+
+#[derive(Clone, Debug)]
+pub enum Elems {
+    /// One term per slot for small buffers.
+    Scalar(Vec<TermId>),
+    /// SMT array term.
+    Array(TermId),
+}
+
+#[derive(Clone, Debug)]
+pub struct MapState {
+    pub key: TypeId,
+    pub elem: TypeId,
+    pub vals: TermId,
+    pub has: TermId,
+    pub is_nil: TermId,
+}
+
+/// Streaming sha256 input, one variant per path.
+#[derive(Clone, Debug)]
+pub struct HasherState {
+    pub variants: Vec<(TermId, Vec<HashChunk>)>,
+}
+
+/// Canonical sha256 input chunk, so equal bytes give equal digest terms.
+#[derive(Clone, Debug)]
+pub enum HashChunk {
+    Byte(TermId),
+    B32(TermId),
+    Uvarint { val: TermId, len: TermId },
+    AbsBytes { rank: TermId, len: TermId },
+}
+
+/// Branch state. Each branch runs on a clone, joins select by path condition.
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub frame: Frame,
+    pub globals: Vec<Option<Val>>,
+    pub storage: Storage,
+}

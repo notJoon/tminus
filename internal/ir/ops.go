@@ -1,0 +1,67 @@
+package ir
+
+type Op string
+
+const (
+	OpAdd    Op = "add"
+	OpSub    Op = "sub"
+	OpMul    Op = "mul"
+	OpQuo    Op = "quo" // truncates toward zero
+	OpRem    Op = "rem"
+	OpNeg    Op = "neg"
+	OpAnd    Op = "and"
+	OpOr     Op = "or"
+	OpXor    Op = "xor"
+	OpAndNot Op = "and_not"
+	OpShl    Op = "shl"
+	OpShr    Op = "shr"
+	OpCom    Op = "com" // bitwise complement ^x
+	OpNot    Op = "not" // && and || are lowered to If
+	OpEq     Op = "eq"
+	OpNe     Op = "ne"
+	OpLt     Op = "lt"
+	OpLe     Op = "le"
+	OpGt     Op = "gt"
+	OpGe     Op = "ge"
+
+	OpConvert    Op = "convert"     // to the Dst type, wraps ints, boxes into interfaces
+	OpTypeIs     Op = "type_is"     // interface holds Type
+	OpTypeAssert Op = "type_assert" // unwraps after a type_assert Trap
+	OpLen        Op = "len"
+	OpCap        Op = "cap"
+	OpSlice      Op = "slice"   // args: slice or array pointer, lo, hi
+	OpMapHas     Op = "map_has" // args: map, key
+)
+
+// TrapKind names match the go2smt obligation kinds so goldens stay comparable.
+type TrapKind string
+
+const (
+	TrapBounds        TrapKind = "bounds"
+	TrapSliceBounds   TrapKind = "slice_bounds"
+	TrapNilDeref      TrapKind = "nil_deref"
+	TrapNilMapWrite   TrapKind = "nil_map_write"
+	TrapDivZero       TrapKind = "div_zero"
+	TrapDiv64Overflow TrapKind = "div64_overflow"
+	TrapBitsCarry     TrapKind = "bits_carry"
+	TrapNegativeShift TrapKind = "negative_shift"
+	TrapTypeAssert    TrapKind = "type_assert"
+	TrapMakeBounds    TrapKind = "make_bounds"
+	TrapPanic         TrapKind = "no_panic"
+)
+
+type CalleeKind string
+
+const (
+	CalleeFunc      CalleeKind = "func"      // static call, methods included
+	CalleeIface     CalleeKind = "iface"     // dynamic dispatch on Args[0]
+	CalleeBuiltin   CalleeKind = "builtin"   // make, append, copy, delete
+	CalleeIntrinsic CalleeKind = "intrinsic" // modelled stdlib call, e.g. "sha256.Sum256"
+)
+
+type Callee struct {
+	Kind  CalleeKind `json:"kind"`
+	Func  FuncID     `json:"func"`  // CalleeFunc
+	Iface TypeID     `json:"iface"` // CalleeIface
+	Name  string     `json:"name"`  // method, builtin or intrinsic name
+}

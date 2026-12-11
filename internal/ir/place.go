@@ -1,0 +1,51 @@
+package ir
+
+import "math/big"
+
+// Place is an assignable location.
+type Place interface{ isPlace() }
+
+type Local struct {
+	Local LocalID `json:"local"`
+}
+
+type Global struct {
+	Global GlobalID `json:"global"`
+}
+
+type FieldOf struct {
+	Base  Place `json:"base"`
+	Field int   `json:"field"`
+}
+
+// Index addresses an array, slice or map element.
+type Index struct {
+	Base  Place   `json:"base"`
+	Index Operand `json:"index"`
+}
+
+type Deref struct {
+	Ptr Operand `json:"ptr"`
+}
+
+func (Local) isPlace()   {}
+func (Global) isPlace()  {}
+func (FieldOf) isPlace() {}
+func (Index) isPlace()   {}
+func (Deref) isPlace()   {}
+
+type Operand interface{ isOperand() }
+
+type Value struct {
+	ID ValueID `json:"id"`
+}
+
+// Const is an int or bool constant. For other types it is the zero value.
+type Const struct {
+	Type TypeID   `json:"type"`
+	Int  *big.Int `json:"int,omitempty"` // decimal string in JSON
+	Bool bool     `json:"bool,omitempty"`
+}
+
+func (Value) isOperand() {}
+func (Const) isOperand() {}

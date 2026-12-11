@@ -1,0 +1,72 @@
+package ir
+
+// Type is one entry of the type table.
+type Type interface{ isType() }
+
+type IntType struct {
+	Bits   int  `json:"bits"`
+	Signed bool `json:"signed"`
+}
+
+type BoolType struct{}
+
+type ArrayType struct {
+	Len  int64  `json:"len"`
+	Elem TypeID `json:"elem"`
+}
+
+type SliceType struct {
+	Elem TypeID `json:"elem"`
+}
+
+type MapType struct {
+	Key  TypeID `json:"key"`
+	Elem TypeID `json:"elem"`
+}
+
+type StructType struct {
+	Fields []Field `json:"fields"`
+}
+
+type Field struct {
+	Name string `json:"name"`
+	Type TypeID `json:"type"`
+}
+
+type PointerType struct {
+	Elem TypeID `json:"elem"`
+}
+
+type InterfaceType struct {
+	Methods      []IfaceMethod `json:"methods"`
+	Implementors []TypeID      `json:"implementors"` // named types of this program that satisfy it
+}
+
+type IfaceMethod struct {
+	Name    string   `json:"name"`
+	Params  []TypeID `json:"params"`
+	Results []TypeID `json:"results"`
+}
+
+// NamedType keeps declaration identity separate from its underlying type.
+type NamedType struct {
+	Name       string   `json:"name"`
+	Underlying TypeID   `json:"underlying"`
+	Methods    []FuncID `json:"methods"`
+}
+
+// ExternalType is a stdlib type only reachable through intrinsics, e.g. hash.Hash.
+type ExternalType struct {
+	Name string `json:"name"`
+}
+
+func (IntType) isType()       {}
+func (BoolType) isType()      {}
+func (ArrayType) isType()     {}
+func (SliceType) isType()     {}
+func (MapType) isType()       {}
+func (StructType) isType()    {}
+func (PointerType) isType()   {}
+func (InterfaceType) isType() {}
+func (NamedType) isType()     {}
+func (ExternalType) isType()  {}
