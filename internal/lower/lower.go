@@ -74,7 +74,7 @@ type lowerer struct {
 	pkg       *frontend.TypedPackage
 	prog      ir.Program
 	fileIDs   map[*token.File]ir.FileID
-	funcByKey map[string]ir.FuncID
+	funcByKey map[string]ir.FuncID // Go func name to FuncID, used by spec steps
 	// typeIDs holds scalar types only. StructType and InterfaceType hold
 	// slices and would panic as map keys.
 	typeIDs map[ir.Type]ir.TypeID
@@ -96,6 +96,7 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 		return 0, fmt.Errorf("unsupported Go type %s", t)
 	}
 	switch basic.Kind() {
+	// int is lowered as int64, assuming a 64 bit target.
 	case types.Int, types.Int64:
 		return l.intern(ir.IntType{Bits: 64, Signed: true}), nil
 	case types.Bool:
@@ -211,6 +212,8 @@ type funcBuilder struct {
 	nextStmt ir.StmtID
 }
 
+// newFuncBuilder starts slices empty rather than nil so they serialize as []
+// and the golden JSON stays stable.
 func (l *lowerer) newFuncBuilder(name string, span *ir.Span) *funcBuilder {
 	return &funcBuilder{
 		l:      l,
@@ -233,6 +236,8 @@ func (fb *funcBuilder) origin(span *ir.Span) ir.Origin {
 	return ir.Origin{Stmt: id, Span: span}
 }
 
+// specOrigin points a harness statement at the spec field it came from, since
+// harness code has no Go source span.
 func (fb *funcBuilder) specOrigin(specID, field string) ir.Origin {
 	o := fb.origin(nil)
 	o.Spec = &ir.SpecPath{Spec: specID, Field: field}
@@ -333,6 +338,8 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 		return nil
 
 	case *ast.ReturnStmt:
+		// go/types accepts `return f()` for a multi result f. This rejects it
+		// until multi value calls are lowered.
 		if len(s.Results) != len(fb.fn.Results) {
 			return fmt.Errorf("return arity %d does not match function results %d", len(s.Results), len(fb.fn.Results))
 		}
@@ -535,7 +542,7 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec) error {
 		return fmt.Errorf("spec %s: negative max_loop_unroll %d", spec.ID, loopFuel)
 	}
 	if loopFuel == 0 {
-		loopFuel = 34
+		loopFuel = 34 // must match the max_loop_unroll default in frontend.VerificationSpec
 	}
 
 	fb := l.newFuncBuilder(spec.ID, nil)
@@ -585,6 +592,7 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec) error {
 		})
 	}
 
+	// Serialize as [] rather than null, matching the golden JSON.
 	if binds == nil {
 		binds = []ir.Bind{}
 	}
