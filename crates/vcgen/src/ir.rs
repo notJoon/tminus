@@ -32,7 +32,7 @@ pub struct Program {
     #[serde(deserialize_with = "null_as_empty")]
     pub init_funcs: Vec<FuncId>,
     #[serde(deserialize_with = "null_as_empty")]
-    pub harnesses: Vec<Harness>,
+    pub specs: Vec<Spec>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -63,10 +63,10 @@ pub struct Origin {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct Harness {
-    pub spec: String,
+pub struct Spec {
+    pub id: String,
     pub description: String,
-    pub func: FuncId,
+    pub harness: FuncId,
     pub expect: Expect,
     pub check_safety: bool,
     pub skip_init: bool,

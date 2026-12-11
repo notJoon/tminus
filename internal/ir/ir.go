@@ -28,11 +28,11 @@ type Program struct {
 	Version    int          `json:"version"`
 	Files      []File       `json:"files"`
 	Types      []Type       `json:"types"`
-	Funcs      []Func       `json:"funcs"`       // source declaration order, then harnesses
+	Funcs      []Func       `json:"funcs"`       // source declaration order, then spec harnesses
 	Globals    []GlobalDecl `json:"globals"`     // source declaration order
 	GlobalInit FuncID       `json:"global_init"` // synthetic func running global initializers in init order
 	InitFuncs  []FuncID     `json:"init_funcs"`  // package init() funcs in execution order
-	Harnesses  []Harness    `json:"harnesses"`   // spec input order
+	Specs      []Spec       `json:"specs"`       // spec input order
 }
 
 type File struct {
@@ -59,11 +59,11 @@ type Origin struct {
 	Spec *SpecPath `json:"spec,omitempty"`
 }
 
-// Harness is a spec lowered to a synthetic func with Assume and Assert.
-type Harness struct {
-	Spec         string         `json:"spec"` // VerificationSpec.ID
+// Spec is one verification spec. Its harness is a synthetic func with Assume and Assert.
+type Spec struct {
+	ID           string         `json:"id"` // VerificationSpec.ID
 	Description  string         `json:"description"`
-	Func         FuncID         `json:"func"`
+	Harness      FuncID         `json:"harness"`
 	Expect       string         `json:"expect"` // "sat" or "unsat"
 	CheckSafety  bool           `json:"check_safety"`
 	SkipInit     bool           `json:"skip_init"`

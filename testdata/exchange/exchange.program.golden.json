@@ -1,0 +1,386 @@
+{
+  "version": 1,
+  "files": [
+    {
+      "path": "exchange.go"
+    }
+  ],
+  "types": [
+    {
+      "kind": "int",
+      "bits": 64,
+      "signed": true
+    },
+    {
+      "kind": "bool"
+    }
+  ],
+  "funcs": [
+    {
+      "name": "global_init",
+      "params": null,
+      "results": null,
+      "locals": null,
+      "values": null,
+      "labels": 0,
+      "body": null
+    },
+    {
+      "name": "Exchange",
+      "params": [],
+      "results": [
+        0
+      ],
+      "locals": [
+        {
+          "name": "a",
+          "type": 0,
+          "span": {
+            "file": 0,
+            "start": 149,
+            "end": 150
+          }
+        },
+        {
+          "name": "b",
+          "type": 0,
+          "span": {
+            "file": 0,
+            "start": 152,
+            "end": 153
+          }
+        }
+      ],
+      "values": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "labels": 0,
+      "body": [
+        {
+          "kind": "assign",
+          "stmt": 0,
+          "span": {
+            "file": 0,
+            "start": 149,
+            "end": 161
+          },
+          "dst": {
+            "kind": "local",
+            "local": 0
+          },
+          "src": {
+            "kind": "const",
+            "type": 0,
+            "int": "2"
+          }
+        },
+        {
+          "kind": "assign",
+          "stmt": 1,
+          "span": {
+            "file": 0,
+            "start": 149,
+            "end": 161
+          },
+          "dst": {
+            "kind": "local",
+            "local": 1
+          },
+          "src": {
+            "kind": "const",
+            "type": 0,
+            "int": "9"
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 2,
+          "span": {
+            "file": 0,
+            "start": 170,
+            "end": 171
+          },
+          "dst": 0,
+          "src": {
+            "kind": "local",
+            "local": 1
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 3,
+          "span": {
+            "file": 0,
+            "start": 173,
+            "end": 174
+          },
+          "dst": 1,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "assign",
+          "stmt": 4,
+          "span": {
+            "file": 0,
+            "start": 163,
+            "end": 174
+          },
+          "dst": {
+            "kind": "local",
+            "local": 0
+          },
+          "src": {
+            "kind": "value",
+            "id": 0
+          }
+        },
+        {
+          "kind": "assign",
+          "stmt": 5,
+          "span": {
+            "file": 0,
+            "start": 163,
+            "end": 174
+          },
+          "dst": {
+            "kind": "local",
+            "local": 1
+          },
+          "src": {
+            "kind": "value",
+            "id": 1
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 6,
+          "span": {
+            "file": 0,
+            "start": 183,
+            "end": 184
+          },
+          "dst": 2,
+          "src": {
+            "kind": "local",
+            "local": 0
+          }
+        },
+        {
+          "kind": "load",
+          "stmt": 7,
+          "span": {
+            "file": 0,
+            "start": 187,
+            "end": 188
+          },
+          "dst": 3,
+          "src": {
+            "kind": "local",
+            "local": 1
+          }
+        },
+        {
+          "kind": "eval",
+          "stmt": 8,
+          "span": {
+            "file": 0,
+            "start": 183,
+            "end": 188
+          },
+          "dst": 4,
+          "op": "sub",
+          "args": [
+            {
+              "kind": "value",
+              "id": 2
+            },
+            {
+              "kind": "value",
+              "id": 3
+            }
+          ],
+          "type": 0
+        },
+        {
+          "kind": "return",
+          "stmt": 9,
+          "span": {
+            "file": 0,
+            "start": 176,
+            "end": 188
+          },
+          "vals": [
+            {
+              "kind": "value",
+              "id": 4
+            }
+          ]
+        }
+      ],
+      "span": {
+        "file": 0,
+        "start": 126,
+        "end": 190
+      },
+      "hash": "6ce9666dea7f86677dd9845d21de4389fb8ce4fa4d1b79d5dba13e7e317c98ca"
+    },
+    {
+      "name": "Exchange_correct",
+      "params": [],
+      "results": [],
+      "locals": [],
+      "values": [
+        0,
+        1
+      ],
+      "labels": 0,
+      "body": [
+        {
+          "kind": "call",
+          "stmt": 0,
+          "spec": {
+            "spec": "Exchange_correct",
+            "field": "steps[0]"
+          },
+          "dsts": [
+            0
+          ],
+          "callee": {
+            "kind": "func",
+            "func": 1,
+            "iface": 0,
+            "name": ""
+          },
+          "args": []
+        },
+        {
+          "kind": "raw",
+          "stmt": 1,
+          "spec": {
+            "spec": "Exchange_correct",
+            "field": "postconditions[0]"
+          },
+          "dst": 1,
+          "text": "(= post_r 7)",
+          "binds": [
+            {
+              "name": "post_r",
+              "val": {
+                "kind": "value",
+                "id": 0
+              }
+            }
+          ]
+        },
+        {
+          "kind": "assert",
+          "stmt": 2,
+          "spec": {
+            "spec": "Exchange_correct",
+            "field": "postconditions[0]"
+          },
+          "cond": {
+            "kind": "value",
+            "id": 1
+          }
+        }
+      ]
+    },
+    {
+      "name": "Exchange_incorrect",
+      "params": [],
+      "results": [],
+      "locals": [],
+      "values": [
+        0,
+        1
+      ],
+      "labels": 0,
+      "body": [
+        {
+          "kind": "call",
+          "stmt": 0,
+          "spec": {
+            "spec": "Exchange_incorrect",
+            "field": "steps[0]"
+          },
+          "dsts": [
+            0
+          ],
+          "callee": {
+            "kind": "func",
+            "func": 1,
+            "iface": 0,
+            "name": ""
+          },
+          "args": []
+        },
+        {
+          "kind": "raw",
+          "stmt": 1,
+          "spec": {
+            "spec": "Exchange_incorrect",
+            "field": "postconditions[0]"
+          },
+          "dst": 1,
+          "text": "(= post_r 8)",
+          "binds": [
+            {
+              "name": "post_r",
+              "val": {
+                "kind": "value",
+                "id": 0
+              }
+            }
+          ]
+        },
+        {
+          "kind": "assert",
+          "stmt": 2,
+          "spec": {
+            "spec": "Exchange_incorrect",
+            "field": "postconditions[0]"
+          },
+          "cond": {
+            "kind": "value",
+            "id": 1
+          }
+        }
+      ]
+    }
+  ],
+  "globals": null,
+  "global_init": 0,
+  "init_funcs": null,
+  "specs": [
+    {
+      "id": "Exchange_correct",
+      "description": "",
+      "harness": 2,
+      "expect": "unsat",
+      "check_safety": true,
+      "skip_init": false,
+      "loop_fuel": 34,
+      "func_loop_fuel": null,
+      "smt_defs": null
+    },
+    {
+      "id": "Exchange_incorrect",
+      "description": "",
+      "harness": 3,
+      "expect": "sat",
+      "check_safety": true,
+      "skip_init": false,
+      "loop_fuel": 34,
+      "func_loop_fuel": null,
+      "smt_defs": null
+    }
+  ]
+}

@@ -12,10 +12,10 @@ fn reads_go_program() {
             .body
             .is_empty()
     );
-    let harness = &program.harnesses[0];
-    let func = &program.funcs[harness.func.0 as usize];
-    assert_eq!(func.name, harness.spec);
-    assert_eq!(harness.func_loop_fuel[&harness.func], 3);
+    let spec = &program.specs[0];
+    let func = &program.funcs[spec.harness.0 as usize];
+    assert_eq!(func.name, spec.id);
+    assert_eq!(spec.func_loop_fuel[&spec.harness], 3);
     let [
         Stmt::Assign {
             origin,
@@ -71,10 +71,10 @@ fn reads_go_program() {
     assert!(
         matches!(base.as_ref(), Place::FieldOf { base, field: 0 } if matches!(base.as_ref(), Place::Global { .. }))
     );
-    let spec = assertion.spec.as_ref().unwrap();
+    let path = assertion.spec.as_ref().unwrap();
     assert_eq!(assertion.stmt, StmtId(9));
-    assert_eq!(spec.spec, harness.spec);
-    assert_eq!(spec.field, "postconditions[0]");
+    assert_eq!(path.spec, spec.id);
+    assert_eq!(path.field, "postconditions[0]");
     assert_eq!(func.values[5], TypeId(1));
     assert!(matches!(body.as_slice(), [Stmt::If { then, els, .. }] if
         matches!(then.as_slice(), [Stmt::Break { .. }]) && matches!(els.as_slice(), [Stmt::Continue { .. }])));

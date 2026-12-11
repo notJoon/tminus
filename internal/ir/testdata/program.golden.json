@@ -299,11 +299,11 @@
   ],
   "global_init": 0,
   "init_funcs": null,
-  "harnesses": [
+  "specs": [
     {
-      "spec": "wide",
+      "id": "wide",
       "description": "check wide integers",
-      "func": 1,
+      "harness": 1,
       "expect": "unsat",
       "check_safety": true,
       "skip_init": false,

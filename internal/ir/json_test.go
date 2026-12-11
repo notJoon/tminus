@@ -73,7 +73,7 @@ func goldenProgram() Program {
 					Return{Origin: Origin{Stmt: 18}, Vals: []Operand{}},
 				}},
 		},
-		Harnesses: []Harness{{Spec: "wide", Description: "check wide integers", Func: 1, Expect: "unsat", CheckSafety: true,
+		Specs: []Spec{{ID: "wide", Description: "check wide integers", Harness: 1, Expect: "unsat", CheckSafety: true,
 			LoopFuel: 2, FuncLoopFuel: map[FuncID]int{1: 3}}},
 	}
 }
