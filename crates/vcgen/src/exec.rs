@@ -4,7 +4,7 @@ use num_bigint::BigInt;
 
 use crate::ir::{self, CalleeKind, Func, FuncId, Op, Operand, Place, Program, Stmt, Type, TypeId};
 use crate::state::{Frame, Val};
-use crate::term::{Term, TermId, TermOp, TermTable, Ty};
+use crate::term::{self, TermId, TermOp, TermTable, Ty};
 use crate::{
     Assumption, Obligation, ObligationKind, Origin, RawId, RawSmt, VcError, VerificationConditions,
 };
@@ -20,17 +20,18 @@ pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationCondit
     if !program.globals.is_empty() || !program.init_funcs.is_empty() {
         return Err(VcError::Unsupported("globals and init functions".into()));
     }
-    let global_init = func_at(program, program.global_init)?;
+    let global_init = at(&program.funcs, program.global_init.0, "FuncId")?;
     if !global_init.body.is_empty() {
         return Err(VcError::Unsupported("non-empty global_init".into()));
     }
 
     let mut terms = TermTable::new();
-    let true_term = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
-    let false_term = intern(&mut terms, TermOp::Bool(false), Ty::Bool, vec![]);
+    let true_term = term::intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+    let false_term = term::intern(&mut terms, TermOp::Bool(false), Ty::Bool, vec![]);
 
     let mut exec = Executor {
         program,
+        harness: spec.harness,
         terms,
         raws: Vec::new(),
         assumptions: Vec::new(),
@@ -40,7 +41,7 @@ pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationCondit
         false_term,
     };
 
-    let results = exec.run_func(spec.harness, Vec::new(), true)?;
+    let results = exec.run_func(spec.harness, Vec::new())?;
     if !results.is_empty() {
         return Err(VcError::InvalidIr(format!(
             "harness {} must not return values",
@@ -59,6 +60,8 @@ pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationCondit
 
 struct Executor<'a> {
     program: &'a Program,
+    /// Raw and Assert statements are only valid in this function.
+    harness: FuncId,
     terms: TermTable,
     raws: Vec<RawSmt>,
     assumptions: Vec<Assumption>,
@@ -70,14 +73,12 @@ struct Executor<'a> {
 
 impl<'a> Executor<'a> {
     fn intern(&mut self, op: TermOp, ty: Ty, args: Vec<TermId>) -> TermId {
-        intern(&mut self.terms, op, ty, args)
+        term::intern(&mut self.terms, op, ty, args)
     }
 
-    fn term_ty(&self, id: TermId) -> Result<&Ty, VcError> {
-        self.terms
-            .get_index(id.0 as usize)
-            .map(|t| &t.ty)
-            .ok_or_else(|| VcError::InvalidIr(format!("TermId {} out of range", id.0)))
+    /// Every TermId comes from `intern` on this table, so the index is in range.
+    fn term_ty(&self, id: TermId) -> &Ty {
+        &self.terms[id.0 as usize].ty
     }
 
     fn zero_val(&mut self, ty_id: TypeId) -> Result<Val, VcError> {
@@ -91,16 +92,12 @@ impl<'a> Executor<'a> {
         }
     }
 
-    fn run_func(
-        &mut self,
-        func_id: FuncId,
-        args: Vec<Val>,
-        is_harness: bool,
-    ) -> Result<Vec<Val>, VcError> {
+    fn run_func(&mut self, func_id: FuncId, args: Vec<Val>) -> Result<Vec<Val>, VcError> {
         if self.call_stack.contains(&func_id) {
             return Err(VcError::Unsupported("recursive function call".into()));
         }
-        let func = func_at(self.program, func_id)?;
+        let program = self.program;
+        let func = at(&program.funcs, func_id.0, "FuncId")?;
         if func.recv.is_some() {
             return Err(VcError::Unsupported(format!(
                 "method receiver on {}",
@@ -116,18 +113,13 @@ impl<'a> Executor<'a> {
             )));
         }
 
-        let mut locals = Vec::with_capacity(func.locals.len());
-        for loc in &func.locals {
-            locals.push(Some(self.zero_val(loc.ty)?));
-        }
+        let mut locals = func
+            .locals
+            .iter()
+            .map(|loc| self.zero_val(loc.ty))
+            .collect::<Result<Vec<_>, _>>()?;
         for (&param_id, arg) in func.params.iter().zip(args) {
-            let slot = locals.get_mut(param_id.0 as usize).ok_or_else(|| {
-                VcError::InvalidIr(format!(
-                    "param LocalId {} out of range in {}",
-                    param_id.0, func.name
-                ))
-            })?;
-            *slot = Some(arg);
+            *at_mut(&mut locals, param_id.0, "param LocalId")? = arg;
         }
 
         let mut frame = Frame {
@@ -145,7 +137,7 @@ impl<'a> Executor<'a> {
         };
 
         self.call_stack.push(func_id);
-        let exec_res = self.exec_block(func_id, func, &mut frame, is_harness);
+        let exec_res = self.exec_block(func, &mut frame, &func.body);
         self.call_stack.pop();
         exec_res?;
 
@@ -160,37 +152,26 @@ impl<'a> Executor<'a> {
 
     fn exec_block(
         &mut self,
-        func_id: FuncId,
         func: &Func,
         frame: &mut Frame,
-        is_harness: bool,
+        block: &[Stmt],
     ) -> Result<(), VcError> {
-        for stmt in &func.body {
+        for stmt in block {
             if frame.returned == self.true_term {
                 break;
             }
-            self.exec_stmt(func_id, func, frame, stmt, is_harness)?;
+            self.exec_stmt(func, frame, stmt)?;
         }
         Ok(())
     }
 
-    fn exec_stmt(
-        &mut self,
-        func_id: FuncId,
-        func: &Func,
-        frame: &mut Frame,
-        stmt: &Stmt,
-        is_harness: bool,
-    ) -> Result<(), VcError> {
+    fn exec_stmt(&mut self, func: &Func, frame: &mut Frame, stmt: &Stmt) -> Result<(), VcError> {
         match stmt {
             Stmt::Assign { dst, src, .. } => {
                 let val = self.eval_operand(frame, src)?;
                 match dst {
                     Place::Local { local } => {
-                        let slot = frame.locals.get_mut(local.0 as usize).ok_or_else(|| {
-                            VcError::InvalidIr(format!("LocalId {} out of range", local.0))
-                        })?;
-                        *slot = Some(val);
+                        *at_mut(&mut frame.locals, local.0, "LocalId")? = val;
                         Ok(())
                     }
                     other => Err(VcError::Unsupported(format!("assignment target {other:?}"))),
@@ -199,14 +180,7 @@ impl<'a> Executor<'a> {
 
             Stmt::Load { dst, src, .. } => {
                 let val = match src {
-                    Place::Local { local } => frame
-                        .locals
-                        .get(local.0 as usize)
-                        .and_then(Option::as_ref)
-                        .cloned()
-                        .ok_or_else(|| {
-                            VcError::InvalidIr(format!("uninitialized LocalId {}", local.0))
-                        })?,
+                    Place::Local { local } => at(&frame.locals, local.0, "LocalId")?.clone(),
                     other => return Err(VcError::Unsupported(format!("load source {other:?}"))),
                 };
                 set_value(frame, *dst, val)
@@ -216,10 +190,10 @@ impl<'a> Executor<'a> {
                 dst, op, args, ty, ..
             } => {
                 let res_ty = convert_type(self.program, *ty)?;
-                let mut term_args = Vec::with_capacity(args.len());
-                for arg in args {
-                    term_args.push(self.eval_scalar(frame, arg)?);
-                }
+                let term_args = args
+                    .iter()
+                    .map(|arg| self.eval_scalar(frame, arg))
+                    .collect::<Result<Vec<_>, _>>()?;
                 let tid = self.eval_op(*op, res_ty, term_args)?;
                 set_value(frame, *dst, Val::Scalar(tid))
             }
@@ -233,11 +207,11 @@ impl<'a> Executor<'a> {
                         callee.kind
                     )));
                 }
-                let mut arg_vals = Vec::with_capacity(args.len());
-                for arg in args {
-                    arg_vals.push(self.eval_operand(frame, arg)?);
-                }
-                let results = self.run_func(callee.func, arg_vals, false)?;
+                let arg_vals = args
+                    .iter()
+                    .map(|arg| self.eval_operand(frame, arg))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let results = self.run_func(callee.func, arg_vals)?;
                 if results.len() != dsts.len() {
                     return Err(VcError::InvalidIr(format!(
                         "call returned {} values into {} destinations",
@@ -257,47 +231,40 @@ impl<'a> Executor<'a> {
                 text,
                 binds,
             } => {
-                if !is_harness {
+                if frame.func != self.harness {
                     return Err(VcError::InvalidIr("Raw statement outside harness".into()));
                 }
-                let dst_ty_id = *func
-                    .values
-                    .get(dst.0 as usize)
-                    .ok_or_else(|| VcError::InvalidIr(format!("ValueId {} out of range", dst.0)))?;
-                let dst_ty = convert_type(self.program, dst_ty_id)?;
-
-                let mut bind_names = Vec::with_capacity(binds.len());
-                let mut bind_terms = Vec::with_capacity(binds.len());
-                for b in binds {
-                    bind_names.push(b.name.clone());
-                    bind_terms.push(self.eval_scalar(frame, &b.val)?);
-                }
+                let dst_ty = convert_type(self.program, *at(&func.values, dst.0, "ValueId")?)?;
+                let bind_terms = binds
+                    .iter()
+                    .map(|b| self.eval_scalar(frame, &b.val))
+                    .collect::<Result<Vec<_>, _>>()?;
 
                 let raw_id = RawId(self.raws.len() as u32);
                 self.raws.push(RawSmt {
                     text: text.clone(),
-                    binds: bind_names,
-                    origin: to_origin(func_id, origin),
+                    binds: binds.iter().map(|b| b.name.clone()).collect(),
+                    origin: to_origin(frame.func, origin),
                 });
                 let tid = self.intern(TermOp::Raw(raw_id), dst_ty, bind_terms);
                 set_value(frame, *dst, Val::Scalar(tid))
             }
 
             Stmt::Assert { origin, cond } => {
-                if !is_harness {
+                if frame.func != self.harness {
                     return Err(VcError::InvalidIr(
                         "Assert statement outside harness".into(),
                     ));
                 }
                 let pred = self.eval_scalar(frame, cond)?;
-                if *self.term_ty(pred)? != Ty::Bool {
+                if *self.term_ty(pred) != Ty::Bool {
                     return Err(VcError::InvalidIr("Assert condition is not Bool".into()));
                 }
                 self.obligations.push(Obligation {
                     kind: ObligationKind::Postcondition,
                     guard: frame.path,
                     predicate: pred,
-                    origin: to_origin(func_id, origin),
+                    origin: to_origin(frame.func, origin),
                 });
                 Ok(())
             }
@@ -310,11 +277,10 @@ impl<'a> Executor<'a> {
                         func.results.len()
                     )));
                 }
-                let mut out = Vec::with_capacity(vals.len());
-                for v in vals {
-                    out.push(self.eval_operand(frame, v)?);
-                }
-                frame.results = out;
+                frame.results = vals
+                    .iter()
+                    .map(|v| self.eval_operand(frame, v))
+                    .collect::<Result<_, _>>()?;
                 frame.returned = self.true_term;
                 Ok(())
             }
@@ -326,32 +292,31 @@ impl<'a> Executor<'a> {
         }
     }
 
-    fn eval_op(&mut self, op: Op, res_ty: Ty, args: Vec<TermId>) -> Result<TermId, VcError> {
-        match op {
-            Op::Add => Ok(self.intern(TermOp::Add, res_ty, args)),
-            Op::Sub => Ok(self.intern(TermOp::Sub, res_ty, args)),
-            Op::Mul => Ok(self.intern(TermOp::Mul, res_ty, args)),
-            Op::Neg => Ok(self.intern(TermOp::Neg, res_ty, args)),
-            Op::Eq => Ok(self.intern(TermOp::Eq, Ty::Bool, args)),
+    fn eval_op(&mut self, op: Op, res_ty: Ty, mut args: Vec<TermId>) -> Result<TermId, VcError> {
+        // Ne, Gt and Ge canonicalize to Not(Eq), and Lt or Le with swapped operands.
+        let (top, ty) = match op {
+            Op::Add => (TermOp::Add, res_ty),
+            Op::Sub => (TermOp::Sub, res_ty),
+            Op::Mul => (TermOp::Mul, res_ty),
+            Op::Neg => (TermOp::Neg, res_ty),
+            Op::Eq => (TermOp::Eq, Ty::Bool),
             Op::Ne => {
                 let eq = self.intern(TermOp::Eq, Ty::Bool, args);
-                Ok(self.intern(TermOp::Not, Ty::Bool, vec![eq]))
+                return Ok(self.intern(TermOp::Not, Ty::Bool, vec![eq]));
             }
-            Op::Lt => Ok(self.intern(TermOp::Lt, Ty::Bool, args)),
-            Op::Le => Ok(self.intern(TermOp::Le, Ty::Bool, args)),
-            Op::Gt => {
-                let [a, b] = <[TermId; 2]>::try_from(args)
-                    .map_err(|_| VcError::InvalidIr("Gt expects 2 operands".into()))?;
-                Ok(self.intern(TermOp::Lt, Ty::Bool, vec![b, a]))
+            Op::Lt => (TermOp::Lt, Ty::Bool),
+            Op::Le => (TermOp::Le, Ty::Bool),
+            Op::Gt | Op::Ge => {
+                if args.len() != 2 {
+                    return Err(VcError::InvalidIr(format!("{op:?} expects 2 operands")));
+                }
+                args.swap(0, 1);
+                (if op == Op::Gt { TermOp::Lt } else { TermOp::Le }, Ty::Bool)
             }
-            Op::Ge => {
-                let [a, b] = <[TermId; 2]>::try_from(args)
-                    .map_err(|_| VcError::InvalidIr("Ge expects 2 operands".into()))?;
-                Ok(self.intern(TermOp::Le, Ty::Bool, vec![b, a]))
-            }
-            Op::Not => Ok(self.intern(TermOp::Not, Ty::Bool, args)),
-            other => Err(VcError::Unsupported(format!("eval op {other:?}"))),
-        }
+            Op::Not => (TermOp::Not, Ty::Bool),
+            other => return Err(VcError::Unsupported(format!("eval op {other:?}"))),
+        };
+        Ok(self.intern(top, ty, args))
     }
 
     fn eval_operand(&mut self, frame: &Frame, op: &Operand) -> Result<Val, VcError> {
@@ -394,16 +359,18 @@ impl<'a> Executor<'a> {
     }
 }
 
-fn intern(terms: &mut TermTable, op: TermOp, ty: Ty, args: Vec<TermId>) -> TermId {
-    let (idx, _) = terms.insert_full(Term { op, ty, args });
-    TermId(idx as u32)
+fn at<'v, T>(v: &'v [T], id: u32, what: &str) -> Result<&'v T, VcError> {
+    v.get(id as usize)
+        .ok_or_else(|| VcError::InvalidIr(format!("{what} {id} out of range")))
+}
+
+fn at_mut<'v, T>(v: &'v mut [T], id: u32, what: &str) -> Result<&'v mut T, VcError> {
+    v.get_mut(id as usize)
+        .ok_or_else(|| VcError::InvalidIr(format!("{what} {id} out of range")))
 }
 
 fn set_value(frame: &mut Frame, dst: ir::ValueId, val: Val) -> Result<(), VcError> {
-    let slot = frame
-        .values
-        .get_mut(dst.0 as usize)
-        .ok_or_else(|| VcError::InvalidIr(format!("ValueId {} out of range", dst.0)))?;
+    let slot = at_mut(&mut frame.values, dst.0, "ValueId")?;
     if slot.is_some() {
         return Err(VcError::InvalidIr(format!(
             "ValueId {} defined more than once",
@@ -414,19 +381,8 @@ fn set_value(frame: &mut Frame, dst: ir::ValueId, val: Val) -> Result<(), VcErro
     Ok(())
 }
 
-fn func_at(program: &Program, id: FuncId) -> Result<&Func, VcError> {
-    program
-        .funcs
-        .get(id.0 as usize)
-        .ok_or_else(|| VcError::InvalidIr(format!("FuncId {} out of range", id.0)))
-}
-
 fn convert_type(program: &Program, id: TypeId) -> Result<Ty, VcError> {
-    let ir_ty = program
-        .types
-        .get(id.0 as usize)
-        .ok_or_else(|| VcError::InvalidIr(format!("TypeId {} out of range", id.0)))?;
-    match ir_ty {
+    match at(&program.types, id.0, "TypeId")? {
         Type::Int { bits, signed } => Ok(Ty::Int {
             bits: *bits,
             signed: *signed,

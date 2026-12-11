@@ -68,79 +68,64 @@ func TestCheckAcceptsValidDraft(t *testing.T) {
 }
 
 func TestCheckRejectsBrokenIR(t *testing.T) {
-	t.Run("use_before_def", func(t *testing.T) {
-		d := validDraft()
-		d.Funcs[1].Body = ir.Block{
-			ir.Return{Origin: ir.Origin{Stmt: 0}, Vals: []ir.Operand{ir.Value{ID: 0}}},
-		}
-		if _, err := ircheck.Check(d); err == nil {
-			t.Fatal("expected use-before-def to fail")
-		}
-	})
-
-	t.Run("out_of_range_id", func(t *testing.T) {
-		d := validDraft()
-		d.Funcs[1].Body[0] = ir.Assign{
-			Origin: ir.Origin{Stmt: 0},
-			Dst:    ir.Local{Local: 99},
-			Src:    ir.Const{Type: 0, Int: big.NewInt(1)},
-		}
-		if _, err := ircheck.Check(d); err == nil {
-			t.Fatal("expected out-of-range LocalID to fail")
-		}
-	})
-
-	t.Run("type_mismatch", func(t *testing.T) {
-		d := validDraft()
-		d.Funcs[1].Body[2] = ir.Eval{
-			Origin: ir.Origin{Stmt: 2},
-			Dst:    1,
-			Op:     ir.OpAdd,
-			Args:   []ir.Operand{ir.Value{ID: 0}, ir.Const{Type: 1, Bool: true}},
-			Type:   0,
-		}
-		if _, err := ircheck.Check(d); err == nil {
-			t.Fatal("expected Eval operand type mismatch to fail")
-		}
-	})
-
-	t.Run("distinct_struct_types", func(t *testing.T) {
-		d := validDraft()
-		d.Types = append(d.Types,
-			ir.StructType{Fields: []ir.Field{{Name: "x", Type: 0}}},
-			ir.StructType{Fields: []ir.Field{{Name: "x", Type: 0}}},
-		)
-		d.Funcs[1].Locals = append(d.Funcs[1].Locals, ir.LocalDecl{Name: "s", Type: 2})
-		d.Funcs[1].Values = append(d.Funcs[1].Values, 3)
-		d.Funcs[1].Body = ir.Block{
-			ir.Load{Origin: ir.Origin{Stmt: 0}, Dst: 2, Src: ir.Local{Local: 1}},
-			ir.Assign{Origin: ir.Origin{Stmt: 1}, Dst: ir.Local{Local: 1}, Src: ir.Value{ID: 2}},
-		}
-		if _, err := ircheck.Check(d); err == nil {
-			t.Fatal("expected distinct struct types to mismatch")
-		}
-	})
-
-	t.Run("non_bool_assert", func(t *testing.T) {
-		d := validDraft()
-		d.Funcs[2].Body[2] = ir.Assert{
-			Origin: ir.Origin{Stmt: 2},
-			Cond:   ir.Value{ID: 0},
-		}
-		if _, err := ircheck.Check(d); err == nil {
-			t.Fatal("expected non-bool Assert condition to fail")
-		}
-	})
-
-	t.Run("call_arity_mismatch", func(t *testing.T) {
-		d := validDraft()
-		d.Funcs[2].Body[0] = ir.Call{
-			Origin: ir.Origin{Stmt: 0},
-			Dsts:   []ir.ValueID{},
-			Callee: ir.Callee{Kind: ir.CalleeFunc, Func: 1},
-		}
-		if _, err := ircheck.Check(d); err == nil {
-			t.Fatal("expected Call result arity mismatch to fail")
-		}
-	})
+	cases := []struct {
+		name   string
+		mutate func(d *lower.CoreDraft)
+	}{
+		{"use_before_def", func(d *lower.CoreDraft) {
+			d.Funcs[1].Body = ir.Block{
+				ir.Return{Origin: ir.Origin{Stmt: 0}, Vals: []ir.Operand{ir.Value{ID: 0}}},
+			}
+		}},
+		{"out_of_range_id", func(d *lower.CoreDraft) {
+			d.Funcs[1].Body[0] = ir.Assign{
+				Origin: ir.Origin{Stmt: 0},
+				Dst:    ir.Local{Local: 99},
+				Src:    ir.Const{Type: 0, Int: big.NewInt(1)},
+			}
+		}},
+		{"type_mismatch", func(d *lower.CoreDraft) {
+			d.Funcs[1].Body[2] = ir.Eval{
+				Origin: ir.Origin{Stmt: 2},
+				Dst:    1,
+				Op:     ir.OpAdd,
+				Args:   []ir.Operand{ir.Value{ID: 0}, ir.Const{Type: 1, Bool: true}},
+				Type:   0,
+			}
+		}},
+		{"distinct_struct_types", func(d *lower.CoreDraft) {
+			d.Types = append(d.Types,
+				ir.StructType{Fields: []ir.Field{{Name: "x", Type: 0}}},
+				ir.StructType{Fields: []ir.Field{{Name: "x", Type: 0}}},
+			)
+			d.Funcs[1].Locals = append(d.Funcs[1].Locals, ir.LocalDecl{Name: "s", Type: 2})
+			d.Funcs[1].Values = append(d.Funcs[1].Values, 3)
+			d.Funcs[1].Body = ir.Block{
+				ir.Load{Origin: ir.Origin{Stmt: 0}, Dst: 2, Src: ir.Local{Local: 1}},
+				ir.Assign{Origin: ir.Origin{Stmt: 1}, Dst: ir.Local{Local: 1}, Src: ir.Value{ID: 2}},
+			}
+		}},
+		{"non_bool_assert", func(d *lower.CoreDraft) {
+			d.Funcs[2].Body[2] = ir.Assert{
+				Origin: ir.Origin{Stmt: 2},
+				Cond:   ir.Value{ID: 0},
+			}
+		}},
+		{"call_arity_mismatch", func(d *lower.CoreDraft) {
+			d.Funcs[2].Body[0] = ir.Call{
+				Origin: ir.Origin{Stmt: 0},
+				Dsts:   []ir.ValueID{},
+				Callee: ir.Callee{Kind: ir.CalleeFunc, Func: 1},
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := validDraft()
+			tc.mutate(d)
+			if _, err := ircheck.Check(d); err == nil {
+				t.Fatalf("expected %s to fail", tc.name)
+			}
+		})
+	}
 }

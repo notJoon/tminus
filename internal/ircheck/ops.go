@@ -1,0 +1,90 @@
+package ircheck
+
+import (
+	"fmt"
+
+	"github.com/notJoon/tminus/internal/ir"
+)
+
+// evalArity lists every Eval op the checker accepts. Ops missing here are
+// rejected as unsupported.
+var evalArity = map[ir.Op]int{
+	ir.OpAdd: 2, ir.OpSub: 2, ir.OpMul: 2, ir.OpNeg: 1,
+	ir.OpEq: 2, ir.OpNe: 2, ir.OpLt: 2, ir.OpLe: 2, ir.OpGt: 2, ir.OpGe: 2,
+	ir.OpNot: 1,
+}
+
+func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) error {
+	want, ok := evalArity[op]
+	if !ok {
+		return fmt.Errorf("unsupported eval op %q", op)
+	}
+	if len(args) != want {
+		return fmt.Errorf("op %s requires %d operand(s), got %d", op, want, len(args))
+	}
+
+	isInt := func(t ir.TypeID) bool { return isType[ir.IntType](fc.prog, t) }
+	isBool := func(t ir.TypeID) bool { return isType[ir.BoolType](fc.prog, t) }
+
+	switch op {
+	case ir.OpAdd, ir.OpSub, ir.OpMul:
+		if !isInt(args[0]) || !sameType(fc.prog, args[0], args[1]) || !sameType(fc.prog, args[0], dst) {
+			return fmt.Errorf("op %s requires matching integer operand and result types", op)
+		}
+	case ir.OpNeg:
+		if !isInt(args[0]) || !sameType(fc.prog, args[0], dst) {
+			return fmt.Errorf("op %s requires matching integer operand and result type", op)
+		}
+	case ir.OpEq, ir.OpNe:
+		if !sameType(fc.prog, args[0], args[1]) || !isBool(dst) {
+			return fmt.Errorf("op %s requires matching operand types and bool result", op)
+		}
+	case ir.OpLt, ir.OpLe, ir.OpGt, ir.OpGe:
+		if !isInt(args[0]) || !sameType(fc.prog, args[0], args[1]) || !isBool(dst) {
+			return fmt.Errorf("op %s requires matching integer operands and bool result", op)
+		}
+	case ir.OpNot:
+		if !isBool(args[0]) || !isBool(dst) {
+			return fmt.Errorf("op %s requires bool operand and result", op)
+		}
+	}
+	return nil
+}
+
+// inRange reports whether id indexes a table of length n. Every IR ID type is
+// int based, so one helper covers them all.
+func inRange[I ~int](id I, n int) bool {
+	return id >= 0 && int(id) < n
+}
+
+func validTypeID(p *ir.Program, id ir.TypeID) bool { return inRange(id, len(p.Types)) }
+
+func validFuncID(p *ir.Program, id ir.FuncID) bool { return inRange(id, len(p.Funcs)) }
+
+func isType[T ir.Type](p *ir.Program, id ir.TypeID) bool {
+	if !validTypeID(p, id) {
+		return false
+	}
+	_, ok := p.Types[id].(T)
+	return ok
+}
+
+func sameType(p *ir.Program, a, b ir.TypeID) bool {
+	if !validTypeID(p, a) || !validTypeID(p, b) {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	// Only scalar types compare structurally. Interface == on struct, named
+	// or interface types panics because their fields hold slices.
+	switch ta := p.Types[a].(type) {
+	case ir.IntType:
+		tb, ok := p.Types[b].(ir.IntType)
+		return ok && ta == tb
+	case ir.BoolType:
+		_, ok := p.Types[b].(ir.BoolType)
+		return ok
+	}
+	return false
+}

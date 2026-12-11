@@ -10,6 +10,12 @@ id!(TermId);
 /// Append only during one query, so `insert_full` indexes are stable TermIds.
 pub type TermTable = IndexSet<Term>;
 
+/// Returns the TermId of `Term { op, ty, args }`, adding it if new.
+pub fn intern(terms: &mut TermTable, op: TermOp, ty: Ty, args: Vec<TermId>) -> TermId {
+    let (idx, _) = terms.insert_full(Term { op, ty, args });
+    TermId(idx as u32)
+}
+
 /// Equality key is op, type and children. Origins live on obligations.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Term {

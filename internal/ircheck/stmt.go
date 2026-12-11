@@ -1,0 +1,273 @@
+package ircheck
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/notJoon/tminus/internal/ir"
+)
+
+func checkBody(p *ir.Program, fn *ir.Func) error {
+	fc := &funcChecker{
+		prog:    p,
+		fn:      fn,
+		defined: make([]bool, len(fn.Values)),
+	}
+
+	for i, stmt := range fn.Body {
+		if stmt == nil {
+			return fmt.Errorf("func %s body[%d]: nil statement", fn.Name, i)
+		}
+
+		if err := fc.checkStmt(stmt); err != nil {
+			return fmt.Errorf("func %s body[%d]: %w", fn.Name, i, err)
+		}
+	}
+
+	return nil
+}
+
+type funcChecker struct {
+	prog    *ir.Program
+	fn      *ir.Func
+	defined []bool // indexed by ValueID. Each value is defined exactly once.
+}
+
+func (fc *funcChecker) defineValue(v ir.ValueID) (ir.TypeID, error) {
+	if !inRange(v, len(fc.fn.Values)) {
+		return 0, fmt.Errorf("ValueID %d out of range", v)
+	}
+
+	if fc.defined[v] {
+		return 0, fmt.Errorf("ValueID %d defined more than once", v)
+	}
+
+	fc.defined[v] = true
+	return fc.fn.Values[v], nil
+}
+
+func (fc *funcChecker) operandType(op ir.Operand) (ir.TypeID, error) {
+	switch v := op.(type) {
+	case ir.Value:
+		if !inRange(v.ID, len(fc.fn.Values)) {
+			return 0, fmt.Errorf("ValueID %d out of range", v.ID)
+		}
+		if !fc.defined[v.ID] {
+			return 0, fmt.Errorf("ValueID %d used before definition", v.ID)
+		}
+		return fc.fn.Values[v.ID], nil
+	case ir.Const:
+		if !validTypeID(fc.prog, v.Type) {
+			return 0, fmt.Errorf("Const TypeID %d out of range", v.Type)
+		}
+		switch fc.prog.Types[v.Type].(type) {
+		case ir.IntType:
+			if v.Bool {
+				return 0, errors.New("bool literal on int Const")
+			}
+		case ir.BoolType:
+			if v.Int != nil {
+				return 0, errors.New("int literal on bool Const")
+			}
+		}
+		return v.Type, nil
+	default:
+		return 0, fmt.Errorf("unsupported operand %T", op)
+	}
+}
+
+func (fc *funcChecker) placeType(pl ir.Place) (ir.TypeID, error) {
+	switch p := pl.(type) {
+	case ir.Local:
+		if !inRange(p.Local, len(fc.fn.Locals)) {
+			return 0, fmt.Errorf("LocalID %d out of range", p.Local)
+		}
+		return fc.fn.Locals[p.Local].Type, nil
+	case ir.Global:
+		if !inRange(p.Global, len(fc.prog.Globals)) {
+			return 0, fmt.Errorf("GlobalID %d out of range", p.Global)
+		}
+		return fc.prog.Globals[p.Global].Type, nil
+	default:
+		return 0, fmt.Errorf("unsupported place %T", pl)
+	}
+}
+
+func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
+	switch s := stmt.(type) {
+	case ir.Assign:
+		if err := checkSpan(fc.prog, s.Span); err != nil {
+			return err
+		}
+
+		dstTy, err := fc.placeType(s.Dst)
+		if err != nil {
+			return err
+		}
+
+		srcTy, err := fc.operandType(s.Src)
+		if err != nil {
+			return err
+		}
+
+		if !sameType(fc.prog, dstTy, srcTy) {
+			return fmt.Errorf("assign type mismatch: dst=%d src=%d", dstTy, srcTy)
+		}
+		return nil
+
+	case ir.Load:
+		if err := checkSpan(fc.prog, s.Span); err != nil {
+			return err
+		}
+
+		srcTy, err := fc.placeType(s.Src)
+		if err != nil {
+			return err
+		}
+
+		dstTy, err := fc.defineValue(s.Dst)
+		if err != nil {
+			return err
+		}
+
+		if !sameType(fc.prog, dstTy, srcTy) {
+			return fmt.Errorf("load type mismatch: dst=%d src=%d", dstTy, srcTy)
+		}
+		return nil
+
+	case ir.Eval:
+		if err := checkSpan(fc.prog, s.Span); err != nil {
+			return err
+		}
+
+		if !validTypeID(fc.prog, s.Type) {
+			return fmt.Errorf("eval TypeID %d out of range", s.Type)
+		}
+
+		argTys := make([]ir.TypeID, len(s.Args))
+		for i, arg := range s.Args {
+			ty, err := fc.operandType(arg)
+			if err != nil {
+				return err
+			}
+			argTys[i] = ty
+		}
+
+		dstTy, err := fc.defineValue(s.Dst)
+		if err != nil {
+			return err
+		}
+
+		if !sameType(fc.prog, dstTy, s.Type) {
+			return fmt.Errorf("eval result type %d does not match Dst type %d", s.Type, dstTy)
+		}
+		return fc.checkEvalOp(s.Op, argTys, dstTy)
+
+	case ir.Call:
+		if err := checkSpan(fc.prog, s.Span); err != nil {
+			return err
+		}
+
+		if s.Callee.Kind != ir.CalleeFunc {
+			return fmt.Errorf("unsupported callee kind %q", s.Callee.Kind)
+		}
+
+		if !validFuncID(fc.prog, s.Callee.Func) {
+			return fmt.Errorf("call FuncID %d out of range", s.Callee.Func)
+		}
+
+		target := &fc.prog.Funcs[s.Callee.Func]
+		if len(s.Args) != len(target.Params) {
+			return fmt.Errorf("call to %s: got %d args, want %d", target.Name, len(s.Args), len(target.Params))
+		}
+
+		for i, arg := range s.Args {
+			argTy, err := fc.operandType(arg)
+			if err != nil {
+				return err
+			}
+			// Safe to index: checkSignature validated every callee's Params first.
+			wantTy := target.Locals[target.Params[i]].Type
+			if !sameType(fc.prog, argTy, wantTy) {
+				return fmt.Errorf("call to %s arg[%d]: type %d != %d", target.Name, i, argTy, wantTy)
+			}
+		}
+
+		if len(s.Dsts) != len(target.Results) {
+			return fmt.Errorf("call to %s: got %d dsts, want %d", target.Name, len(s.Dsts), len(target.Results))
+		}
+
+		for i, dst := range s.Dsts {
+			dstTy, err := fc.defineValue(dst)
+			if err != nil {
+				return err
+			}
+			if !sameType(fc.prog, dstTy, target.Results[i]) {
+				return fmt.Errorf("call to %s dst[%d]: type %d != %d", target.Name, i, dstTy, target.Results[i])
+			}
+		}
+		return nil
+
+	case ir.Raw:
+		if err := checkSpan(fc.prog, s.Span); err != nil {
+			return err
+		}
+		for i, b := range s.Binds {
+			if b.Name == "" {
+				return fmt.Errorf("raw bind[%d]: empty name", i)
+			}
+			if _, err := fc.operandType(b.Val); err != nil {
+				return err
+			}
+		}
+
+		_, err := fc.defineValue(s.Dst)
+		return err
+
+	case ir.Assert:
+		return fc.checkBoolCond("assert", s.Span, s.Cond)
+
+	case ir.Assume:
+		return fc.checkBoolCond("assume", s.Span, s.Cond)
+
+	case ir.Return:
+		if err := checkSpan(fc.prog, s.Span); err != nil {
+			return err
+		}
+
+		if len(s.Vals) != len(fc.fn.Results) {
+			return fmt.Errorf("return has %d values, want %d", len(s.Vals), len(fc.fn.Results))
+		}
+
+		for i, val := range s.Vals {
+			valTy, err := fc.operandType(val)
+			if err != nil {
+				return err
+			}
+			if !sameType(fc.prog, valTy, fc.fn.Results[i]) {
+				return fmt.Errorf("return[%d] type %d != %d", i, valTy, fc.fn.Results[i])
+			}
+		}
+		return nil
+
+	default:
+		return fmt.Errorf("unsupported statement %T", stmt)
+	}
+}
+
+func (fc *funcChecker) checkBoolCond(what string, sp *ir.Span, cond ir.Operand) error {
+	if err := checkSpan(fc.prog, sp); err != nil {
+		return err
+	}
+
+	condTy, err := fc.operandType(cond)
+	if err != nil {
+		return err
+	}
+
+	if !isType[ir.BoolType](fc.prog, condTy) {
+		return fmt.Errorf("%s condition must be bool, got TypeID %d", what, condTy)
+	}
+
+	return nil
+}

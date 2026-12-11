@@ -5,7 +5,7 @@ package ircheck
 import "github.com/notJoon/tminus/internal/ir"
 
 // CheckedProgram is a Program that passed ID range, operand type, call
-// signature, def before use and jump target checks. It is read only.
+// signature and def before use checks. It is read only.
 type CheckedProgram struct {
 	prog ir.Program
 }

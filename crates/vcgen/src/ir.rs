@@ -56,9 +56,7 @@ pub struct SpecPath {
 #[derive(Clone, Debug, Deserialize)]
 pub struct Origin {
     pub stmt: StmtId,
-    #[serde(default)]
     pub span: Option<Span>,
-    #[serde(default)]
     pub spec: Option<SpecPath>,
 }
 
@@ -160,7 +158,6 @@ pub struct IfaceMethod {
 #[derive(Debug, Deserialize)]
 pub struct Func {
     pub name: String,
-    #[serde(default)]
     pub recv: Option<Receiver>,
     #[serde(deserialize_with = "null_as_empty")]
     pub params: Vec<LocalId>,
@@ -173,9 +170,7 @@ pub struct Func {
     pub labels: u32,
     #[serde(deserialize_with = "null_as_empty")]
     pub body: Block,
-    #[serde(default)]
     pub span: Option<Span>,
-    #[serde(default)]
     pub hash: Option<String>,
 }
 
@@ -191,7 +186,6 @@ pub struct LocalDecl {
     pub name: String,
     #[serde(rename = "type")]
     pub ty: TypeId,
-    #[serde(default)]
     pub span: Option<Span>,
 }
 
@@ -348,7 +342,6 @@ pub enum Operand {
     Const {
         #[serde(rename = "type")]
         ty: TypeId,
-        #[serde(default)]
         int: Option<String>,
         #[serde(default)]
         bool: bool,

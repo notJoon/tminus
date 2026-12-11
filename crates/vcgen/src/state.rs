@@ -41,7 +41,7 @@ pub struct SliceHeader {
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub func: FuncId,
-    pub locals: Vec<Option<Val>>,
+    pub locals: Vec<Val>,
     pub values: Vec<Option<Val>>,
     pub call_guard: TermId,
     pub path: TermId,
