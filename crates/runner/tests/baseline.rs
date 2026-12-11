@@ -9,14 +9,35 @@ use std::time::{Duration, Instant};
 
 use flate2::read::GzDecoder;
 use runner::{CliScript, Verdict, Z3_PARAMS, check_body, split_cli_script};
-use serde_json::Value;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use vcgen::ir::Expect;
+
+#[derive(Deserialize)]
+struct Manifest {
+    z3: String,
+    z3_args: Vec<String>, // CLI flags the baseline was recorded with, -T:<secs> sets the timeout
+    suites: Vec<Suite>,
+}
+
+#[derive(Deserialize)]
+struct Suite {
+    name: String,
+    count: usize,
+}
+
+/// One entry of a suite's results.json.
+#[derive(Deserialize)]
+struct Row {
+    id: String,
+    actual: Expect, // what the Go runner observed, not the spec's `expected`
+}
 
 fn baseline_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../go2smt-baseline")
 }
 
-fn read_json(path: &Path) -> Value {
+fn read_json<T: DeserializeOwned>(path: &Path) -> T {
     let raw = fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
     serde_json::from_str(&raw).unwrap_or_else(|e| panic!("failed to parse {}: {e}", path.display()))
@@ -49,7 +70,11 @@ fn definite(verdict: &Verdict) -> Option<Expect> {
 }
 
 fn parse_expect(s: &str) -> Result<Expect, String> {
-    serde_json::from_value(Value::from(s)).map_err(|_| format!("non-definite status {s:?}"))
+    match s {
+        "sat" => Ok(Expect::Sat),
+        "unsat" => Ok(Expect::Unsat),
+        _ => Err(format!("non-definite status {s:?}")),
+    }
 }
 
 /// Runs the CLI like the Go runner: exactly one status token and a clean exit.
@@ -94,8 +119,8 @@ fn run_cli(z3_bin: &str, args: &[String], script: &str) -> Result<Expect, String
 #[ignore = "needs the local go2smt-baseline data and the Z3 CLI"]
 fn all_baseline_suites_match_results_and_cli() {
     let root = baseline_dir();
-    let manifest = read_json(&root.join("manifest.json"));
-    let expected_version = version_token(manifest["z3"].as_str().expect("manifest z3"));
+    let manifest: Manifest = read_json(&root.join("manifest.json"));
+    let expected_version = version_token(&manifest.z3);
 
     let lib_full = z3::full_version();
     assert_eq!(
@@ -116,13 +141,8 @@ fn all_baseline_suites_match_results_and_cli() {
         "Z3 CLI does not match manifest"
     );
 
-    let manifest_args: Vec<String> = manifest["z3_args"]
-        .as_array()
-        .expect("manifest z3_args")
-        .iter()
-        .map(|v| v.as_str().expect("z3_args entry").to_string())
-        .collect();
-    let timeout = manifest_args
+    let timeout = manifest
+        .z3_args
         .iter()
         .find_map(|a| a.strip_prefix("-T:"))
         .map_or(Duration::from_secs(60), |s| {
@@ -130,7 +150,7 @@ fn all_baseline_suites_match_results_and_cli() {
         });
 
     // Same solver parameters as the runner, so both sides see one configuration.
-    let mut cli_args = manifest_args.clone();
+    let mut cli_args = manifest.z3_args.clone();
     cli_args.extend(Z3_PARAMS.iter().map(|(k, v)| format!("{k}={v}")));
 
     let mut expected_total = 0;
@@ -142,18 +162,12 @@ fn all_baseline_suites_match_results_and_cli() {
         "id", "base", "cli", "libz3", "cli_ms", "libz3_ms"
     );
 
-    for suite in manifest["suites"].as_array().expect("manifest suites") {
-        let name = suite["name"].as_str().expect("suite name");
-        expected_total += suite["count"].as_u64().expect("suite count") as usize;
+    for Suite { name, count } in &manifest.suites {
+        expected_total += count;
         let dir = root.join(name);
-        for row in read_json(&dir.join("results.json"))
-            .as_array()
-            .expect("results array")
-        {
+        let rows: Vec<Row> = read_json(&dir.join("results.json"));
+        for Row { id, actual: base } in rows {
             total += 1;
-            let id = row["id"].as_str().expect("row id");
-            let base = parse_expect(row["actual"].as_str().expect("row actual"))
-                .unwrap_or_else(|e| panic!("{name}/{id}: {e}"));
             let script = read_smt2_gz(&dir.join(format!("{id}.smt2.gz")));
 
             let start = Instant::now();
@@ -167,17 +181,17 @@ fn all_baseline_suites_match_results_and_cli() {
             let lib_elapsed = start.elapsed();
             cli_time += cli_elapsed;
             lib_time += lib_elapsed;
+            let lib_definite = lib.as_ref().ok().and_then(definite);
 
             println!(
                 "{:<66} {:<6} {:<10} {:<10} {:>9.1} {:>9.1}",
                 id,
                 format!("{base:?}"),
                 format!("{:?}", cli.as_ref().ok()),
-                format!("{:?}", lib.as_ref().ok().and_then(definite)),
+                format!("{lib_definite:?}"),
                 cli_elapsed.as_secs_f64() * 1000.0,
                 lib_elapsed.as_secs_f64() * 1000.0,
             );
-            let lib_definite = lib.as_ref().ok().and_then(definite);
             if cli.as_ref().ok() != Some(&base) || lib_definite != Some(base) {
                 mismatches.push(format!(
                     "{name}/{id}: base={base:?} cli={cli:?} libz3={lib:?}"

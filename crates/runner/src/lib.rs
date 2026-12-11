@@ -70,6 +70,7 @@ pub fn split_cli_script(script: &str) -> Result<CliScript<'_>, ScriptError> {
     let mut logic = None;
     let mut body_start = 0;
     let mut check_sat = None;
+
     for (index, cmd) in Scanner::new(script).enumerate() {
         let cmd = cmd?;
         if check_sat.is_some() {
@@ -79,6 +80,7 @@ pub fn split_cli_script(script: &str) -> Result<CliScript<'_>, ScriptError> {
                 ScriptError::TrailingCommands
             });
         }
+
         match cmd.head {
             Head::SetLogic if index == 0 => {
                 logic = Some(cmd.args);
@@ -92,6 +94,7 @@ pub fn split_cli_script(script: &str) -> Result<CliScript<'_>, ScriptError> {
             }
         }
     }
+
     let end = check_sat.ok_or(ScriptError::MissingCheckSat)?;
     Ok(CliScript {
         logic,
@@ -104,12 +107,12 @@ pub fn split_cli_script(script: &str) -> Result<CliScript<'_>, ScriptError> {
 /// The timeout bounds only `check()`, unlike the CLI `-T` process limit, so overall deadlines belong to the caller.
 pub fn check_body(logic: Option<&str>, body: &str, timeout: Duration) -> Verdict {
     let body_only = Scanner::new(body).try_for_each(|cmd| {
-        let cmd = cmd?;
-        match cmd.head {
+        match cmd?.head {
             Head::Body(_) => Ok(()),
             head => Err(ScriptError::ForbiddenCommand(head.to_string())),
         }
     });
+
     if let Err(err) = body_only {
         return Verdict::Error(err.to_string());
     }
@@ -118,6 +121,7 @@ pub fn check_body(logic: Option<&str>, body: &str, timeout: Duration) -> Verdict
     for (k, v) in Z3_PARAMS {
         cfg.set_param_value(k, v);
     }
+
     // Z3 treats 0 and u32::MAX as no limit.
     cfg.set_timeout_msec(timeout.as_millis().clamp(1, u128::from(u32::MAX - 1)) as u64);
 
@@ -129,6 +133,7 @@ pub fn check_body(logic: Option<&str>, body: &str, timeout: Duration) -> Verdict
             },
             None => z3::Solver::new(),
         };
+
         // The parser applies a logic's sort rules only through `set-logic` in the text.
         let text = match logic {
             Some(l) => format!("(set-logic {l})\n{body}"),
@@ -143,10 +148,9 @@ pub fn check_body(logic: Option<&str>, body: &str, timeout: Duration) -> Verdict
             z3::SatResult::Unsat => Verdict::Unsat,
             z3::SatResult::Unknown => {
                 let reason = solver.get_reason_unknown().unwrap_or_default();
-                if reason == "timeout" {
-                    Verdict::Timeout
-                } else {
-                    Verdict::Unknown(reason)
+                match reason.as_str() {
+                    "timeout" => Verdict::Timeout,
+                    _ => Verdict::Unknown(reason),
                 }
             }
         }
