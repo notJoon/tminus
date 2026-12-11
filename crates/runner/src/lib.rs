@@ -1,6 +1,5 @@
 //! Runs an SmtQuery on Z3 and reports a SolverOutcome.
 
-use std::fmt;
 use std::time::{Duration, Instant};
 
 use smtenc::{EncoderConfig, SmtQuery};
@@ -33,34 +32,21 @@ pub struct SolverOutcome {
 }
 
 /// Rejection reason when validating or splitting an SMT-LIB2 script.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ScriptError {
+    #[error("missing top-level (check-sat)")]
     MissingCheckSat,
+    #[error("multiple top-level (check-sat) commands")]
     MultipleCheckSat,
+    #[error("(check-sat) must be the final top-level command")]
     TrailingCommands,
+    #[error("(check-sat) takes no arguments")]
     MalformedCheckSat,
+    #[error("forbidden top-level command: {0}")]
     ForbiddenCommand(String),
+    #[error("invalid SMT-LIB2 syntax: {0}")]
     Syntax(&'static str),
 }
-
-impl fmt::Display for ScriptError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ScriptError::MissingCheckSat => f.write_str("missing top-level (check-sat)"),
-            ScriptError::MultipleCheckSat => f.write_str("multiple top-level (check-sat) commands"),
-            ScriptError::TrailingCommands => {
-                f.write_str("(check-sat) must be the final top-level command")
-            }
-            ScriptError::MalformedCheckSat => f.write_str("(check-sat) takes no arguments"),
-            ScriptError::ForbiddenCommand(cmd) => {
-                write!(f, "forbidden top-level command: {cmd}")
-            }
-            ScriptError::Syntax(msg) => write!(f, "invalid SMT-LIB2 syntax: {msg}"),
-        }
-    }
-}
-
-impl std::error::Error for ScriptError {}
 
 /// Z3 parameters applied to every query. CLI comparisons pass the same pairs as `key=value`.
 pub const Z3_PARAMS: &[(&str, &str)] = &[
