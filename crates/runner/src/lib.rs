@@ -1,5 +1,6 @@
 //! Runs an SmtQuery on Z3 and reports a SolverOutcome.
 
+pub mod report;
 mod scan;
 
 use std::time::{Duration, Instant};

@@ -1,8 +1,10 @@
+use runner::report::{BuildError, ReportedObligation, SpecResult};
 use std::collections::HashSet;
 use std::env;
 use std::fs;
+use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use runner::{Verdict, run};
 use smtenc::{EncoderConfig, encode};
@@ -11,102 +13,73 @@ use vcgen::{Obligation, ObligationId, ObligationKind, Origin, generate};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
-struct SpecReport {
-    spec: String,
-    expect: &'static str,
-    verdict: String,
-    status: &'static str,
-    obligations: Vec<String>,
+fn main() -> ExitCode {
+    match verify() {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
-fn main() -> ExitCode {
-    let args: Vec<_> = env::args_os().skip(1).collect();
-    let [path] = args.as_slice() else {
-        eprintln!("usage: tminus-verify <program.json>");
-        return ExitCode::FAILURE;
-    };
-
-    let raw = match fs::read_to_string(path) {
-        Ok(s) => s,
-        Err(err) => {
-            eprintln!("read {}: {err}", path.to_string_lossy());
-            return ExitCode::FAILURE;
-        }
-    };
-    let program: Program = match serde_json::from_str(&raw) {
-        Ok(p) => p,
-        Err(err) => {
-            eprintln!("parse {}: {err}", path.to_string_lossy());
-            return ExitCode::FAILURE;
-        }
-    };
-
-    if program.specs.is_empty() {
-        eprintln!("{}: program contains no specs", path.to_string_lossy());
-        return ExitCode::FAILURE;
-    }
-
-    let mut requested_ids = HashSet::with_capacity(program.specs.len());
-    for spec in &program.specs {
-        if !requested_ids.insert(spec.id.as_str()) {
-            eprintln!("{}: duplicate spec id {}", path.to_string_lossy(), spec.id);
-            return ExitCode::FAILURE;
-        }
-    }
-
-    let mut rows = Vec::with_capacity(program.specs.len());
-    let mut all_passed = true;
-
-    for spec in &program.specs {
-        let exp_str = expect_label(spec.expect);
-        let cfg = EncoderConfig {
-            use_bounds: false,
-            check_safety: spec.check_safety,
-        };
-        let built = generate(&program, spec)
-            .map_err(|e| e.to_string())
-            .and_then(|vc| Ok((encode(&vc, cfg).map_err(|e| e.to_string())?, vc)));
-        match built {
-            Ok((query, vc)) => {
-                let outcome = run(&query, spec.expect, DEFAULT_TIMEOUT);
-                let passed = matches!(
-                    (outcome.expected, &outcome.verdict),
-                    (Expect::Sat, Verdict::Sat) | (Expect::Unsat, Verdict::Unsat)
-                );
-                if !passed {
-                    all_passed = false;
-                }
-                let obligations =
-                    format_obligations(&program.files, &vc.obligations, &outcome.obligations);
-                rows.push(SpecReport {
-                    spec: spec.id.clone(),
-                    expect: exp_str,
-                    verdict: verdict_label(&outcome.verdict),
-                    status: if passed { "pass" } else { "fail" },
-                    obligations,
-                });
+fn verify() -> Result<bool, Box<dyn std::error::Error>> {
+    let mut args = env::args_os().skip(1);
+    let mut paths = Vec::new();
+    let mut json = None;
+    let mut timeout = DEFAULT_TIMEOUT;
+    while let Some(arg) = args.next() {
+        if arg == "--json" {
+            json = Some(PathBuf::from(args.next().ok_or("--json requires a path")?));
+        } else if arg == "--timeout" {
+            let seconds = args
+                .next()
+                .ok_or("--timeout requires seconds")?
+                .to_string_lossy()
+                .parse()?;
+            if seconds == 0 {
+                return Err("--timeout must be positive".into());
             }
-            Err(err) => {
-                eprintln!("{}: {err}", spec.id);
-                all_passed = false;
-                rows.push(SpecReport {
-                    spec: spec.id.clone(),
-                    expect: exp_str,
-                    verdict: "error".to_owned(),
-                    status: "fail",
-                    obligations: Vec::new(),
-                });
-            }
+            timeout = Duration::from_secs(seconds);
+        } else {
+            paths.push(PathBuf::from(arg));
         }
     }
-
-    let spec_w = rows
+    if paths.is_empty() {
+        return Err(
+            "usage: tminus-verify [--json path] [--timeout seconds] <program.json>...".into(),
+        );
+    }
+    let mut requested_ids = HashSet::new();
+    let mut results = Vec::new();
+    let mut rows = Vec::new();
+    for path in paths {
+        let raw = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        let program: Program =
+            serde_json::from_slice(&raw).map_err(|e| format!("parse {}: {e}", path.display()))?;
+        if program.specs.is_empty() {
+            return Err(format!("{}: program contains no specs", path.display()).into());
+        }
+        for spec in &program.specs {
+            if !requested_ids.insert(spec.id.clone()) {
+                return Err(format!("{}: duplicate spec id {}", path.display(), spec.id).into());
+            }
+            let (result, lines) = verify_spec(&program, spec, timeout);
+            rows.push(lines);
+            results.push(result);
+        }
+    }
+    if let Some(path) = json {
+        fs::write(path, serde_json::to_vec_pretty(&results)?)?;
+    }
+    let spec_w = results
         .iter()
-        .map(|r| r.spec.len())
+        .map(|r| r.id.len())
         .max()
         .unwrap_or(4)
         .max("spec".len());
-    let verdict_w = rows
+    let verdict_w = results
         .iter()
         .map(|r| r.verdict.len())
         .max()
@@ -117,21 +90,89 @@ fn main() -> ExitCode {
         "{:<spec_w$}  {:<6}  {:<verdict_w$}  pass/fail",
         "spec", "expect", "verdict"
     );
-    for row in &rows {
+    for (row, lines) in results.iter().zip(rows) {
         println!(
             "{:<spec_w$}  {:<6}  {:<verdict_w$}  {}",
-            row.spec, row.expect, row.verdict, row.status
+            row.id,
+            row.expect,
+            row.verdict,
+            if row.expect == row.verdict {
+                "pass"
+            } else {
+                "fail"
+            }
         );
-        for ob_line in &row.obligations {
+        for ob_line in lines {
             println!("  {ob_line}");
         }
     }
 
-    if all_passed {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
+    Ok(results.iter().all(|r| r.expect == r.verdict))
+}
+
+fn verify_spec(
+    program: &Program,
+    spec: &vcgen::ir::Spec,
+    timeout: Duration,
+) -> (SpecResult, Vec<String>) {
+    let start = Instant::now();
+    let expect = expect_label(spec.expect);
+    let mut result = SpecResult {
+        id: spec.id.clone(),
+        expect: expect.into(),
+        verdict: "error".into(),
+        elapsed_ms: 0,
+        check_safety: spec.check_safety,
+        obligations: vec![],
+        error: None,
+    };
+    let mut lines = Vec::new();
+    match generate(program, spec) {
+        Err(e) => {
+            result.error = Some(BuildError {
+                stage: "vc".into(),
+                message: e.to_string(),
+            })
+        }
+        Ok(vc) => {
+            let cfg = EncoderConfig {
+                use_bounds: false,
+                check_safety: spec.check_safety,
+            };
+            let mut included = Vec::new();
+            match encode(&vc, cfg) {
+                Err(e) => {
+                    result.error = Some(BuildError {
+                        stage: "encode".into(),
+                        message: e.to_string(),
+                    })
+                }
+                Ok(query) => {
+                    let outcome = run(&query, spec.expect, timeout);
+                    result.verdict = verdict_label(&outcome.verdict);
+                    included = outcome.obligations;
+                    lines = format_obligations(&program.files, &vc.obligations, &included);
+                }
+            }
+            for (i, ob) in vc.obligations.iter().enumerate() {
+                let span = ob.origin.span;
+                result.obligations.push(ReportedObligation {
+                    kind: obligation_kind_label(ob.kind).into(),
+                    path: span
+                        .and_then(|s| program.files.get(s.file.0 as usize))
+                        .map(|f| f.path.clone()),
+                    line: span.map(|s| s.line),
+                    col: span.map(|s| s.col),
+                    included: included.contains(&ObligationId(i as u32)),
+                });
+            }
+        }
     }
+    if let Some(err) = &result.error {
+        eprintln!("{}: {}", spec.id, err.message)
+    }
+    result.elapsed_ms = start.elapsed().as_millis();
+    (result, lines)
 }
 
 fn format_obligations(

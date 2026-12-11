@@ -32,3 +32,6 @@ for spec in testdata/*/*.spec.json; do
   cargo run -q -p runner --bin tminus-verify -- "$out"
 done
 """
+
+[tasks.migrate]
+run = "python3 scripts/migrate.py"
