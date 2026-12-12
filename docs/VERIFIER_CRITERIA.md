@@ -1,0 +1,151 @@
+# What this tool has to satisfy to be called done
+
+A verifier earns trust by being honest about its own limits, not by printing
+`unsat` often. These are the criteria a feature, and eventually the tool, is
+held against. Each one names how it is checked, so "done" is a command and not
+an opinion.
+
+Three tiers. L0 is a gate on every change. L1 is a gate on calling a feature
+finished. L2 is the bar for calling the tool useful to someone other than its
+author.
+
+## L0 — never lie quietly
+
+A wrong answer is recoverable. An answer that looks right while resting on
+something the tool skipped is not.
+
+1. **No silent skips.** A construct the lowerer does not support is an error
+   carrying a source position and the construct's name. It is never omitted
+   from the lowered IR. *Check:* a rejection test per construct asserting both
+   the position and the reason appear.
+2. **No silent drops in the spec.** A spec naming something that does not
+   resolve — a function, a field path, a contract key, a declaration — is a
+   spec error. It never degrades into a weaker query. *Check:* a rejection
+   test per spec field, with a typo and with a wrong path.
+3. **Every assumption reaches the verdict.** Whenever a result depends on an
+   abstracted call, a recursion cutoff, an interface summary, or any other
+   bound, the verdict is reported as conditional and the assumed sites are
+   listed. This holds for `sat` as much as for `unsat`: an unconstrained
+   abstract result can manufacture a counterexample that matches no real
+   execution. *Check:* a pair of specs differing only in whether a callee is
+   abstracted, asserting the flag and the listed sites.
+4. **Bounds are obligations, not silence.** Exhausting loop fuel, recursion
+   depth, or an implementor cap produces either an obligation or a reported
+   assumption. A bound that is reached and not mentioned is a defect. *Check:*
+   a spec whose loop needs more fuel than it is given must not come back a
+   clean `unsat`.
+5. **`unknown` and `timeout` are not `unsat`.** They are distinct verdicts and
+   a suite that expects `unsat` fails on them. *Check:* a spec run under a
+   very short timeout.
+
+## L1 — the tool is not the thing being trusted
+
+Every mechanism needs an oracle that is not the mechanism itself.
+
+6. **Both directions, per feature.** A correct postcondition returns `unsat`
+   and a deliberately wrong one returns `sat`. A feature with only `unsat`
+   tests is untested: a verifier that proves everything is indistinguishable
+   from one that proves nothing. *Check:* paired specs in `testdata/<suite>`.
+7. **Agreement with real execution.** For fixtures that can run, a native Go
+   execution of the same inputs agrees with the verifier about the result and
+   about whether it traps. *Check:* the oracle suites under
+   `internal/semantics/`.
+8. **Mutation sensitivity.** Mutating the function under verification makes at
+   least one spec fail. A suite that survives a mutated target is pinning
+   nothing. *Check:* not automated yet — see the gaps below.
+9. **Vacuity.** A spec whose preconditions cannot be satisfied is reported as
+   vacuous, not as `unsat`. Everything is provable about an unreachable state.
+   *Check:* not implemented yet — see the gaps below.
+10. **Determinism.** The same inputs produce the same verdict, the same
+    obligation count and byte-identical lowered IR. *Check:* existing fixtures
+    are compared byte for byte on every change.
+11. **A pinned solver.** Verdicts are produced against a known solver version,
+    because solver behaviour differs in ways that change results. *Check:* CI
+    pins Z3 rather than taking the runner image's.
+12. **No performance regression without a reason.** A change that slows the
+    existing suites is reported with measurements, not discovered later.
+    *Check:* per-suite solver time before and after, with the method stated.
+
+## L2 — useful to someone who did not write it
+
+13. **Verifies code in place.** A property is checked against the original
+    package, not a copy edited until it lowers. Extracting code to make it
+    verifiable moves the thing being verified. *Check:* a spec whose
+    `package_dir` is an unmodified third-party package.
+14. **States what it did not check.** The result distinguishes obligations that
+    reached the query from those that did not, and names specs it skipped.
+    A verdict without that scope is not reviewable.
+15. **Counterexamples are interpretable.** A `sat` identifies which obligation
+    failed and where, with enough of the model to see why. *Check:* partially
+    met — see the gaps below.
+16. **Finds a defect nobody pointed it at.** The tool produces a counterexample
+    for a real defect in code it was not told was broken. Confirming a known
+    bug is a regression test; finding an unknown one is the capability.
+    *Check:* not met yet. This is the open milestone.
+
+## Where the tool stands against this
+
+Met: 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14.
+
+Gaps, each worth its own issue:
+
+- **8, mutation sensitivity.** Nothing stops a suite from passing against a
+  broken target. The cheap version is a task that applies a small set of
+  mutations to a fixture and requires a verdict to flip.
+- **9, vacuity.** Unsatisfiable preconditions currently yield `unsat`, which
+  reads as a proof. The solver can answer this directly by checking the
+  assumptions alone before the obligations.
+- **15, interpretable counterexamples.** A `sat` names the failing obligation
+  and its position but carries no model, so diagnosing it means re-running the
+  query by hand.
+- **16, independent discovery.** Every defect found in this project so far came
+  from reading code or from differential enumeration, not from the verifier.
+  Reaching this needs enough of the language supported that a real decision
+  function lowers, which is what the interface, string and heap work is for.
+
+## How much of this a machine can decide
+
+Fourteen of the sixteen are checkable by running something. Grouping them by
+the mechanism matters more than the count, because one checker covers several.
+
+**Invariants over the result JSON.** Criteria 3, 4, 5, 9, 14 and 15 are all
+assertions about a report, not about any one feature: assumptions present
+implies the verdict is marked conditional; a bound that was reached appears
+somewhere; `timeout` and `unknown` never satisfy an `unsat` expectation; a
+vacuous spec is labelled; the included and excluded obligation counts add up;
+a `sat` carries a model. One checker reading every suite's report enforces all
+six, and each new suite is covered the day it is added.
+
+**Conventions over `testdata`.** Criterion 6 is a naming rule: every
+`<name>_correct` has a `<name>_wrong` sibling with the opposite expectation.
+Criterion 2 is a coverage rule: every field of the spec struct appears in the
+rejection table, which reflection can verify, so a new spec field cannot be
+added without a test for rejecting a bad value in it. Criterion 1 is the weaker
+sibling — a rejection test per construct, with a lint that error paths in the
+lowerer carry a position.
+
+**Repeat and compare.** Criterion 10 is lowering twice and diffing bytes, plus
+the golden IR comparison already run on every change. Criterion 11 is asserting
+the solver version equals the pinned one, so a drift fails loudly instead of
+changing verdicts quietly.
+
+**On demand, not per commit.** Criterion 8 needs a mutation run over a fixture,
+which is too slow for every push. Criterion 13 needs an unmodified third-party
+package, which CI has no copy of. Both belong in tasks someone runs
+deliberately, with their results recorded.
+
+**Reported, not gated.** Criterion 12 is measurable but wall time on a shared
+runner is noisy enough that a threshold would either miss regressions or fire
+on nothing. Obligation count and query size are the stable numbers to gate on;
+timing is reported alongside and read by a person.
+
+**Not a check.** Criterion 16 is a milestone. No test can assert that the tool
+found something nobody knew about; the evidence is a counterexample and the
+issue it gets filed as.
+
+## What these criteria deliberately do not require
+
+Completeness. A bounded verifier that reports its bounds honestly is useful; one
+that hides them to look complete is not. An `unsat` here means "no
+counterexample within the stated bounds and assumptions", and every criterion
+above exists to keep that sentence true and visible.
