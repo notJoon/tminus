@@ -98,7 +98,15 @@ func (fc *funcChecker) operandType(op ir.Operand) (ir.TypeID, error) {
 		if !validTypeID(fc.prog, v.Type) {
 			return 0, fmt.Errorf("Const TypeID %d out of range", v.Type)
 		}
-		switch fc.underlying(v.Type).(type) {
+		base := fc.underlying(v.Type)
+		if _, str := base.(ir.StringType); str {
+			if v.Int != nil || v.Bool {
+				return 0, errors.New("numeric or boolean literal on string Const")
+			}
+		} else if v.StringHex != "" {
+			return 0, errors.New("string literal on non-string Const")
+		}
+		switch base.(type) {
 		case ir.IntType:
 			if v.Bool {
 				return 0, errors.New("bool literal on int Const")
@@ -437,8 +445,9 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		}
 		_, array := base.(ir.ArrayType)
 		_, integer := base.(ir.IntType)
+		_, str := base.(ir.StringType)
 		_, structure := base.(ir.StructType)
-		if !array && !integer && !boolean && !structure {
+		if !array && !integer && !boolean && !str && !structure {
 			return fmt.Errorf("unsupported choose destination TypeID %d", dstTy)
 		}
 		if s.MaxCap != 0 {

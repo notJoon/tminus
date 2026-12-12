@@ -36,6 +36,7 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 		bodies: map[types.Object]bool{},
 		nodes:  make(map[types.Object]ast.Node),
 	}
+	constExprs := map[types.Object]ast.Expr{}
 	var initFuncs []types.Object
 	for _, file := range pkg.Files {
 		for _, decl := range file.Decls {
@@ -47,11 +48,20 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 					initFuncs = append(initFuncs, obj)
 				}
 			case *ast.GenDecl:
+				var constValues []ast.Expr
 				for _, s := range d.Specs {
 					switch s := s.(type) {
 					case *ast.TypeSpec:
 						result.nodes[pkg.Info.Defs[s.Name]] = s
 					case *ast.ValueSpec:
+						if d.Tok == token.CONST {
+							if len(s.Values) > 0 {
+								constValues = s.Values
+							}
+							for i, name := range s.Names {
+								constExprs[pkg.Info.Defs[name]] = constValues[i]
+							}
+						}
 						if d.Tok == token.VAR {
 							for _, name := range s.Names {
 								result.nodes[pkg.Info.Defs[name]] = s.Type
@@ -69,6 +79,27 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 		}
 	}
 	all := make(map[types.Object]bool)
+	// Inspect the source of folded constants without selecting code or types for them.
+	var checkFolded func(ast.Expr) error
+	checkFolded = func(expr ast.Expr) error {
+		var err error
+		ast.Inspect(expr, func(n ast.Node) bool {
+			if err != nil {
+				return false
+			}
+			if id, ok := n.(*ast.Ident); ok {
+				obj := pkg.Info.Uses[id]
+				if rhs := constExprs[obj]; rhs != nil {
+					delete(constExprs, obj)
+					err = checkFolded(rhs)
+					return false
+				}
+			}
+			err = stringOperation(pkg, n)
+			return err == nil
+		})
+		return err
+	}
 	var externs map[string]bool
 	// Track seen declarations per spec so a skip_init spec does not suppress
 	// package init functions for a later spec that touches the same global.
@@ -116,8 +147,16 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 				return
 			}
 			ast.Inspect(node, func(n ast.Node) bool {
+				if inspectErr != nil {
+					return false
+				}
+				if err := stringOperation(pkg, n); err != nil {
+					inspectErr = err
+					return false
+				}
 				if e, ok := n.(ast.Expr); ok {
 					if tv := pkg.Info.Types[e]; tv.Value != nil {
+						inspectErr = checkFolded(e)
 						// Named and Alias types both expose their declaration.
 						if t, ok := tv.Type.(interface{ Obj() *types.TypeName }); ok {
 							visit(t.Obj())
@@ -131,6 +170,9 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 				case *ast.IfStmt:
 					if v := pkg.Info.Types[n.Cond].Value; v != nil {
 						inspect(n.Init)
+						if inspectErr == nil {
+							inspectErr = checkFolded(n.Cond)
+						}
 						if constant.BoolVal(v) {
 							inspect(n.Body)
 						} else {
@@ -288,9 +330,60 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 	return result, nil
 }
 
+func stringOperation(pkg *frontend.TypedPackage, node ast.Node) error {
+	var operand ast.Expr
+	var op string
+	switch n := node.(type) {
+	case *ast.BinaryExpr:
+		if n.Op != token.EQL && n.Op != token.NEQ {
+			operand, op = n.X, n.Op.String()
+		}
+	case *ast.AssignStmt:
+		if n.Tok == token.ADD_ASSIGN {
+			operand, op = n.Lhs[0], "+="
+		}
+	case *ast.IndexExpr:
+		operand, op = n.X, "index"
+	case *ast.SliceExpr:
+		operand, op = n.X, "slice"
+	case *ast.RangeStmt:
+		operand, op = n.X, "range"
+	case *ast.CallExpr:
+		switch builtinName(pkg.Info, n.Fun) {
+		case "len":
+			operand, op = n.Args[0], "len"
+		case "copy":
+			if len(n.Args) == 2 {
+				operand, op = n.Args[1], "copy"
+			}
+		}
+		if pkg.Info.Types[n.Fun].IsType() && len(n.Args) == 1 {
+			src, dst := isString(pkg.Info.TypeOf(n.Args[0])), isString(pkg.Info.TypeOf(n))
+			if src != dst {
+				return fmt.Errorf("%s: unsupported string conversion: only equality is modeled", pkg.Fset.Position(n.Pos()))
+			}
+		}
+	}
+	if operand != nil && isString(pkg.Info.TypeOf(operand)) {
+		return fmt.Errorf("%s: unsupported string %s: only equality is modeled", pkg.Fset.Position(node.Pos()), op)
+	}
+	return nil
+}
+
+func isString(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsString != 0
+}
+
 func checkPanicArgument(pkg *frontend.TypedPackage, arg ast.Expr) error {
 	var err error
 	ast.Inspect(arg, func(n ast.Node) bool {
+		if err == nil {
+			err = stringOperation(pkg, n)
+		}
 		call, ok := n.(*ast.CallExpr)
 		if !ok || err != nil {
 			return err == nil

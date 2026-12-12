@@ -35,6 +35,27 @@ skipped step sees the state at the panic.
   The value can be a declared variable of matching type or an in-range
   decimal integer. Writing through nil creates a safety obligation.
 
+### String values
+
+A decl such as `{"name":"path","type":"string"}` introduces a symbolic Go
+string. Named string types use the same uninterpreted SMT sort, `Str`.
+Go code can compare strings with `==` and `!=`. Symbolic strings can also
+take values outside the set of literals mentioned in the query.
+
+In preconditions and postconditions, write `(= pre_path "home")` or
+`(distinct post_entry.Name "")`. Double an embedded quote as in
+`"a""b"`. The literal denotes the UTF-8 bytes of the text after JSON
+decoding. Backslashes are ordinary bytes at the SMT layer. In the JSON
+file, for example, write `"preconditions": ["(= pre_path \"home\")"]`.
+Go and spec literals with identical bytes share a value. Distinct byte
+sequences denote distinct values. The empty literal is the Go zero value.
+
+Step arguments and `field_value` also accept double-quoted Go string
+literals, including Go byte escapes. Use `observe` to bind an individual
+string field. Whole-struct SMT snapshots use integer arrays and cannot
+represent string fields. String length, ordering, concatenation, indexing,
+slicing and range iteration are unsupported.
+
 ### Call boundaries
 
 The frontend type-checks the target package with Go export data from

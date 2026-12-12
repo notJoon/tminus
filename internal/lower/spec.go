@@ -1,9 +1,12 @@
 package lower
 
 import (
+	"encoding/hex"
 	"fmt"
 	"math/big"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -97,7 +100,7 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 	if spec.Outcome == "panics" {
 		posts = append(slices.Clip(posts), "post_panicked")
 	}
-	if slices.ContainsFunc(posts, func(s string) bool { return strings.Contains(s, "post_panicked") }) {
+	if symbols(posts)["post_panicked"] {
 		ty := l.intern(ir.BoolType{})
 		dst := sb.allocValue(ty)
 		sb.emit(ir.Eval{Origin: sb.specOrigin("outcome"), Op: ir.OpPanicked, Dst: dst, Type: ty, Args: []ir.Operand{}})
@@ -258,9 +261,16 @@ func (sb *specBuilder) stepOperand(field, source, raw string, wantTy ir.TypeID) 
 		}
 		return sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local}), nil
 	}
+	if _, ok := sb.l.baseType(wantTy).(ir.StringType); ok && strings.HasPrefix(raw, `"`) {
+		s, err := strconv.Unquote(raw)
+		if err != nil {
+			return nil, fmt.Errorf("spec %s %s: %w", sb.spec.ID, source, err)
+		}
+		return ir.Const{Type: wantTy, StringHex: hex.EncodeToString([]byte(s))}, nil
+	}
 	n, ok := parseDecimalInt(raw)
 	if !ok {
-		return nil, fmt.Errorf("spec %s %s: %q is not a declared variable or integer literal",
+		return nil, fmt.Errorf("spec %s %s: %q is not a declared variable or a supported literal",
 			sb.spec.ID, source, raw)
 	}
 	intTy, ok := sb.l.baseType(wantTy).(ir.IntType)
@@ -308,7 +318,7 @@ func (sb *specBuilder) bindObserved(label string) error {
 			return fmt.Errorf("spec %s %s: %w", sb.spec.ID, field, err)
 		}
 		switch sb.l.baseType(p.ty).(type) {
-		case ir.IntType, ir.BoolType, ir.PointerType, ir.ArrayType:
+		case ir.IntType, ir.BoolType, ir.StringType, ir.PointerType, ir.ArrayType:
 		default:
 			return fmt.Errorf("spec %s %s: unsupported observed field type", sb.spec.ID, field)
 		}
@@ -341,7 +351,9 @@ func (sb *specBuilder) snapshot(label string) error {
 		name := label + "_" + d.Name
 		slot := sb.decls[d.Name]
 		// Keep legacy harnesses compact when only step results are referenced.
-		if _, ptr := sb.l.prog.Types[slot.ty].(ir.PointerType); label == "post" && !ptr && (sb.returns[d.Name] || !slices.ContainsFunc(sb.spec.Postconditions, func(text string) bool { return strings.Contains(text, name) })) {
+		if _, ptr := sb.l.prog.Types[slot.ty].(ir.PointerType); label == "post" && !ptr && (sb.returns[d.Name] || !slices.ContainsFunc(sb.spec.Postconditions, func(text string) bool {
+			return strings.Contains(replaceStringLiterals(text, func(string) string { return " " }), name)
+		})) {
 			continue
 		}
 		val := sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local})
@@ -352,13 +364,42 @@ func (sb *specBuilder) snapshot(label string) error {
 	return sb.bindObserved(label)
 }
 
+// SMT-LIB doubles embedded quotes. A quoted symbol may itself contain quotes.
+var quotedSMT = regexp.MustCompile(`"([^"]|"")*"|\|[^|]*\|`)
+
+func replaceStringLiterals(text string, replace func(string) string) string {
+	if !strings.Contains(text, `"`) {
+		return text
+	}
+	return quotedSMT.ReplaceAllStringFunc(text, func(token string) string {
+		if token[0] == '|' {
+			return token
+		}
+		return replace(strings.ReplaceAll(token[1:len(token)-1], `""`, `"`))
+	})
+}
+
 // lowerConds lowers raw spec conditions to Raw followed by the statement wrap builds.
 func (sb *specBuilder) lowerConds(kind string, conds []string, binds []ir.Bind, wrap func(ir.Origin, ir.Operand) ir.Stmt) {
 	boolTy := sb.l.intern(ir.BoolType{})
 	for j, text := range conds {
 		field := fmt.Sprintf("%s[%d]", kind, j)
 		dst := sb.allocValue(boolTy)
-		raw := ir.Raw{Origin: sb.specOrigin(field), Dst: dst, Text: text, Binds: binds}
+		local := slices.Clip(binds)
+		seen := map[string]bool{}
+		text = replaceStringLiterals(text, func(value string) string {
+			literal := hex.EncodeToString([]byte(value))
+			name := "$str_" + literal
+			for strings.Contains(text, name) {
+				name += "$"
+			}
+			if !seen[name] {
+				local = append(local, ir.Bind{Name: name, Val: ir.Const{Type: sb.l.intern(ir.StringType{}), StringHex: literal}})
+				seen[name] = true
+			}
+			return " " + name + " "
+		})
+		raw := ir.Raw{Origin: sb.specOrigin(field), Dst: dst, Text: text, Binds: local}
 		sb.emit(raw, wrap(sb.specOrigin(field), ir.Value{ID: dst}))
 	}
 }
@@ -368,6 +409,7 @@ func symbols(groups ...[]string) map[string]bool {
 	names := map[string]bool{}
 	for _, exprs := range groups {
 		for _, expr := range exprs {
+			expr = replaceStringLiterals(expr, func(string) string { return " " })
 			for _, word := range strings.FieldsFunc(expr, func(r rune) bool { return unicode.IsSpace(r) || r == '(' || r == ')' || r == '|' }) {
 				names[word] = true
 			}

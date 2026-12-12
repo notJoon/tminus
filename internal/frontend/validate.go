@@ -3,6 +3,7 @@ package frontend
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -36,6 +37,14 @@ func validateSMTIdent(name string) error {
 		}
 	}
 	return nil
+}
+
+func validateStepValue(expr string) error {
+	if strings.HasPrefix(expr, `"`) {
+		_, err := strconv.Unquote(expr)
+		return err
+	}
+	return validateSMTExpr(expr)
 }
 
 func validateSMTExpr(expr string) error {
@@ -304,7 +313,11 @@ func validateSpec(vs *VerificationSpec) error {
 			{"field_value", st.FieldValue},
 		} {
 			if f.expr != "" {
-				if err := validateSMTExpr(f.expr); err != nil {
+				validate := validateSMTExpr
+				if f.name == "field_value" {
+					validate = validateStepValue
+				}
+				if err := validate(f.expr); err != nil {
 					return fmt.Errorf("spec %s steps[%d].%s: %w", vs.ID, i, f.name, err)
 				}
 			}
@@ -313,7 +326,7 @@ func validateSpec(vs *VerificationSpec) error {
 			if seenDecls[arg] {
 				continue
 			}
-			if err := validateSMTExpr(arg); err != nil {
+			if err := validateStepValue(arg); err != nil {
 				return fmt.Errorf("spec %s steps[%d].args[%d]: %w", vs.ID, i, j, err)
 			}
 		}

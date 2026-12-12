@@ -1,6 +1,7 @@
 package lower
 
 import (
+	"encoding/hex"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -169,6 +170,8 @@ func (fb *funcBuilder) constOperand(tyID ir.TypeID, val constant.Value) (ir.Oper
 		default:
 			return nil, fmt.Errorf("unexpected constant representation %T", raw)
 		}
+	case ir.StringType:
+		return ir.Const{Type: tyID, StringHex: hex.EncodeToString([]byte(constant.StringVal(val)))}, nil
 	case ir.BoolType:
 		if val.Kind() != constant.Bool {
 			return nil, fmt.Errorf("non-bool constant %s", val)
@@ -421,7 +424,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		if err != nil {
 			return nil, err
 		}
-		if _, ok := fb.l.baseType(ty).(ir.IntType); !ok {
+		if _, ok := fb.l.baseType(ty).(ir.IntType); !ok && !isString(info.TypeOf(c)) {
 			return nil, fmt.Errorf("%s: unsupported conversion", fb.l.pos(c))
 		}
 		return []ir.Operand{fb.emitEval(c, ir.OpConvert, ty, v)}, nil

@@ -15,6 +15,8 @@ type IntType struct {
 
 type BoolType struct{}
 
+type StringType struct{}
+
 type ArrayType struct {
 	Len  int64  `json:"len"`
 	Elem TypeID `json:"elem"`
@@ -66,6 +68,7 @@ type ExternalType struct {
 }
 
 func (IntType) isType()       {}
+func (StringType) isType()    {}
 func (BoolType) isType()      {}
 func (ArrayType) isType()     {}
 func (SliceType) isType()     {}

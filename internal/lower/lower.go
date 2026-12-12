@@ -230,6 +230,9 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 		}
 		return l.intern(ir.PointerType{Elem: elem}), nil
 	case *types.Basic:
+		if t.Info()&types.IsString != 0 {
+			return l.intern(ir.StringType{}), nil
+		}
 		if t.Kind() == types.Bool {
 			return l.intern(ir.BoolType{}), nil
 		}

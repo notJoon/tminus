@@ -231,8 +231,17 @@ func TestLowerRejectsUnsupportedSpecFeatures(t *testing.T) {
 	}
 }
 
-func TestUnsupportedControlFlowHasPosition(t *testing.T) {
+func TestUnsupportedOperationsHavePosition(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"string_less", `s:=""; _ = s < "x"`, "unsupported string <:"},
+		{"string_greater", `s:=""; _ = s > "x"`, "unsupported string >:"},
+		{"string_concat", `s:=""; s += "x"`, "unsupported string +=:"},
+		{"string_fold", `if ("a"+"b") == "ab" { return 1 }`, "unsupported string +:"},
+		{"string_const_chain", `_ = size`, "unsupported string len:"},
+		{"string_len", `return len("x")`, "unsupported string len:"},
+		{"string_index", `s:="x"; return int(s[0])`, "unsupported string index:"},
+		{"string_range", `for range "a" {}`, "unsupported string range:"},
+		{"string_slice", `s:="x"; _ = s[:]`, "unsupported string slice:"},
 		{"backward", "L: if x>0 {goto L}", "backward goto"},
 		{"enter_block", "goto L; if x>0 {L: x++}", "jumps into block"},
 		{"loop_variable_address", "for i:=0;i<3;i++ { p:=&i; x+=*p }", "address of loop variable i"},
@@ -247,6 +256,11 @@ func TestUnsupportedControlFlowHasPosition(t *testing.T) {
 				t.Fatal(err)
 			}
 			src := "package fixture\nfunc F(x int) int {\n" + tc.body + "\nreturn x\n}"
+			line := "f.go:3:"
+			if tc.name == "string_const_chain" {
+				src += "\nconst size = folded\nconst folded = len(\"x\")"
+				line = "f.go:7:"
+			}
 			if err := os.WriteFile(filepath.Join(dir, "f.go"), []byte(src), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -255,7 +269,7 @@ func TestUnsupportedControlFlowHasPosition(t *testing.T) {
 				spec := frontend.VerificationSpec{ID: "reject", Decls: []frontend.DeclSpec{{Name: "x", Type: "int"}}, Steps: []frontend.CallStep{{Call: "F", Args: []string{"x"}, Returns: []string{"r"}}}, Postconditions: []string{"true"}}
 				_, err = lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
 			}
-			if err == nil || !strings.Contains(err.Error(), "f.go:3:") || !strings.Contains(err.Error(), tc.want) {
+			if err == nil || !strings.Contains(err.Error(), line) || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v", err)
 			}
 		})

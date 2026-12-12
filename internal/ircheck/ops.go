@@ -42,6 +42,11 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 			return fmt.Errorf("invalid array slice types")
 		}
 	case ir.OpConvert:
+		if _, ok := fc.underlying(dst).(ir.StringType); ok {
+			if _, ok := fc.underlying(args[0]).(ir.StringType); ok {
+				return nil
+			}
+		}
 		if !isInt(args[0]) || !isInt(dst) {
 			return fmt.Errorf("convert requires integers")
 		}
@@ -104,6 +109,8 @@ func sameType(p *ir.Program, a, b ir.TypeID) bool {
 	case ir.IntType:
 		tb, ok := p.Types[b].(ir.IntType)
 		return ok && ta == tb
+	case ir.StringType:
+		return isType[ir.StringType](p, b)
 	case ir.BoolType:
 		_, ok := p.Types[b].(ir.BoolType)
 		return ok
