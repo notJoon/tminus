@@ -384,3 +384,17 @@ func TestLowerStepIntLiterals(t *testing.T) {
 		})
 	}
 }
+
+func TestInvalidObservations(t *testing.T) {
+	pkg, err := frontend.Load("../../testdata/structs", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"m.Inner.Bytes[i]", "m.Inner.Bytes[2]", "m.Inner.Missing", "missing.X"} {
+		spec := frontend.VerificationSpec{ID: "invalid", Decls: []frontend.DeclSpec{{Name: "m", Type: "Links"}, {Name: "i", Type: "int"}}, Observe: []string{path}, Postconditions: []string{"true"}}
+		_, err := lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+		if err == nil || !strings.Contains(err.Error(), "observe[0]") {
+			t.Errorf("%s: got %v", path, err)
+		}
+	}
+}

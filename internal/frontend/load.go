@@ -87,6 +87,15 @@ func load(dir string, files []string, root string) (*TypedPackage, error) {
 		for _, e := range entries {
 			name := e.Name()
 			if !e.IsDir() && isPackageSourceFile(name) {
+				if filepath.Ext(name) == ".go" {
+					match, err := build.Default.MatchFile(dir, name)
+					if err != nil {
+						return nil, err
+					}
+					if !match {
+						continue
+					}
+				}
 				names = append(names, name)
 			}
 		}

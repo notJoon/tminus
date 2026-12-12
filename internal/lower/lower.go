@@ -154,20 +154,33 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 	switch t := types.Unalias(types.Default(t)).(type) {
 	case *types.Named:
 		if id, ok := l.named[t.Obj()]; ok {
+			if id < 0 {
+				// Reserve a forward reference only for recursive declarations.
+				id = ir.TypeID(len(l.prog.Types))
+				l.prog.Types = append(l.prog.Types, nil)
+				l.named[t.Obj()] = id
+			}
 			return id, nil
 		}
 		switch t.Underlying().(type) {
-		case *types.Array, *types.Slice, *types.Struct, *types.Basic:
+		case *types.Array, *types.Slice, *types.Basic, *types.Struct:
 		default:
 			return 0, fmt.Errorf("unsupported named type %s", t)
 		}
+		l.named[t.Obj()] = -1
 		base, err := l.lowerType(t.Underlying())
 		if err != nil {
 			return 0, err
 		}
-		id := ir.TypeID(len(l.prog.Types))
-		l.prog.Types = append(l.prog.Types, ir.NamedType{Name: t.Obj().Name(), Underlying: base})
-		l.named[t.Obj()] = id
+		named := ir.NamedType{Name: t.Obj().Name(), Underlying: base}
+		id := l.named[t.Obj()]
+		if id < 0 {
+			id = ir.TypeID(len(l.prog.Types))
+			l.prog.Types = append(l.prog.Types, named)
+			l.named[t.Obj()] = id
+		} else {
+			l.prog.Types[id] = named
+		}
 		return id, nil
 	case *types.Struct:
 		for other, id := range l.structs {
@@ -178,7 +191,9 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 		fields := make([]ir.Field, t.NumFields())
 		for i := range t.NumFields() {
 			f := t.Field(i)
-			if _, ok := types.Unalias(f.Type()).(*types.Basic); !ok {
+			switch f.Type().Underlying().(type) {
+			case *types.Basic, *types.Array, *types.Struct, *types.Pointer:
+			default:
 				return 0, fmt.Errorf("unsupported struct field %s", f)
 			}
 			id, err := l.lowerType(f.Type())
@@ -192,7 +207,7 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 		l.structs[t] = id
 		return id, nil
 	case *types.Array:
-		if _, ok := types.Unalias(t.Elem()).(*types.Basic); !ok {
+		if _, ok := t.Elem().Underlying().(*types.Basic); !ok {
 			return 0, fmt.Errorf("unsupported array element type %s", t.Elem())
 		}
 		elem, err := l.lowerType(t.Elem())
@@ -201,7 +216,7 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 		}
 		return l.intern(ir.ArrayType{Len: t.Len(), Elem: elem}), nil
 	case *types.Slice:
-		if _, ok := types.Unalias(t.Elem()).(*types.Basic); !ok {
+		if _, ok := t.Elem().Underlying().(*types.Basic); !ok {
 			return 0, fmt.Errorf("unsupported slice element type %s", t.Elem())
 		}
 		elem, err := l.lowerType(t.Elem())

@@ -231,6 +231,11 @@ func ValidateSuiteIDs(suite *SuiteSpec) error {
 }
 
 func validateSpec(vs *VerificationSpec) error {
+	switch vs.Outcome {
+	case "", "returns", "any", "panics":
+	default:
+		return fmt.Errorf("spec %s: invalid outcome %q", vs.ID, vs.Outcome)
+	}
 	for i, def := range vs.SMTDefs {
 		if err := validateSMTDef(def); err != nil {
 			return fmt.Errorf("spec %s smt_defs[%d]: %w", vs.ID, i, err)
@@ -256,7 +261,18 @@ func validateSpec(vs *VerificationSpec) error {
 			return fmt.Errorf("spec %s preconditions[%d]: %w", vs.ID, i, err)
 		}
 	}
+	labels := map[string]bool{"pre": true, "post": true}
 	for i, st := range vs.Steps {
+		if st.Snapshot != "" {
+			if err := validateSMTIdent(st.Snapshot); err != nil {
+				return fmt.Errorf("steps[%d].snapshot: %w", i, err)
+			}
+			if labels[st.Snapshot] {
+				return fmt.Errorf("steps[%d]: reserved or duplicate snapshot %q", i, st.Snapshot)
+			}
+			labels[st.Snapshot] = true
+		}
+
 		for j, r := range st.Returns {
 			if r != "" && r != "_" {
 				if err := validateSMTIdent(r); err != nil {

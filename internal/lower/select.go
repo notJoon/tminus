@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/parser"
 	"go/token"
 	"go/types"
@@ -61,7 +62,8 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 	for _, spec := range suite.Specs {
 		seen := make(map[types.Object]bool)
 		var visit func(types.Object)
-		inspect := func(node ast.Node) {
+		var inspect func(ast.Node)
+		inspect = func(node ast.Node) {
 			if node == nil {
 				return
 			}
@@ -76,6 +78,20 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 					}
 				}
 				switch n := n.(type) {
+				case *ast.IfStmt:
+					if v := pkg.Info.Types[n.Cond].Value; v != nil {
+						inspect(n.Init)
+						if constant.BoolVal(v) {
+							inspect(n.Body)
+						} else {
+							inspect(n.Else)
+						}
+						return false
+					}
+				case *ast.CallExpr:
+					if builtinName(pkg.Info, n.Fun) == "panic" {
+						return false
+					}
 				case *ast.Ident:
 					visit(pkg.Info.Uses[n])
 				case *ast.SelectorExpr:

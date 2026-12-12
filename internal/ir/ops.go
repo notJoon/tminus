@@ -3,6 +3,8 @@ package ir
 type Op string
 
 const (
+	OpPanicked Op = "panicked"
+
 	OpAdd    Op = "add"
 	OpSub    Op = "sub"
 	OpMul    Op = "mul"

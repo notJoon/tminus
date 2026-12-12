@@ -249,9 +249,20 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		if err := checkSpan(fc.prog, s.Span); err != nil {
 			return err
 		}
-		if _, ok := s.Src.(ir.Local); !ok {
-			return errors.New("address requires local")
+		base := s.Src
+		for {
+			f, ok := base.(ir.FieldOf)
+			if !ok {
+				break
+			}
+			base = f.Base
 		}
+		switch base.(type) {
+		case ir.Local, ir.Deref:
+		default:
+			return errors.New("address requires local or struct field")
+		}
+
 		ty, err := fc.placeType(s.Src)
 		if err != nil {
 			return err
@@ -434,7 +445,8 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		}
 		_, array := base.(ir.ArrayType)
 		_, integer := base.(ir.IntType)
-		if !array && !integer && !boolean {
+		_, structure := base.(ir.StructType)
+		if !array && !integer && !boolean && !structure {
 			return fmt.Errorf("unsupported choose destination TypeID %d", dstTy)
 		}
 		if s.MaxCap != 0 {

@@ -63,6 +63,7 @@ type Origin struct {
 
 // Spec is one verification spec. Its harness is a synthetic func with Assume and Assert.
 type Spec struct {
+	AllowPanic   bool           `json:"allow_panic,omitempty"`
 	ID           string         `json:"id"` // VerificationSpec.ID
 	Description  string         `json:"description"`
 	Harness      FuncID         `json:"harness"`

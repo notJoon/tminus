@@ -13,6 +13,8 @@ type SuiteSpec struct {
 }
 
 type VerificationSpec struct {
+	Observe        []string       `json:"observe,omitempty"`
+	Outcome        string         `json:"outcome,omitempty"`
 	ID             string         `json:"id"`
 	Description    string         `json:"description"`
 	Expect         string         `json:"expect,omitempty"`           // "unsat" (default) or "sat"
@@ -37,6 +39,7 @@ type DeclSpec struct {
 // CallStep is a call or a harness setup helper. The first set field picks the
 // kind in this order: CloneFrom, SetArraySlot, GetArraySlot, SetField, Call.
 type CallStep struct {
+	Snapshot string   `json:"snapshot,omitempty"`
 	Receiver string   `json:"receiver,omitempty"`
 	Call     string   `json:"call,omitempty"`    // "F" or "T.M"
 	Args     []string `json:"args,omitempty"`    // variable names or SMT expressions

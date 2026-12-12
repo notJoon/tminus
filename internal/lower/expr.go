@@ -49,6 +49,11 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 		fb.placeTraps(e, p)
 		return fb.load(e, tyID, p.Place), nil
 
+	case *ast.CompositeLit:
+		if _, ok := fb.l.baseType(tyID).(ir.ArrayType); ok && len(e.Elts) == 0 {
+			return fb.load(e, tyID, ir.Local{Local: fb.addSpecLocal("", tyID)}), nil
+		}
+		return nil, fmt.Errorf("%s: unsupported composite literal", fb.l.pos(e))
 	case *ast.SliceExpr:
 		return fb.arraySlice(e, tyID)
 
@@ -175,17 +180,23 @@ func (fb *funcBuilder) constOperand(tyID ir.TypeID, val constant.Value) (ir.Oper
 }
 
 // aggregateBase resolves the struct or array receiver of a field or index place:
-// either a pointer expression (dereferenced) or an addressable local variable.
-func (fb *funcBuilder) aggregateBase(at ast.Node, x ast.Expr) (ir.Place, error) {
+// either a pointer expression (dereferenced) or an addressable place.
+func (fb *funcBuilder) aggregateBase(x ast.Expr) (ir.Place, error) {
 	if _, ok := fb.l.pkg.Info.TypeOf(x).Underlying().(*types.Pointer); ok {
 		ptr, err := fb.evalExpr(x)
 		return ir.Deref{Ptr: ptr}, err
 	}
-	if id, ok := ast.Unparen(x).(*ast.Ident); ok {
-		loc, err := fb.lookupLocal(id)
-		return ir.Local{Local: loc}, err
+	if !fb.l.pkg.Info.Types[x].Addressable() {
+		v, err := fb.evalExpr(x)
+		if err != nil {
+			return nil, err
+		}
+		p := ir.Local{Local: fb.addSpecLocal("", fb.operandType(v))}
+		fb.emit(ir.Assign{Origin: fb.at(x), Dst: p, Src: v})
+		return p, nil
 	}
-	return nil, fmt.Errorf("%s: unsupported aggregate base", fb.l.pos(at))
+	p, err := fb.place(x)
+	return p.Place, err
 }
 
 type loweredPlace struct {
@@ -210,7 +221,7 @@ func (fb *funcBuilder) indexPlace(e *ast.IndexExpr) (loweredPlace, error) {
 		}
 		return loweredPlace{ir.Index{Base: ir.Deref{Ptr: args[0]}, Index: args[1]}, array.Len()}, nil
 	}
-	base, err := fb.aggregateBase(e, e.X)
+	base, err := fb.aggregateBase(e.X)
 	if err != nil {
 		return loweredPlace{}, err
 	}
@@ -270,14 +281,34 @@ func (fb *funcBuilder) arraySlice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, e
 
 func (fb *funcBuilder) fieldPlace(e *ast.SelectorExpr) (ir.Place, error) {
 	sel := fb.l.pkg.Info.Selections[e]
-	if sel == nil || sel.Kind() != types.FieldVal || len(sel.Index()) != 1 {
+	if sel == nil || sel.Kind() != types.FieldVal {
 		return nil, fmt.Errorf("%s: unsupported field selection", fb.l.pos(e))
 	}
-	base, err := fb.aggregateBase(e, e.X)
+	base, err := fb.aggregateBase(e.X)
 	if err != nil {
 		return nil, err
 	}
-	return ir.FieldOf{Base: base, Field: sel.Index()[0]}, nil
+	base, _, err = fb.selectionPath(e, base, sel.Recv(), sel.Index())
+	return base, err
+}
+
+func (fb *funcBuilder) selectionPath(n ast.Node, base ir.Place, t types.Type, path []int) (ir.Place, types.Type, error) {
+	for i, index := range path {
+		if ptr, ok := t.Underlying().(*types.Pointer); ok {
+			if i > 0 {
+				ty, err := fb.l.lowerType(t)
+				if err != nil {
+					return nil, nil, err
+				}
+				fb.placeTraps(n, loweredPlace{Place: base})
+				base = ir.Deref{Ptr: fb.load(n, ty, base)}
+			}
+			t = ptr.Elem()
+		}
+		base = ir.FieldOf{Base: base, Field: index}
+		t = t.Underlying().(*types.Struct).Field(index).Type()
+	}
+	return base, t, nil
 }
 
 func (fb *funcBuilder) place(e ast.Expr) (loweredPlace, error) {
@@ -300,7 +331,11 @@ func (fb *funcBuilder) place(e ast.Expr) (loweredPlace, error) {
 
 func (fb *funcBuilder) placeTraps(n ast.Node, place loweredPlace) {
 	p := place.Place
-	if f, ok := p.(ir.FieldOf); ok {
+	for {
+		f, ok := p.(ir.FieldOf)
+		if !ok {
+			break
+		}
 		p = f.Base
 	}
 	switch dst := p.(type) {
@@ -308,9 +343,7 @@ func (fb *funcBuilder) placeTraps(n ast.Node, place loweredPlace) {
 		fb.nilTrap(n, dst.Ptr)
 	case ir.Index:
 		boolTy := fb.l.intern(ir.BoolType{})
-		if d, ok := dst.Base.(ir.Deref); ok {
-			fb.nilTrap(n, d.Ptr)
-		}
+		fb.placeTraps(n, loweredPlace{Place: dst.Base})
 		var cond ir.Operand = ir.Const{Type: boolTy}
 		if _, constant := dst.Index.(ir.Const); !constant {
 			// A negative Go index converts to a uint64 above any array length.
@@ -345,13 +378,14 @@ func (fb *funcBuilder) address(e ast.Expr, ty ir.TypeID) (ir.Operand, error) {
 			}
 			return ir.Value{ID: dst}, nil
 		}
-	case *ast.Ident:
-		loc, err := fb.lookupLocal(x)
+	case *ast.Ident, *ast.SelectorExpr:
+		p, err := fb.place(e)
 		if err != nil {
 			return nil, err
 		}
+		fb.placeTraps(e, p)
 		dst := fb.allocValue(ty)
-		fb.emit(ir.AddrOf{Origin: fb.at(e), Dst: dst, Src: ir.Local{Local: loc}})
+		fb.emit(ir.AddrOf{Origin: fb.at(e), Dst: dst, Src: p.Place})
 		return ir.Value{ID: dst}, nil
 	case *ast.StarExpr:
 		p, err := fb.place(x)
@@ -396,6 +430,11 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		return []ir.Operand{fb.emitEval(c, ir.OpConvert, ty, v)}, nil
 	}
 
+	if builtinName(info, c.Fun) == "panic" {
+		// Skip the panic payload, including any obligations from evaluating it.
+		fb.emit(ir.Trap{Origin: fb.at(c), Kind: ir.TrapPanic, Cond: ir.Const{Type: fb.l.intern(ir.BoolType{}), Bool: true}})
+		return nil, nil
+	}
 	if builtinName(info, c.Fun) == "copy" {
 		args, err := fb.orderedOperands(c.Args)
 		if err != nil {
@@ -413,7 +452,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	var recvSel *ast.SelectorExpr
 	if sel != nil && info.Selections[sel] != nil {
 		ms := info.Selections[sel]
-		if ms.Kind() != types.MethodVal || len(ms.Index()) != 1 {
+		if ms.Kind() != types.MethodVal {
 			return nil, fmt.Errorf("%s: unsupported method selection", fb.l.pos(sel))
 		}
 		recvSel = sel
@@ -468,10 +507,37 @@ func (fb *funcBuilder) evalReceiver(c *ast.CallExpr, recvSel *ast.SelectorExpr, 
 		return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
 	}
 	recv := recvSel.X
+	sel := fb.l.pkg.Info.Selections[recvSel]
 	addr, deref := recvMode(fb.l.pkg.Info, recvSel)
 	// A receiver read may overlap a call in an argument.
-	if !addr && (deref || fb.effects(recv).read) && slices.ContainsFunc(c.Args, func(a ast.Expr) bool { return fb.effects(a).calls > 0 }) {
+	if (sel.Indirect() && len(sel.Index()) > 1 || !addr && (deref || fb.effects(recv).read)) && slices.ContainsFunc(c.Args, func(a ast.Expr) bool { return fb.effects(a).calls > 0 }) {
 		return nil, fmt.Errorf("%s: unsupported receiver evaluation order", fb.l.pos(recv))
+	}
+	if path := sel.Index()[:len(sel.Index())-1]; len(path) > 0 {
+		base, err := fb.aggregateBase(recv)
+		if err != nil {
+			return nil, err
+		}
+		base, t, err := fb.selectionPath(c, base, sel.Recv(), path)
+		if err != nil {
+			return nil, err
+		}
+		fb.placeTraps(c, loweredPlace{Place: base})
+		got, err := fb.l.lowerType(t)
+		if err != nil {
+			return nil, err
+		}
+		if got == ty {
+			return fb.load(c, ty, base), nil
+		}
+		if _, ok := want.(*types.Pointer); ok {
+			dst := fb.allocValue(ty)
+			fb.emit(ir.AddrOf{Origin: fb.at(c), Dst: dst, Src: base})
+			return ir.Value{ID: dst}, nil
+		}
+		ptr := fb.load(c, got, base)
+		fb.nilTrap(c, ptr)
+		return fb.load(c, ty, ir.Deref{Ptr: ptr}), nil
 	}
 	if addr {
 		return fb.address(recv, ty)
