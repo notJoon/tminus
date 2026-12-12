@@ -13,6 +13,11 @@ fn calls_bits_verdicts() {
     check_verdicts("callsbits", 69);
 }
 
+#[test]
+fn structs_verdicts() {
+    check_verdicts("structs", 40);
+}
+
 fn check_verdicts(suite: &str, count: usize) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let output = Command::new("go")

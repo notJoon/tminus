@@ -75,7 +75,13 @@ pub struct Storage {
 #[derive(Clone, Debug)]
 pub struct Object {
     pub ty: TypeId,
-    pub value: Val,
+    pub data: ObjectData,
+}
+
+#[derive(Clone, Debug)]
+pub enum ObjectData {
+    Owned(Val),
+    Field { parent: usize, index: usize },
 }
 
 #[derive(Clone, Debug)]

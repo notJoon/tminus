@@ -3,7 +3,7 @@
 use num_bigint::BigInt;
 
 use crate::ir::{self, CalleeKind, Func, FuncId, Op, Operand, Place, Program, Stmt, Type, TypeId};
-use crate::state::{Frame, Object, SliceHeader, Storage, Val};
+use crate::state::{Frame, Object, ObjectData, SliceHeader, Storage, Val};
 use crate::term::{self, TermId, TermOp, TermTable, Ty, int_range};
 use crate::{
     Assumption, Obligation, ObligationKind, Origin, RawId, RawSmt, VcError, VerificationConditions,
@@ -37,6 +37,7 @@ pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationCondit
         obligations: Vec::new(),
         call_stack: Vec::new(),
         choose_count: 0,
+        explicit_panic: false_term,
         true_term,
         false_term,
     };
@@ -71,6 +72,7 @@ struct Executor<'a> {
     obligations: Vec<Obligation>,
     call_stack: Vec<FuncId>,
     choose_count: u32,
+    explicit_panic: TermId,
     true_term: TermId,
     false_term: TermId,
 }
@@ -178,15 +180,19 @@ impl<'a> Executor<'a> {
         ) -> Result<(), VcError> {
             for stmt in block {
                 match stmt {
-                    Stmt::AddrOf {
-                        src: Place::Local { local },
-                        ..
-                    } => {
+                    Stmt::AddrOf { src, .. } => {
+                        let mut root = src;
+                        while let Place::FieldOf { base, .. } = root {
+                            root = base
+                        }
+                        let Place::Local { local } = root else {
+                            continue;
+                        };
                         let value = at(locals, local.0, "local")?;
                         addresses.entry(*local).or_insert_with(|| {
                             storage.objects.push(Object {
                                 ty: func.locals[local.0 as usize].ty,
-                                value: value.clone(),
+                                data: ObjectData::Owned(value.clone()),
                             });
                             storage.objects.len() - 1
                         });
@@ -291,20 +297,20 @@ impl<'a> Executor<'a> {
                 let val = self.mux(active, &val, &old)?;
                 self.write_place(frame, dst, val)
             }
-            Stmt::AddrOf {
-                dst,
-                src: Place::Local { local },
-                ..
-            } => {
-                let index = frame.addresses.get(local).ok_or_else(|| {
-                    VcError::InvalidIr(format!("missing address for local {}", local.0))
-                })?;
-                let id = self.math_int(index + 1);
+            Stmt::AddrOf { dst, src, .. } => {
+                let mut id = self.math_int(0);
+                for (i, guard) in self.place_objects(frame, src)? {
+                    let obj = self.math_int(i + 1);
+                    id = self.ite(guard, obj, id)
+                }
                 set_value(frame, *dst, Val::Ptr(id))
             }
             Stmt::New { dst, ty, .. } => {
                 let value = self.zero_val(*ty)?;
-                self.storage.objects.push(Object { ty: *ty, value });
+                self.storage.objects.push(Object {
+                    ty: *ty,
+                    data: ObjectData::Owned(value),
+                });
                 let id = self.intern(
                     TermOp::Int(self.storage.objects.len().into()),
                     Ty::MathInt,
@@ -366,6 +372,13 @@ impl<'a> Executor<'a> {
                 set_value(frame, *result, Val::Scalar(n))
             }
             Stmt::Eval {
+                dst,
+                op: Op::Panicked,
+                ..
+            } if frame.func == self.harness => {
+                set_value(frame, *dst, Val::Scalar(self.explicit_panic))
+            }
+            Stmt::Eval {
                 dst, op, args, ty, ..
             } => {
                 let res_ty = convert_type(self.program, *ty)?;
@@ -373,7 +386,31 @@ impl<'a> Executor<'a> {
                     .iter()
                     .map(|arg| self.eval_scalar(frame, arg))
                     .collect::<Result<Vec<_>, _>>()?;
-                let tid = self.eval_op(*op, res_ty, term_args)?;
+                let tid = if matches!(op, Op::Eq | Op::Ne)
+                    && term_args.len() == 2
+                    && matches!(self.term_ty(term_args[0]), Ty::Array { .. })
+                {
+                    let id = self.operand_type(frame, &args[0])?;
+                    let Type::Array { len, .. } = underlying(self.program, id)? else {
+                        return Err(VcError::InvalidIr("array comparison".into()));
+                    };
+                    // SMT arrays are total. Go equality only compares in-bounds elements.
+                    let mut equal = self.true_term;
+                    for i in 0..*len {
+                        let index = self.math_int(i);
+                        let a = self.array_op(TermOp::Select, &[term_args[0], index])?;
+                        let b = self.array_op(TermOp::Select, &[term_args[1], index])?;
+                        let same = self.fold_op(TermOp::Eq, Ty::Bool, vec![a, b]);
+                        equal = self.and(equal, same);
+                    }
+                    if *op == Op::Eq {
+                        equal
+                    } else {
+                        self.not(equal)
+                    }
+                } else {
+                    self.eval_op(*op, res_ty, term_args)?
+                };
                 set_value(frame, *dst, Val::Scalar(tid))
             }
 
@@ -430,6 +467,15 @@ impl<'a> Executor<'a> {
                     )));
                 }
                 for (&dst, val) in dsts.iter().zip(results) {
+                    let val = if self.spec.allow_panic
+                        && frame.func == self.harness
+                        && frame.panicked != self.false_term
+                    {
+                        let zero = self.zero_val(func.values[dst.0 as usize])?;
+                        self.mux(frame.panicked, &zero, &val)?
+                    } else {
+                        val
+                    };
                     set_value(frame, dst, val)?;
                 }
                 Ok(())
@@ -453,28 +499,7 @@ impl<'a> Executor<'a> {
                 if matches!(source_ty, Type::Pointer { .. }) {
                     return Err(VcError::Unsupported("symbolic pointer".into()));
                 }
-                let dst_ty = convert_type(self.program, id)?;
-                // TODO: let the encoder name free symbols from TermOp::Var ids so vcgen and
-                // smtenc stop sharing a string namespace by convention.
-                // Leading '$' avoids collisions with Go identifiers and pre_*/post_* raw bindings.
-                let sym = format!("$choose_{}", self.choose_count);
-                self.choose_count += 1;
-                let var_tid = self.intern(TermOp::Var(sym), dst_ty.clone(), vec![]);
-
-                let origin = to_origin(frame.func, origin);
-                let val = if let Type::Array { len, elem } = source_ty {
-                    let elem_ty = convert_type(self.program, *elem)?;
-                    for i in 0..*len {
-                        let index = self.math_int(i);
-                        let value =
-                            self.intern(TermOp::Select, elem_ty.clone(), vec![var_tid, index]);
-                        self.assume_domain(value, origin.clone())?;
-                    }
-                    Val::Array(var_tid)
-                } else {
-                    self.assume_domain(var_tid, origin)?;
-                    Val::Scalar(var_tid)
-                };
+                let val = self.choose(id, to_origin(frame.func, origin))?;
                 set_value(frame, *dst, val)
             }
 
@@ -487,7 +512,7 @@ impl<'a> Executor<'a> {
                 let dst_ty = convert_type(self.program, *at(&func.values, dst.0, "ValueId")?)?;
                 let bind_terms = binds
                     .iter()
-                    .map(|b| self.eval_scalar(frame, &b.val))
+                    .map(|b| self.binding(frame, &b.val))
                     .collect::<Result<Vec<_>, _>>()?;
 
                 let raw_id = RawId(self.raws.len() as u32);
@@ -527,6 +552,11 @@ impl<'a> Executor<'a> {
                 if *self.term_ty(pred) != Ty::Bool {
                     return Err(VcError::InvalidIr("Assert condition is not Bool".into()));
                 }
+                let active = if self.spec.allow_panic {
+                    self.or(active, self.explicit_panic)
+                } else {
+                    active
+                };
                 self.obligations.push(Obligation {
                     kind: ObligationKind::Postcondition,
                     guard: active,
@@ -583,8 +613,11 @@ impl<'a> Executor<'a> {
                 self.exec_block(func, frame, els)?;
                 frame.path = path;
                 for (i, obj) in then_objects.iter().enumerate() {
-                    let other = self.storage.objects[i].value.clone();
-                    self.storage.objects[i].value = self.mux(c, &obj.value, &other)?;
+                    if let ObjectData::Owned(value) = &obj.data {
+                        let other = self.object_value(i)?.clone();
+                        self.storage.objects[i].data =
+                            ObjectData::Owned(self.mux(c, value, &other)?);
+                    }
                 }
                 for (y, n) in yes.locals.iter().zip(&mut frame.locals) {
                     *n = self.mux(c, y, n)?;
@@ -713,8 +746,8 @@ impl<'a> Executor<'a> {
     }
 
     fn backing_array(&self, i: usize) -> Result<TermId, VcError> {
-        match self.storage.objects[i].value {
-            Val::Array(arr) => Ok(arr),
+        match self.object_value(i)? {
+            Val::Array(arr) => Ok(*arr),
             _ => Err(VcError::InvalidIr("slice backing must be array".into())),
         }
     }
@@ -748,7 +781,8 @@ impl<'a> Executor<'a> {
                     arr = self.array_op(TermOp::Store, &[arr, index, value])?;
                 }
                 let guard = self.and(c, active);
-                self.storage.objects[i].value = Val::Array(self.ite(guard, arr, old));
+                let updated = Val::Array(self.ite(guard, arr, old));
+                *self.object_value_mut(i)? = updated;
             }
         }
         Ok(n)
@@ -824,6 +858,42 @@ impl<'a> Executor<'a> {
         })
     }
 
+    fn choose(&mut self, id: TypeId, origin: Origin) -> Result<Val, VcError> {
+        let source_ty = underlying(self.program, id)?;
+        match source_ty {
+            Type::Struct { fields } => {
+                return Ok(Val::Struct(
+                    fields
+                        .iter()
+                        .map(|f| self.choose(f.ty, origin.clone()))
+                        .collect::<Result<_, _>>()?,
+                ));
+            }
+            Type::Pointer { .. } => return self.zero_val(id),
+            _ => (),
+        }
+        let dst_ty = convert_type(self.program, id)?;
+        // TODO: let the encoder name free symbols from TermOp::Var ids so vcgen and
+        // smtenc stop sharing a string namespace by convention.
+        // Leading '$' avoids collisions with Go identifiers and pre_*/post_* raw bindings.
+        let sym = format!("$choose_{}", self.choose_count);
+        self.choose_count += 1;
+        let var_tid = self.intern(TermOp::Var(sym), dst_ty.clone(), vec![]);
+
+        let val = if let Type::Array { len, elem } = source_ty {
+            let elem_ty = convert_type(self.program, *elem)?;
+            for i in 0..*len {
+                let index = self.math_int(i);
+                let value = self.intern(TermOp::Select, elem_ty.clone(), vec![var_tid, index]);
+                self.assume_domain(value, origin.clone())?;
+            }
+            Val::Array(var_tid)
+        } else {
+            self.assume_domain(var_tid, origin)?;
+            Val::Scalar(var_tid)
+        };
+        Ok(val)
+    }
     fn assume_domain(&mut self, value: TermId, origin: Origin) -> Result<(), VcError> {
         if let Ty::Int { bits, signed } = *self.term_ty(value) {
             let (modulus, half) = int_range(bits)
@@ -847,15 +917,19 @@ impl<'a> Executor<'a> {
         Ok(())
     }
 
-    fn pointer(&mut self, frame: &Frame, ptr: &Operand) -> Result<(TermId, TypeId), VcError> {
-        let ty = match ptr {
+    fn operand_type(&self, frame: &Frame, op: &Operand) -> Result<TypeId, VcError> {
+        Ok(match op {
             Operand::Value { id } => *at(
                 &self.program.funcs[frame.func.0 as usize].values,
                 id.0,
                 "ValueId",
             )?,
             Operand::Const { ty, .. } => *ty,
-        };
+        })
+    }
+
+    fn pointer(&mut self, frame: &Frame, ptr: &Operand) -> Result<(TermId, TypeId), VcError> {
+        let ty = self.operand_type(frame, ptr)?;
         let Type::Pointer { elem } = at(&self.program.types, ty.0, "TypeId")? else {
             return Err(VcError::InvalidIr("deref requires pointer".into()));
         };
@@ -892,11 +966,78 @@ impl<'a> Executor<'a> {
         Ok(candidates)
     }
 
+    fn place_objects(&mut self, frame: &Frame, p: &Place) -> Result<Vec<(usize, TermId)>, VcError> {
+        match p {
+            Place::Local { local } => Ok(vec![(
+                *frame
+                    .addresses
+                    .get(local)
+                    .ok_or_else(|| VcError::InvalidIr("missing local address".into()))?,
+                self.true_term,
+            )]),
+            Place::Deref { ptr } => {
+                let (id, ty) = self.pointer(frame, ptr)?;
+                self.object_candidates(id, ty)
+            }
+            Place::FieldOf { base, field } => {
+                let mut objects = self.place_objects(frame, base)?;
+                for (parent, _) in &mut objects {
+                    let key = ObjectData::Field {
+                        parent: *parent,
+                        index: *field as usize,
+                    };
+                    // Repeated addresses of the same embedded field share an object ID.
+                    let id=self.storage.objects.iter().position(|o| {
+ matches!(o.data, ObjectData::Field {parent: owner,index} if owner==*parent && index==*field as usize)
+ });
+                    *parent = if let Some(id) = id {
+                        id
+                    } else {
+                        let Type::Struct { fields } =
+                            underlying(self.program, self.storage.objects[*parent].ty)?
+                        else {
+                            return Err(VcError::InvalidIr("expected struct address".into()));
+                        };
+                        self.storage.objects.push(Object {
+                            ty: at(fields, *field, "field")?.ty,
+                            data: key,
+                        });
+                        self.storage.objects.len() - 1
+                    };
+                }
+                Ok(objects)
+            }
+            _ => Err(VcError::Unsupported("address of place".into())),
+        }
+    }
+
+    fn object_value(&self, i: usize) -> Result<&Val, VcError> {
+        match &self.storage.objects[i].data {
+            ObjectData::Owned(v) => Ok(v),
+            ObjectData::Field { parent, index } => match self.object_value(*parent)? {
+                Val::Struct(fs) => Ok(&fs[*index]),
+                _ => Err(VcError::InvalidIr("expected struct object".into())),
+            },
+        }
+    }
+    fn object_value_mut(&mut self, i: usize) -> Result<&mut Val, VcError> {
+        if let ObjectData::Field { parent, index } = self.storage.objects[i].data {
+            return match self.object_value_mut(parent)? {
+                Val::Struct(fs) => Ok(&mut fs[index]),
+                _ => Err(VcError::InvalidIr("expected struct object".into())),
+            };
+        }
+        let ObjectData::Owned(v) = &mut self.storage.objects[i].data else {
+            unreachable!()
+        };
+        Ok(v)
+    }
+
     fn read_place(&mut self, frame: &Frame, place: &Place) -> Result<Val, VcError> {
         match place {
             Place::Local { local } => {
                 if let Some(&i) = frame.addresses.get(local) {
-                    Ok(self.storage.objects[i].value.clone())
+                    Ok(self.object_value(i)?.clone())
                 } else {
                     Ok(at(&frame.locals, local.0, "LocalId")?.clone())
                 }
@@ -905,7 +1046,7 @@ impl<'a> Executor<'a> {
                 let (id, ty) = self.pointer(frame, ptr)?;
                 let mut value = self.zero_val(ty)?;
                 for (i, selected) in self.object_candidates(id, ty)? {
-                    let object = self.storage.objects[i].value.clone();
+                    let object = self.object_value(i)?.clone();
                     value = self.mux(selected, &object, &value)?;
                 }
                 Ok(value)
@@ -931,7 +1072,7 @@ impl<'a> Executor<'a> {
         match place {
             Place::Local { local } => {
                 if let Some(&i) = frame.addresses.get(local) {
-                    self.storage.objects[i].value = val;
+                    *self.object_value_mut(i)? = val;
                 } else {
                     *at_mut(&mut frame.locals, local.0, "LocalId")? = val;
                 }
@@ -939,8 +1080,9 @@ impl<'a> Executor<'a> {
             Place::Deref { ptr } => {
                 let (id, ty) = self.pointer(frame, ptr)?;
                 for (i, selected) in self.object_candidates(id, ty)? {
-                    let old = self.storage.objects[i].value.clone();
-                    self.storage.objects[i].value = self.mux(selected, &val, &old)?;
+                    let old = self.object_value(i)?.clone();
+                    let updated = self.mux(selected, &val, &old)?;
+                    *self.object_value_mut(i)? = updated;
                 }
             }
             Place::FieldOf { base, field } => {
@@ -974,6 +1116,14 @@ impl<'a> Executor<'a> {
         trap: ir::TrapKind,
         condition: TermId,
     ) {
+        let panic = self.and(active, condition);
+        frame.panicked = self.or(frame.panicked, panic);
+        if trap == ir::TrapKind::Panic {
+            self.explicit_panic = self.or(self.explicit_panic, panic);
+            if self.spec.allow_panic {
+                return;
+            }
+        }
         let safe = self.not(condition);
         self.obligations.push(Obligation {
             kind: ObligationKind::Trap(trap),
@@ -981,8 +1131,6 @@ impl<'a> Executor<'a> {
             predicate: safe,
             origin: to_origin(frame.func, origin),
         });
-        let panic = self.and(active, condition);
-        frame.panicked = self.or(frame.panicked, panic);
     }
 
     fn bits(
@@ -1220,6 +1368,56 @@ impl<'a> Executor<'a> {
         }
     }
 
+    fn binding(&mut self, frame: &Frame, op: &Operand) -> Result<TermId, VcError> {
+        let ty = self.operand_type(frame, op)?;
+        if !matches!(underlying(self.program, ty)?, Type::Struct { .. }) {
+            return self.eval_scalar(frame, op);
+        }
+        // Represent a struct snapshot by its leaves in declaration and array-index order.
+        let v = self.eval_operand(frame, op)?;
+        let mut leaves = Vec::new();
+        self.struct_leaves(ty, &v, &mut leaves)?;
+        let zero = self.math_int(0);
+        let mut arr = self.intern(
+            TermOp::ConstArray,
+            Ty::Array {
+                index: Box::new(Ty::MathInt),
+                elem: Box::new(Ty::MathInt),
+            },
+            vec![zero],
+        );
+        for (i, leaf) in leaves.into_iter().enumerate() {
+            let index = self.math_int(i);
+            arr = self.array_op(TermOp::Store, &[arr, index, leaf])?;
+        }
+        Ok(arr)
+    }
+
+    fn struct_leaves(&mut self, ty: TypeId, v: &Val, out: &mut Vec<TermId>) -> Result<(), VcError> {
+        match (underlying(self.program, ty)?, v) {
+            (Type::Struct { fields }, Val::Struct(values)) => {
+                for (f, v) in fields.iter().zip(values) {
+                    self.struct_leaves(f.ty, v, out)?
+                }
+            }
+            (Type::Array { len, elem }, Val::Array(arr)) => {
+                for i in 0..*len {
+                    let index = self.math_int(i);
+                    let item = self.array_op(TermOp::Select, &[*arr, index])?;
+                    self.struct_leaves(*elem, &Val::Scalar(item), out)?
+                }
+            }
+            (Type::Bool, Val::Scalar(b)) => {
+                let yes = self.math_int(1);
+                let no = self.math_int(0);
+                out.push(self.ite(*b, yes, no))
+            }
+            (_, Val::Ptr(t) | Val::Scalar(t)) => out.push(*t),
+            _ => return Err(VcError::Unsupported("struct snapshot field".into())),
+        }
+        Ok(())
+    }
+
     fn eval_scalar(&mut self, frame: &Frame, op: &Operand) -> Result<TermId, VcError> {
         match self.eval_operand(frame, op)? {
             Val::Scalar(id) | Val::Ptr(id) | Val::Array(id) => Ok(id),
@@ -1242,7 +1440,12 @@ fn falls_through(
                 jumps.insert(*target);
                 live = false;
             }
-            Stmt::Return { .. } => live = false,
+            Stmt::Return { .. }
+            | Stmt::Trap {
+                trap: ir::TrapKind::Panic,
+                cond: Operand::Const { bool: true, .. },
+                ..
+            } => live = false,
             Stmt::If { then, els, .. } if live => {
                 let y = falls_through(then, true, jumps);
                 let n = falls_through(els, true, jumps);

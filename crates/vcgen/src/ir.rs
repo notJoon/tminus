@@ -64,6 +64,8 @@ pub struct Origin {
 
 #[derive(Debug, Deserialize)]
 pub struct Spec {
+    #[serde(default)]
+    pub allow_panic: bool,
     pub id: String,
     pub description: String,
     pub harness: FuncId,
@@ -353,6 +355,7 @@ pub enum Operand {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
+    Panicked,
     Add,
     Sub,
     Mul,
