@@ -3,8 +3,12 @@ package frontend
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 var forbiddenSMTExprHeads = func() map[string]bool {
@@ -38,17 +42,48 @@ func validateSMTIdent(name string) error {
 	return nil
 }
 
+func validateStepValue(expr string) error {
+	if strings.HasPrefix(expr, `"`) {
+		_, err := strconv.Unquote(expr)
+		return err
+	}
+	return validateSMTExpr(expr)
+}
+
 func validateSMTExpr(expr string) error {
-	return parseAndValidateSMTStructure(expr, false)
+	return parseAndValidateSMTStructure(expr, false, nil)
 }
 
 func validateSMTDef(def string) error {
-	return parseAndValidateSMTStructure(def, true)
+	return parseAndValidateSMTStructure(def, true, nil)
 }
 
-func parseAndValidateSMTStructure(raw string, allowTopDefine bool) error {
-	s := strings.TrimSpace(raw)
-	if s == "" {
+// Predicate retains the token boundaries established by SMT validation.
+type Predicate struct {
+	Text     string
+	Symbols  map[string]bool
+	Literals []LiteralSpan
+}
+
+type LiteralSpan struct {
+	Start, End int
+	Value      string
+}
+
+func (vs *VerificationSpec) Predicate(text string) (*Predicate, error) {
+	if p := vs.predicates[text]; p != nil {
+		return p, nil
+	}
+	p := &Predicate{Text: text, Symbols: make(map[string]bool)}
+	if err := parseAndValidateSMTStructure(text, false, p); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func parseAndValidateSMTStructure(raw string, allowTopDefine bool, predicate *Predicate) error {
+	s := raw
+	if strings.TrimSpace(s) == "" {
 		return errors.New("empty SMT expression")
 	}
 
@@ -79,8 +114,8 @@ func parseAndValidateSMTStructure(raw string, allowTopDefine bool) error {
 
 	for i < n {
 		ch := s[i]
-		if unicode.IsSpace(rune(ch)) {
-			i++
+		if r, width := utf8.DecodeRuneInString(s[i:]); unicode.IsSpace(r) {
+			i += width
 			continue
 		}
 		if ch == ';' {
@@ -108,6 +143,7 @@ func parseAndValidateSMTStructure(raw string, allowTopDefine bool) error {
 			continue
 		}
 		if ch == '"' {
+			start := i
 			if depth == 0 {
 				topCount++
 			}
@@ -129,6 +165,10 @@ func parseAndValidateSMTStructure(raw string, allowTopDefine bool) error {
 			if !closed {
 				return fmt.Errorf("unterminated string literal in SMT expression: %q", raw)
 			}
+			if predicate != nil {
+				value := strings.ReplaceAll(s[start+1:i-1], `""`, `"`)
+				predicate.Literals = append(predicate.Literals, LiteralSpan{start, i, value})
+			}
 			continue
 		}
 		if ch == '|' {
@@ -143,6 +183,9 @@ func parseAndValidateSMTStructure(raw string, allowTopDefine bool) error {
 					return fmt.Errorf("backslash in quoted symbol in SMT expression: %q", raw)
 				}
 				if s[i] == '|' {
+					if predicate != nil {
+						predicate.Symbols[s[start:i]] = true
+					}
 					if err := checkHead(strings.ToLower(s[start:i])); err != nil {
 						return err
 					}
@@ -164,10 +207,14 @@ func parseAndValidateSMTStructure(raw string, allowTopDefine bool) error {
 		start := i
 		for i < n {
 			c := s[i]
-			if unicode.IsSpace(rune(c)) || c == '(' || c == ')' || c == ';' || c == '"' || c == '|' {
+			r, width := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsSpace(r) || c == '(' || c == ')' || c == ';' || c == '"' || c == '|' {
 				break
 			}
-			i++
+			i += width
+		}
+		if predicate != nil {
+			predicate.Symbols[s[start:i]] = true
 		}
 		tok := strings.ToLower(s[start:i])
 		if expectHeadAtDepth != depth && depth == 0 && forbiddenSMTExprHeads[tok] {
@@ -192,23 +239,25 @@ func parseAndValidateSMTStructure(raw string, allowTopDefine bool) error {
 	return nil
 }
 
-// ValidateSuite validates suite-level defs, non-empty unique spec IDs, and every spec entry.
-func ValidateSuite(suite *SuiteSpec) error {
-	if err := ValidateSuiteIDs(suite); err != nil {
-		return err
+// Validated returns a suite whose predicates are ready for selection and lowering.
+func (s *SuiteSpec) Validated() (*SuiteSpec, error) {
+	suite := *s
+	suite.Specs = slices.Clone(s.Specs)
+	if err := ValidateSuiteIDs(&suite); err != nil {
+		return nil, err
 	}
 
 	for i, def := range suite.SMTDefs {
 		if err := validateSMTDef(def); err != nil {
-			return fmt.Errorf("suite.smt_defs[%d]: %w", i, err)
+			return nil, fmt.Errorf("suite.smt_defs[%d]: %w", i, err)
 		}
 	}
 	for i := range suite.Specs {
 		if err := validateSpec(&suite.Specs[i]); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return &suite, nil
 }
 
 // ValidateSuiteIDs checks the requested inventory.
@@ -231,12 +280,24 @@ func ValidateSuiteIDs(suite *SuiteSpec) error {
 }
 
 func validateSpec(vs *VerificationSpec) error {
+	cache := maps.Clone(vs.predicates)
+	if cache == nil {
+		cache = make(map[string]*Predicate)
+	}
+	vs.predicates = cache
+	predicate := func(text string) error {
+		p, err := vs.Predicate(text)
+		if err == nil {
+			cache[text] = p
+		}
+		return err
+	}
 	if vs.RecursionDepth != nil && *vs.RecursionDepth < 0 {
 		return fmt.Errorf("spec %s: negative recursion_depth", vs.ID)
 	}
 	for name, exprs := range vs.Contracts {
 		for i, e := range exprs {
-			if err := validateSMTExpr(e); err != nil {
+			if err := predicate(e); err != nil {
 				return fmt.Errorf("spec %s contracts[%s][%d]: %w", vs.ID, name, i, err)
 			}
 		}
@@ -267,7 +328,7 @@ func validateSpec(vs *VerificationSpec) error {
 		}
 	}
 	for i, pre := range vs.Preconditions {
-		if err := validateSMTExpr(pre); err != nil {
+		if err := predicate(pre); err != nil {
 			return fmt.Errorf("spec %s preconditions[%d]: %w", vs.ID, i, err)
 		}
 	}
@@ -304,7 +365,11 @@ func validateSpec(vs *VerificationSpec) error {
 			{"field_value", st.FieldValue},
 		} {
 			if f.expr != "" {
-				if err := validateSMTExpr(f.expr); err != nil {
+				validate := validateSMTExpr
+				if f.name == "field_value" {
+					validate = validateStepValue
+				}
+				if err := validate(f.expr); err != nil {
 					return fmt.Errorf("spec %s steps[%d].%s: %w", vs.ID, i, f.name, err)
 				}
 			}
@@ -313,13 +378,13 @@ func validateSpec(vs *VerificationSpec) error {
 			if seenDecls[arg] {
 				continue
 			}
-			if err := validateSMTExpr(arg); err != nil {
+			if err := validateStepValue(arg); err != nil {
 				return fmt.Errorf("spec %s steps[%d].args[%d]: %w", vs.ID, i, j, err)
 			}
 		}
 	}
 	for i, post := range vs.Postconditions {
-		if err := validateSMTExpr(post); err != nil {
+		if err := predicate(post); err != nil {
 			return fmt.Errorf("spec %s postconditions[%d]: %w", vs.ID, i, err)
 		}
 	}

@@ -27,7 +27,8 @@ func LoadSuiteSpec(path string) (*SuiteSpec, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := ValidateSuite(suite); err != nil {
+	suite, err = suite.Validated()
+	if err != nil {
 		return nil, fmt.Errorf("validate spec %s: %w", path, err)
 	}
 	return suite, nil
@@ -140,6 +141,7 @@ func load(dir string, files []string, root string) (*TypedPackage, error) {
 		Types:      make(map[ast.Expr]types.TypeAndValue),
 		Defs:       make(map[*ast.Ident]types.Object),
 		Uses:       make(map[*ast.Ident]types.Object),
+		Implicits:  make(map[ast.Node]types.Object),
 		Selections: make(map[*ast.SelectorExpr]*types.Selection),
 	}
 	exports, err := importExports(dir, parsed)

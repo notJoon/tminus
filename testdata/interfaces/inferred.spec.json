@@ -1,0 +1,8 @@
+{
+  "suite_name": "Inferred interface implementations",
+  "package_dir": ".",
+  "specs": [
+    {"id":"Inferred_value","decls":[{"name":"v","type":"Low"}],"steps":[{"call":"Read","args":["v"],"returns":["r"]}],"postconditions":["(= post_r 3)"]},
+    {"id":"Inferred_wrong","decls":[{"name":"v","type":"Low"}],"steps":[{"call":"Read","args":["v"],"returns":["r"]}],"postconditions":["(= post_r 7)"],"expect":"sat"}
+  ]
+}

@@ -60,11 +60,12 @@ type Value struct {
 	ID ValueID `json:"id"`
 }
 
-// Const is an int or bool constant. For other types it is the zero value.
+// Missing literal fields denote the zero value. StringHex preserves arbitrary Go bytes.
 type Const struct {
-	Type TypeID   `json:"type"`
-	Int  *big.Int `json:"int,omitempty"` // decimal string in JSON
-	Bool bool     `json:"bool,omitempty"`
+	Type      TypeID   `json:"type"`
+	Int       *big.Int `json:"int,omitempty"` // decimal string in JSON
+	StringHex string   `json:"string_hex,omitempty"`
+	Bool      bool     `json:"bool,omitempty"`
 }
 
 func (Value) isOperand() {}

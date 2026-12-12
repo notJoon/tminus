@@ -231,15 +231,28 @@ func TestLowerRejectsUnsupportedSpecFeatures(t *testing.T) {
 	}
 }
 
-func TestUnsupportedControlFlowHasPosition(t *testing.T) {
+func TestUnsupportedOperationsHavePosition(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"string_less", `s:=""; _ = s < "x"`, "unsupported string <:"},
+		{"string_greater", `s:=""; _ = s > "x"`, "unsupported string >:"},
+		{"string_concat", `s:=""; s += "x"`, "unsupported string +=:"},
+		{"string_copy", `_ = copy([]byte{}, "x")`, "unsupported string copy:"},
+		{"string_convert", `_ = string(65)`, "unsupported string conversion:"},
+		{"string_runtime_min", `s:=""; _ = min(s, "x")`, "unsupported string min:"},
+		{"string_min", `_ = min("a", "b")`, "unsupported string min:"},
+		{"string_fold", `if ("a"+"b") == "ab" { return 1 }`, "unsupported string +:"},
+		{"string_const_chain", `_ = size`, "unsupported string len:"},
+		{"string_len", `return len("x")`, "unsupported string len:"},
+		{"string_index", `s:="x"; return int(s[0])`, "unsupported string index:"},
+		{"string_range", `for range "a" {}`, "unsupported string range:"},
+		{"string_slice", `s:="x"; _ = s[:]`, "unsupported string slice:"},
 		{"backward", "L: if x>0 {goto L}", "backward goto"},
 		{"enter_block", "goto L; if x>0 {L: x++}", "jumps into block"},
 		{"loop_variable_address", "for i:=0;i<3;i++ { p:=&i; x+=*p }", "address of loop variable i"},
 		{"range", "for range [2]int{} { x++ }", "*ast.RangeStmt"},
 		{"fallthrough", "switch x{case 0:fallthrough;default:}", "fallthrough"},
 		{"break", "switch x{case 0:break}", "break statement"},
-		{"type_switch", "switch any(x).(type){case int:}", "*ast.TypeSwitchStmt"},
+		{"impossible_assertion", "var e error; _ = e.(int)", "int does not implement error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -247,6 +260,11 @@ func TestUnsupportedControlFlowHasPosition(t *testing.T) {
 				t.Fatal(err)
 			}
 			src := "package fixture\nfunc F(x int) int {\n" + tc.body + "\nreturn x\n}"
+			line := "f.go:3:"
+			if tc.name == "string_const_chain" {
+				src += "\nconst size = folded\nconst folded = len(\"x\")"
+				line = "f.go:7:"
+			}
 			if err := os.WriteFile(filepath.Join(dir, "f.go"), []byte(src), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -255,7 +273,7 @@ func TestUnsupportedControlFlowHasPosition(t *testing.T) {
 				spec := frontend.VerificationSpec{ID: "reject", Decls: []frontend.DeclSpec{{Name: "x", Type: "int"}}, Steps: []frontend.CallStep{{Call: "F", Args: []string{"x"}, Returns: []string{"r"}}}, Postconditions: []string{"true"}}
 				_, err = lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
 			}
-			if err == nil || !strings.Contains(err.Error(), "f.go:3:") || !strings.Contains(err.Error(), tc.want) {
+			if err == nil || !strings.Contains(err.Error(), line) || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v", err)
 			}
 		})
@@ -403,13 +421,42 @@ func TestUnknownContractTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"Hiddden", "example.net/dep.Identity"} {
+	for _, key := range []string{"Hiddden", "example.net/dep.Identity", "Reader.ReadValue"} {
 		spec := frontend.VerificationSpec{ID: "bad_contract", Contracts: map[string][]string{key: {"true"}}}
 		_, err := lower.Select(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
 		if want := fmt.Sprintf("spec bad_contract: unknown contract function %q", key); err == nil || err.Error() != want {
 			t.Errorf("got %v, want %s", err, want)
 		}
 	}
+}
+
+func TestOpaqueFunctionInputErrors(t *testing.T) {
+	pkg, err := frontend.Load("../../testdata/boundaries", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		opaque []string
+		reason string
+	}{
+		{"Missing", nil, "unknown opaque function"},
+		{"Hidden", []string{"Hidden"}, "duplicate opaque target"},
+		{"ReadValue", nil, "cannot snapshot reachable"},
+		{"Record.Read", nil, "field Other"},
+	} {
+		spec := frontend.VerificationSpec{ID: "bad", Opaque: tc.opaque, OpaqueFunction: []string{tc.name}}
+		_, err := lower.Select(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+		if err == nil || !strings.Contains(err.Error(), "spec bad opaque_function[0]") || !strings.Contains(err.Error(), tc.reason) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+	spec := frontend.VerificationSpec{ID: "bad", Opaque: []string{"Hidden", "Hidden"}}
+	_, err = lower.Select(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+	if err == nil || !strings.Contains(err.Error(), `spec bad opaque[1]: duplicate opaque target "Hidden"`) {
+		t.Fatalf("duplicate opaque: %v", err)
+	}
+
 }
 
 func TestPanicArgumentCalls(t *testing.T) {
@@ -426,6 +473,7 @@ func Nested(p *T) { panic(fmt.Sprint(local[int](p))) }
 func Method(p *T) { panic(p.bump()) }
 func External(p *T) { panic(fmt.Sprint(p)) }
 func Simple(p *T) { panic(1 / int(*p)) }
+func Strings(p *T) { panic(append([]string{}, "x")) }
 `
 	if err := os.WriteFile(filepath.Join(dir, "f.go"), []byte(src), 0600); err != nil {
 		t.Fatal(err)
@@ -437,7 +485,7 @@ func Simple(p *T) { panic(1 / int(*p)) }
 	for _, tc := range []struct{ name, want string }{
 		{"Nested", "f.go:6:38: panic argument calls target-package function local"},
 		{"Method", "f.go:7:27: panic argument calls target-package function T.bump"},
-		{"External", ""}, {"Simple", ""},
+		{"External", ""}, {"Simple", ""}, {"Strings", ""},
 	} {
 		spec := frontend.VerificationSpec{ID: tc.name, Decls: []frontend.DeclSpec{{Name: "p", Type: "*T"}}, Steps: []frontend.CallStep{{Call: tc.name, Args: []string{"p"}}}, Postconditions: []string{"true"}}
 		_, err := lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
@@ -445,4 +493,76 @@ func Simple(p *T) { panic(1 / int(*p)) }
 			t.Errorf("%s: got %v, want %q", tc.name, err, tc.want)
 		}
 	}
+}
+
+func TestSelectedDeclarationDiagnostics(t *testing.T) {
+	pkg, err := frontend.Load("../../testdata/lowering", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ call, want string }{
+		{"FirstValue", "lazy.go:39:2: unsupported struct field field Values []int"},
+		{"Invoke", "lazy.go:29:24: call through lowering.Visitor is unsupported: function values model equality only"},
+		{"Register", "lazy.go:31:26: method Events: unsupported Go type chan int"},
+		{"Outside", "comparison.go:30:36: comparison type lowering.Second outside implementors of lowering.Kind"},
+		{"Local", "variadic.go:12:1: func collect: variadic parameter requires packing arguments into a callee slice"},
+		{"admitText", "generic.go:3:1: unsupported generic declaration admitText"},
+	} {
+		spec := frontend.VerificationSpec{ID: "reject", Steps: []frontend.CallStep{{Call: tc.call}}, Postconditions: []string{"true"}}
+		_, err := lower.Lower(pkg, &frontend.SuiteSpec{Implementors: map[string][]string{"Kind": {"First"}}, Specs: []frontend.VerificationSpec{spec}})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", tc.call, err, tc.want)
+		}
+	}
+}
+
+func TestAssertionWorldMembership(t *testing.T) {
+	pkg, err := frontend.Load("../../testdata/lowering", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ call, pos string }{
+		{"AssertOutside", "comparison.go:32:44"}, {"SwitchOutside", "comparison.go:35:7"},
+	} {
+		spec := frontend.VerificationSpec{ID: tc.call, Decls: []frontend.DeclSpec{{Name: "k", Type: "Kind"}}, Steps: []frontend.CallStep{{Call: tc.call, Args: []string{"k"}}}, Postconditions: []string{"true"}}
+		for _, world := range [][]string{{"First"}, {"Second"}, {}} {
+			_, err := lower.Lower(pkg, &frontend.SuiteSpec{Implementors: map[string][]string{"Kind": world}, Specs: []frontend.VerificationSpec{spec}})
+			if len(world) == 1 && world[0] == "First" {
+				want := tc.pos + ": assertion type lowering.Second outside implementors of lowering.Kind"
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s: got %v, want %q", tc.call, err, want)
+				}
+			} else if err != nil {
+				t.Errorf("%s %v: %v", tc.call, world, err)
+			}
+		}
+	}
+}
+
+func TestSelectedInterfaceMethodKeepsGoIndex(t *testing.T) {
+	suite, err := frontend.LoadSuiteSpec("../../testdata/lowering/lazy.spec.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := suite.LoadPackage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft, err := lower.Lower(pkg, suite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ty := range draft.Types {
+		if named, ok := ty.(ir.NamedType); ok && named.Name == "Store" {
+			methods := draft.Types[named.Underlying].(ir.InterfaceType).Methods
+			if len(methods) != 1 || methods[0].Name != "Value" || methods[0].Index != 3 || len(methods[0].Results) != 1 {
+				t.Fatalf("Store methods = %+v", methods)
+			}
+			if _, err := ircheck.Check(draft); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+	}
+	t.Fatal("missing Store")
 }

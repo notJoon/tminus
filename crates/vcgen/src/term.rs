@@ -41,6 +41,7 @@ impl indexmap::Equivalent<Term> for (&TermOp, &Ty, &[TermId]) {
 /// Go level types. The encoder picks Int, BitVec or Array sorts.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
+    Str,
     Bool,
     /// Arithmetic on this type wraps at `bits`.
     Int {
@@ -61,6 +62,7 @@ pub enum Ty {
 pub enum TermOp {
     Int(BigInt),
     Bool(bool),
+    StringLiteral(String),
     /// Free symbol from Choose or a spec decl.
     Var(String),
     Not,

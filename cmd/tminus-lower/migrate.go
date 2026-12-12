@@ -69,7 +69,8 @@ func lowerEach(suite *frontend.SuiteSpec, path, dir string, loadErr error) error
 }
 
 func checkOne(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*ircheck.CheckedProgram, string, error) {
-	if err := frontend.ValidateSuite(suite); err != nil {
+	suite, err := suite.Validated()
+	if err != nil {
 		return nil, "load", err
 	}
 	sel, err := lower.Select(pkg, suite)

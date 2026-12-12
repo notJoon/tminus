@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 3,
   "files": [
     {
       "path": "examples/gno.land/p/gnoswap/uint256/v1/arithmetic.gno"
@@ -1133,6 +1133,7 @@
         },
         {
           "kind": "assign",
+          "decl_init": true,
           "stmt": 3,
           "spec": {
             "spec": "U256_BIT_Not",
@@ -1203,6 +1204,7 @@
         },
         {
           "kind": "assign",
+          "decl_init": true,
           "stmt": 8,
           "spec": {
             "spec": "U256_BIT_Not",
@@ -1355,6 +1357,7 @@
           "text": "(= (v256 post_z_elems_arr) (- (- T256 1) (v256 pre_x_elems_arr)))",
           "binds": [
             {
+              "role": "pre",
               "name": "pre_x_ptr",
               "val": {
                 "kind": "value",
@@ -1362,6 +1365,8 @@
               }
             },
             {
+              "role": "pre",
+              "referenced": true,
               "name": "pre_x_elems_arr",
               "val": {
                 "kind": "value",
@@ -1369,6 +1374,7 @@
               }
             },
             {
+              "role": "pre",
               "name": "pre_x_elems_len",
               "val": {
                 "kind": "const",
@@ -1377,6 +1383,7 @@
               }
             },
             {
+              "role": "pre",
               "name": "pre_z_ptr",
               "val": {
                 "kind": "value",
@@ -1384,6 +1391,7 @@
               }
             },
             {
+              "role": "pre",
               "name": "pre_z_elems_arr",
               "val": {
                 "kind": "value",
@@ -1391,6 +1399,7 @@
               }
             },
             {
+              "role": "pre",
               "name": "pre_z_elems_len",
               "val": {
                 "kind": "const",
@@ -1399,6 +1408,7 @@
               }
             },
             {
+              "role": "post",
               "name": "post_x_ptr",
               "val": {
                 "kind": "value",
@@ -1406,6 +1416,7 @@
               }
             },
             {
+              "role": "post",
               "name": "post_x_elems_arr",
               "val": {
                 "kind": "value",
@@ -1413,6 +1424,7 @@
               }
             },
             {
+              "role": "post",
               "name": "post_x_elems_len",
               "val": {
                 "kind": "const",
@@ -1421,6 +1433,7 @@
               }
             },
             {
+              "role": "post",
               "name": "post_z_ptr",
               "val": {
                 "kind": "value",
@@ -1428,6 +1441,8 @@
               }
             },
             {
+              "role": "post",
+              "referenced": true,
               "name": "post_z_elems_arr",
               "val": {
                 "kind": "value",
@@ -1435,6 +1450,7 @@
               }
             },
             {
+              "role": "post",
               "name": "post_z_elems_len",
               "val": {
                 "kind": "const",
@@ -1530,6 +1546,7 @@
         },
         {
           "kind": "assign",
+          "decl_init": true,
           "stmt": 3,
           "spec": {
             "spec": "U256_BIT_Not_wrong",
@@ -1600,6 +1617,7 @@
         },
         {
           "kind": "assign",
+          "decl_init": true,
           "stmt": 8,
           "spec": {
             "spec": "U256_BIT_Not_wrong",
@@ -1752,6 +1770,7 @@
           "text": "(= (v256 post_z_elems_arr) (v256 pre_x_elems_arr))",
           "binds": [
             {
+              "role": "pre",
               "name": "pre_x_ptr",
               "val": {
                 "kind": "value",
@@ -1759,6 +1778,8 @@
               }
             },
             {
+              "role": "pre",
+              "referenced": true,
               "name": "pre_x_elems_arr",
               "val": {
                 "kind": "value",
@@ -1766,6 +1787,7 @@
               }
             },
             {
+              "role": "pre",
               "name": "pre_x_elems_len",
               "val": {
                 "kind": "const",
@@ -1774,6 +1796,7 @@
               }
             },
             {
+              "role": "pre",
               "name": "pre_z_ptr",
               "val": {
                 "kind": "value",
@@ -1781,6 +1804,7 @@
               }
             },
             {
+              "role": "pre",
               "name": "pre_z_elems_arr",
               "val": {
                 "kind": "value",
@@ -1788,6 +1812,7 @@
               }
             },
             {
+              "role": "pre",
               "name": "pre_z_elems_len",
               "val": {
                 "kind": "const",
@@ -1796,6 +1821,7 @@
               }
             },
             {
+              "role": "post",
               "name": "post_x_ptr",
               "val": {
                 "kind": "value",
@@ -1803,6 +1829,7 @@
               }
             },
             {
+              "role": "post",
               "name": "post_x_elems_arr",
               "val": {
                 "kind": "value",
@@ -1810,6 +1837,7 @@
               }
             },
             {
+              "role": "post",
               "name": "post_x_elems_len",
               "val": {
                 "kind": "const",
@@ -1818,6 +1846,7 @@
               }
             },
             {
+              "role": "post",
               "name": "post_z_ptr",
               "val": {
                 "kind": "value",
@@ -1825,6 +1854,8 @@
               }
             },
             {
+              "role": "post",
+              "referenced": true,
               "name": "post_z_elems_arr",
               "val": {
                 "kind": "value",
@@ -1832,6 +1863,7 @@
               }
             },
             {
+              "role": "post",
               "name": "post_z_elems_len",
               "val": {
                 "kind": "const",

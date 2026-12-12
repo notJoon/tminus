@@ -13,6 +13,8 @@ pub mod state;
 pub mod term;
 
 mod exec;
+mod validate;
+pub use validate::validate;
 
 use ir::{FuncId, Span, SpecPath, StmtId, TrapKind};
 use term::{TermId, TermTable};
@@ -24,6 +26,9 @@ id!(ObligationId, AssumptionId, RawId);
 /// Output of VC generation for one spec.
 #[derive(Debug)]
 pub struct VerificationConditions {
+    /// Applied contracts, including predicates without a result-to-predicate witness edge.
+    pub applied_contracts: std::collections::BTreeMap<ir::ContractId, Vec<(TermId, TermId)>>,
+    pub model_values: Vec<ModelValue>,
     pub call_assumptions: Vec<CallAssumption>,
     pub spec: String,
     pub smt_defs: Vec<String>,
@@ -34,9 +39,38 @@ pub struct VerificationConditions {
 }
 
 #[derive(Debug)]
+pub struct ModelValue {
+    pub name: String,
+    pub term: TermId,
+    pub active: TermId,
+}
+
+impl Origin {
+    pub fn location(&self, files: &[ir::File]) -> String {
+        if let Some(span) = self.span {
+            let path = files
+                .get(span.file.0 as usize)
+                .map_or("<unknown>", |f| &f.path);
+            format!("{path}:{}:{}", span.line, span.col)
+        } else if let Some(spec) = &self.spec {
+            format!("{}:{}", spec.spec, spec.field)
+        } else {
+            format!("func#{}@stmt#{}", self.func.0, self.stmt.0)
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum CallTarget {
+    Contract(ir::ContractId),
+    Named(String),
+}
+
+#[derive(Debug)]
 pub struct CallAssumption {
+    pub implementor_limit: Option<usize>,
     pub kind: &'static str,
-    pub target: String,
+    pub target: CallTarget,
     pub origin: Origin,
     pub predicate: Option<String>,
 }
@@ -79,10 +113,16 @@ pub struct Origin {
 /// A raw SMT escape. Raw terms take the bound terms as args in `binds` order.
 #[derive(Debug)]
 pub struct RawSmt {
-    pub local_bindings: bool,
     pub text: String,
-    pub binds: Vec<String>,
+    pub binds: Vec<RawBind>,
     pub origin: Origin,
+}
+
+#[derive(Debug)]
+pub struct RawBind {
+    pub name: String,
+    pub role: ir::BindRole,
+    pub referenced: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

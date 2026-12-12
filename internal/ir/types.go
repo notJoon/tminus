@@ -15,6 +15,8 @@ type IntType struct {
 
 type BoolType struct{}
 
+type StringType struct{}
+
 type ArrayType struct {
 	Len  int64  `json:"len"`
 	Elem TypeID `json:"elem"`
@@ -43,11 +45,14 @@ type PointerType struct {
 }
 
 type InterfaceType struct {
-	Methods      []IfaceMethod `json:"methods"`
-	Implementors []TypeID      `json:"implementors"` // named types of this program that satisfy it
+	Open          bool          `json:"open"`
+	ExceededLimit int           `json:"exceeded_limit,omitempty"` // dispatch summarized after exceeding this bound
+	Methods       []IfaceMethod `json:"methods"`
+	Implementors  []TypeID      `json:"implementors"` // ordered known concrete dynamic types
 }
 
 type IfaceMethod struct {
+	Index   int      `json:"index"`
 	Name    string   `json:"name"`
 	Params  []TypeID `json:"params"`
 	Results []TypeID `json:"results"`
@@ -60,12 +65,13 @@ type NamedType struct {
 	Methods    []FuncID `json:"methods"`
 }
 
-// ExternalType is a stdlib type only reachable through intrinsics, e.g. hash.Hash.
+// ExternalType represents an opaque type, including the underlying sort of named functions.
 type ExternalType struct {
 	Name string `json:"name"`
 }
 
 func (IntType) isType()       {}
+func (StringType) isType()    {}
 func (BoolType) isType()      {}
 func (ArrayType) isType()     {}
 func (SliceType) isType()     {}
@@ -76,13 +82,18 @@ func (InterfaceType) isType() {}
 func (NamedType) isType()     {}
 func (ExternalType) isType()  {}
 
-// Underlying follows named types to their concrete type.
+// Underlying follows named types to their concrete type, returning an invalid ID
+// for a dangling or cyclic chain in unchecked input.
 func (p *Program) Underlying(id TypeID) TypeID {
-	for {
+	for range len(p.Types) {
+		if id < 0 || int(id) >= len(p.Types) {
+			return -1
+		}
 		n, ok := p.Types[id].(NamedType)
 		if !ok {
 			return id
 		}
 		id = n.Underlying
 	}
+	return -1
 }

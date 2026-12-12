@@ -192,3 +192,22 @@ func TestLoadRejectsNonStandardImport(t *testing.T) {
 		t.Fatalf("import error: %v", err)
 	}
 }
+
+func TestPredicateQuotedTokens(t *testing.T) {
+	const text = "  (= |a \"b\"| \"post_x\"\"quote\" |pre_a|)"
+	var spec VerificationSpec
+	p, err := spec.Predicate(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Symbols) != 3 || !p.Symbols["="] || !p.Symbols[`a "b"`] || !p.Symbols["pre_a"] {
+		t.Fatalf("symbols = %v", p.Symbols)
+	}
+	if len(p.Literals) != 1 {
+		t.Fatalf("literals = %v", p.Literals)
+	}
+	lit := p.Literals[0]
+	if lit.Value != `post_x"quote` || text[lit.Start:lit.End] != `"post_x""quote"` {
+		t.Fatalf("literal = %+v", lit)
+	}
+}

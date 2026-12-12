@@ -62,6 +62,31 @@ func checkProgram(p *ir.Program) error {
 			if !validTypeID(p, t.Elem) {
 				return fmt.Errorf("types[%d]: invalid pointer", i)
 			}
+		case ir.InterfaceType:
+			for j, id := range t.Implementors {
+				if !validTypeID(p, id) {
+					return fmt.Errorf("types[%d].implementors[%d]: invalid type %d", i, j, id)
+				}
+				base := id
+				if named, ok := p.Types[id].(ir.NamedType); ok {
+					base = named.Underlying
+				}
+				if !validTypeID(p, base) || isType[ir.NamedType](p, base) || isType[ir.InterfaceType](p, base) {
+					return fmt.Errorf("types[%d].implementors[%d]: type %d must be concrete", i, j, id)
+				}
+			}
+			for j, method := range t.Methods {
+				if method.Index < 0 || j > 0 && method.Index <= t.Methods[j-1].Index {
+					return fmt.Errorf("types[%d].methods[%d]: invalid method index %d", i, j, method.Index)
+				}
+				for _, ids := range [][]ir.TypeID{method.Params, method.Results} {
+					for _, id := range ids {
+						if !validTypeID(p, id) {
+							return fmt.Errorf("types[%d]: invalid interface method signature", i)
+						}
+					}
+				}
+			}
 		case ir.NamedType:
 			if !validTypeID(p, t.Underlying) || isType[ir.NamedType](p, t.Underlying) {
 				return fmt.Errorf("types[%d]: invalid underlying type", i)
@@ -102,6 +127,11 @@ func checkProgram(p *ir.Program) error {
 
 	harnesses := make([]bool, len(p.Funcs))
 	for i, h := range p.Specs {
+		for id := range h.Contracts {
+			if !inRange(id, len(p.ContractTargets)) {
+				return fmt.Errorf("specs[%d].contracts[%d]: invalid contract target", i, id)
+			}
+		}
 		if !validFuncID(p, h.Harness) {
 			return fmt.Errorf("specs[%d] (%s): harness FuncID %d out of range", i, h.ID, h.Harness)
 		}
@@ -125,6 +155,9 @@ func checkProgram(p *ir.Program) error {
 }
 
 func checkSignature(p *ir.Program, fid ir.FuncID, fn *ir.Func) error {
+	if id := fn.Contract; id != nil && (!inRange(*id, len(p.ContractTargets)) || p.ContractTargets[*id] != fn.Name) {
+		return fmt.Errorf("funcs[%d]: invalid contract target %d", fid, *id)
+	}
 	if err := checkSpan(p, fn.Span); err != nil {
 		return fmt.Errorf("func %d (%s): %w", fid, fn.Name, err)
 	}

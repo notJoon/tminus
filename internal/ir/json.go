@@ -18,6 +18,14 @@ func (v BoolType) MarshalJSON() ([]byte, error) {
 	}{"bool", fields(v)})
 }
 
+func (v StringType) MarshalJSON() ([]byte, error) {
+	type fields StringType
+	return json.Marshal(struct {
+		Kind string `json:"kind"`
+		fields
+	}{"string", fields(v)})
+}
+
 func (v ArrayType) MarshalJSON() ([]byte, error) {
 	type fields ArrayType
 	return json.Marshal(struct {
@@ -280,9 +288,10 @@ func (v Const) MarshalJSON() ([]byte, error) {
 		decimal = v.Int.String()
 	}
 	return json.Marshal(struct {
-		Kind string `json:"kind"`
-		Type TypeID `json:"type"`
-		Int  string `json:"int,omitempty"`
-		Bool bool   `json:"bool,omitempty"`
-	}{"const", v.Type, decimal, v.Bool})
+		Kind      string `json:"kind"`
+		Type      TypeID `json:"type"`
+		Int       string `json:"int,omitempty"`
+		Bool      bool   `json:"bool,omitempty"`
+		StringHex string `json:"string_hex,omitempty"`
+	}{"const", v.Type, decimal, v.Bool, v.StringHex})
 }

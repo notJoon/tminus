@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 3,
   "files": [
     {
       "path": "testdata/exchange/exchange.go"
@@ -297,6 +297,8 @@
           "text": "(= post_r 7)",
           "binds": [
             {
+              "role": "post",
+              "referenced": true,
               "name": "post_r",
               "val": {
                 "kind": "value",
@@ -359,6 +361,8 @@
           "text": "(= post_r 8)",
           "binds": [
             {
+              "role": "post",
+              "referenced": true,
               "name": "post_r",
               "val": {
                 "kind": "value",

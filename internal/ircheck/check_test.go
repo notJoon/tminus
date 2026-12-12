@@ -2,6 +2,7 @@ package ircheck_test
 
 import (
 	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/notJoon/tminus/internal/ir"
@@ -43,11 +44,11 @@ func validDraft() *lower.CoreDraft {
 					Body: ir.Block{
 						ir.Choose{Origin: ir.Origin{Stmt: 0}, Dst: 0},
 						ir.Assign{Origin: ir.Origin{Stmt: 1}, Dst: ir.Local{Local: 0}, Src: ir.Value{ID: 0}},
-						ir.Raw{Origin: ir.Origin{Stmt: 2}, Dst: 1, Text: "(= pre_d 3)", Binds: []ir.Bind{{Name: "pre_d", Val: ir.Value{ID: 0}}}},
+						ir.Raw{Origin: ir.Origin{Stmt: 2}, Dst: 1, Text: "(= pre_d 3)", Binds: []ir.Bind{{Role: ir.BindPre, Referenced: true, Name: "pre_d", Val: ir.Value{ID: 0}}}},
 						ir.Assume{Origin: ir.Origin{Stmt: 3}, Cond: ir.Value{ID: 1}},
 						ir.Load{Origin: ir.Origin{Stmt: 4}, Dst: 2, Src: ir.Local{Local: 0}},
 						ir.Call{Origin: ir.Origin{Stmt: 5}, Dsts: []ir.ValueID{3}, Callee: ir.Callee{Kind: ir.CalleeFunc, Func: 1}, Args: []ir.Operand{ir.Value{ID: 2}}},
-						ir.Raw{Origin: ir.Origin{Stmt: 6}, Dst: 4, Text: "(= post_r 4)", Binds: []ir.Bind{{Name: "post_r", Val: ir.Value{ID: 3}}}},
+						ir.Raw{Origin: ir.Origin{Stmt: 6}, Dst: 4, Text: "(= post_r 4)", Binds: []ir.Bind{{Role: ir.BindPost, Referenced: true, Name: "post_r", Val: ir.Value{ID: 3}}}},
 						ir.Assert{Origin: ir.Origin{Stmt: 7}, Cond: ir.Value{ID: 4}},
 					},
 				},
@@ -189,5 +190,84 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 				t.Fatalf("expected %s to fail", tc.name)
 			}
 		})
+	}
+}
+
+func TestClosedInterfaceConvert(t *testing.T) {
+	d := validDraft()
+	d.Types = append(d.Types, ir.InterfaceType{Implementors: []ir.TypeID{1}})
+	f := &d.Funcs[1]
+	f.Values = append(f.Values, 2)
+	f.Body = append(ir.Block{ir.Eval{Op: ir.OpConvert, Dst: 3, Type: 2, Args: []ir.Operand{ir.Const{Type: 0}}}}, f.Body...)
+	_, err := ircheck.Check(d)
+	if err == nil || !strings.Contains(err.Error(), "func Quotient body[0]: convert: type 0 is not an implementor of interface 2") {
+		t.Fatalf("unexpected diagnostic: %v", err)
+	}
+}
+
+func TestInterfaceCandidatesMustBeConcrete(t *testing.T) {
+	for _, tc := range []struct {
+		field string
+		want  string
+		iface ir.InterfaceType
+	}{
+		{"implementors", "types[2].implementors[0]: type 2 must be concrete", ir.InterfaceType{Implementors: []ir.TypeID{2}}},
+		{"out of range", "types[2].implementors[0]: invalid type 99", ir.InterfaceType{Implementors: []ir.TypeID{99}}},
+		{"open", "types[2].implementors[0]: type 4 must be concrete", ir.InterfaceType{Open: true, Implementors: []ir.TypeID{4}}},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			d := validDraft()
+			d.Types = append(d.Types, tc.iface, ir.NamedType{Underlying: 2}, ir.NamedType{Underlying: 3})
+			_, err := ircheck.Check(d)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("unexpected diagnostic: %v", err)
+			}
+		})
+	}
+}
+
+func TestInterfaceTypeTestMembership(t *testing.T) {
+	for _, op := range []ir.Op{ir.OpTypeIs, ir.OpTypeAssert} {
+		for _, tc := range []struct {
+			open   bool
+			target ir.TypeID
+			valid  bool
+		}{{false, 0, false}, {false, 1, true}, {true, 0, true}} {
+			d := validDraft()
+			d.Types = append(d.Types, ir.InterfaceType{Open: tc.open, Implementors: []ir.TypeID{1}})
+			f := &d.Funcs[1]
+			dst := tc.target
+			if op == ir.OpTypeIs {
+				dst = 1
+			}
+			f.Values = append(f.Values, dst)
+			f.Body = append(ir.Block{ir.Eval{Op: op, Dst: 3, Type: tc.target, Args: []ir.Operand{ir.Const{Type: 2}}}}, f.Body...)
+			_, err := ircheck.Check(d)
+			if tc.valid && err != nil || !tc.valid && (err == nil || !strings.Contains(err.Error(), "func Quotient body[0]") || !strings.Contains(err.Error(), "outside implementors")) {
+				t.Errorf("%s %+v: %v", op, tc, err)
+			}
+		}
+	}
+}
+
+func TestInterfaceConvertSubset(t *testing.T) {
+	for _, tc := range []struct {
+		source, target ir.InterfaceType
+		valid          bool
+	}{
+		{ir.InterfaceType{Implementors: []ir.TypeID{1}}, ir.InterfaceType{Implementors: []ir.TypeID{0, 1}}, true},
+		{ir.InterfaceType{Implementors: []ir.TypeID{0, 1}}, ir.InterfaceType{Implementors: []ir.TypeID{1}}, false},
+		{ir.InterfaceType{Open: true}, ir.InterfaceType{Implementors: []ir.TypeID{1}}, false},
+		{ir.InterfaceType{Open: true}, ir.InterfaceType{Open: true}, true},
+	} {
+		d := validDraft()
+		d.Types = append(d.Types, tc.source, tc.target)
+		f := &d.Funcs[1]
+		f.Values = append(f.Values, 3)
+		f.Body = append(ir.Block{ir.Eval{Op: ir.OpConvert, Dst: 3, Type: 3, Args: []ir.Operand{ir.Const{Type: 2}}}}, f.Body...)
+		_, err := ircheck.Check(d)
+		if tc.valid && err != nil || !tc.valid && (err == nil || !strings.Contains(err.Error(), "func Quotient body[0]: convert:")) {
+			t.Errorf("%+v: %v", tc, err)
+		}
 	}
 }

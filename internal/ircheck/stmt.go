@@ -98,7 +98,15 @@ func (fc *funcChecker) operandType(op ir.Operand) (ir.TypeID, error) {
 		if !validTypeID(fc.prog, v.Type) {
 			return 0, fmt.Errorf("Const TypeID %d out of range", v.Type)
 		}
-		switch fc.underlying(v.Type).(type) {
+		base := fc.underlying(v.Type)
+		if _, str := base.(ir.StringType); str {
+			if v.Int != nil || v.Bool {
+				return 0, errors.New("numeric or boolean literal on string Const")
+			}
+		} else if v.StringHex != "" {
+			return 0, errors.New("string literal on non-string Const")
+		}
+		switch base.(type) {
 		case ir.IntType:
 			if v.Bool {
 				return 0, errors.New("bool literal on int Const")
@@ -344,12 +352,39 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 			return err
 		}
 
+		if s.Op == ir.OpTypeIs || s.Op == ir.OpTypeAssert {
+			if len(argTys) != 1 {
+				return errors.New("type test expects one interface")
+			}
+			iface, ok := fc.underlying(argTys[0]).(ir.InterfaceType)
+			if !ok {
+				return errors.New("type test expects interface")
+			}
+			if !iface.Open && !slices.Contains(iface.Implementors, s.Type) {
+				return fmt.Errorf("%s: type %d outside implementors of interface %d", s.Op, s.Type, argTys[0])
+			}
+			if s.Op == ir.OpTypeIs {
+				if _, ok := fc.underlying(dstTy).(ir.BoolType); !ok {
+					return errors.New("type_is requires bool result")
+				}
+				return nil
+			}
+			if dstTy != s.Type {
+				return errors.New("type_assert result mismatch")
+			}
+			return nil
+		}
 		if !sameType(fc.prog, dstTy, s.Type) {
 			return fmt.Errorf("eval result type %d does not match Dst type %d", s.Type, dstTy)
 		}
 		return fc.checkEvalOp(s.Op, argTys, dstTy)
 
 	case ir.Call:
+		if id := s.Callee.Contract; id != nil {
+			if (s.Callee.Kind != ir.CalleeExtern && s.Callee.Kind != ir.CalleeIface) || !inRange(*id, len(fc.prog.ContractTargets)) || fc.prog.ContractTargets[*id] != s.Callee.Name {
+				return fmt.Errorf("invalid contract target %d", *id)
+			}
+		}
 		if err := checkSpan(fc.prog, s.Span); err != nil {
 			return err
 		}
@@ -366,7 +401,7 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 				}
 				elem = sl.Elem
 				return nil
-			}, func(ty ir.TypeID) error {
+			}, func(_ int, ty ir.TypeID) error {
 				if fc.underlying(ty) != (ir.IntType{Bits: 64, Signed: true}) {
 					return errors.New("copy requires int result")
 				}
@@ -381,6 +416,9 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		}
 		if s.Callee.Kind == ir.CalleeIntrinsic {
 			return fc.checkIntrinsic(s)
+		}
+		if s.Callee.Kind == ir.CalleeIface {
+			return fc.checkIfaceCallee(s)
 		}
 		if s.Callee.Kind != ir.CalleeFunc {
 			return fmt.Errorf("unsupported callee kind %q", s.Callee.Kind)
@@ -437,8 +475,11 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		}
 		_, array := base.(ir.ArrayType)
 		_, integer := base.(ir.IntType)
+		_, str := base.(ir.StringType)
+		opaque := base == (ir.ExternalType{Name: "func"})
 		_, structure := base.(ir.StructType)
-		if !array && !integer && !boolean && !structure {
+		_, iface := base.(ir.InterfaceType)
+		if !iface && !array && !integer && !boolean && !str && !opaque && !structure {
 			return fmt.Errorf("unsupported choose destination TypeID %d", dstTy)
 		}
 		if s.MaxCap != 0 {
@@ -451,6 +492,11 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 			return err
 		}
 		for i, b := range s.Binds {
+			switch b.Role {
+			case ir.BindPre, ir.BindPost, ir.BindSnapshot, ir.BindPreObserve, ir.BindObserve, ir.BindLiteral:
+			default:
+				return fmt.Errorf("raw bind[%d]: invalid role %q", i, b.Role)
+			}
 			if b.Name == "" {
 				return fmt.Errorf("raw bind[%d]: empty name", i)
 			}
@@ -533,4 +579,54 @@ func validTrapKind(k ir.TrapKind) bool {
 	default:
 		return false
 	}
+}
+
+func (fc *funcChecker) checkIfaceCallee(s ir.Call) error {
+	if !validTypeID(fc.prog, s.Callee.Iface) || len(s.Args) == 0 {
+		return errors.New("invalid interface receiver")
+	}
+	iface, ok := fc.underlying(s.Callee.Iface).(ir.InterfaceType)
+	if !ok {
+		return errors.New("expected interface receiver")
+	}
+	index := s.Callee.Method
+	if index == nil {
+		return errors.New("missing interface method")
+	}
+	i := slices.IndexFunc(iface.Methods, func(m ir.IfaceMethod) bool { return m.Index == *index })
+	if i < 0 {
+		return errors.New("unknown interface method")
+	}
+	method := iface.Methods[i]
+
+	params := append([]ir.TypeID{s.Callee.Iface}, method.Params...)
+	if len(s.Args) != len(params) || len(s.Dsts) != len(method.Results) {
+		return errors.New("interface method arity")
+	}
+	var target *ir.Func
+	if iface.Open {
+		if s.Callee.Func != 0 {
+			return errors.New("unexpected dispatch function for summary")
+		}
+	} else {
+		if s.Callee.Func == 0 || !validFuncID(fc.prog, s.Callee.Func) {
+			return errors.New("invalid interface dispatch function")
+		}
+		target = &fc.prog.Funcs[s.Callee.Func]
+		if len(target.Params) != len(params) || len(target.Results) != len(method.Results) {
+			return errors.New("dispatch arity mismatch")
+		}
+
+	}
+	return fc.checkCallOperands(s, func(i int, t ir.TypeID) error {
+		if !sameType(fc.prog, t, params[i]) || target != nil && !sameType(fc.prog, t, target.Locals[target.Params[i]].Type) {
+			return errors.New("interface parameter mismatch")
+		}
+		return nil
+	}, func(i int, t ir.TypeID) error {
+		if !sameType(fc.prog, t, method.Results[i]) || target != nil && !sameType(fc.prog, t, target.Results[i]) {
+			return errors.New("interface result mismatch")
+		}
+		return nil
+	})
 }

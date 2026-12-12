@@ -1,0 +1,24 @@
+{
+  "suite_name": "Strings",
+  "package_dir": ".",
+  "specs": [
+    {"id": "Allowed_correct", "decls": [{"name": "x", "type": "Name"}], "steps": [{"call": "Allowed", "args": ["x"], "returns": ["v"]}], "postconditions": ["(= post_v (or (= pre_x \"home\") (= pre_x \"tmp\")))"], "expect": "unsat"},
+    {"id": "Allowed_wrong", "decls": [{"name": "x", "type": "Name"}], "steps": [{"call": "Allowed", "args": ["x"], "returns": ["v"]}], "postconditions": ["(not (= post_v (or (= pre_x \"home\") (= pre_x \"tmp\"))))"], "expect": "sat"},
+    {"id": "Equal_correct", "decls": [{"name": "a", "type": "string"}, {"name": "b", "type": "string"}], "steps": [{"call": "Equal", "args": ["a", "b"], "returns": ["v"]}], "postconditions": ["(= post_v (= pre_a pre_b))"], "expect": "unsat"},
+    {"id": "Equal_wrong", "decls": [{"name": "a", "type": "string"}, {"name": "b", "type": "string"}], "steps": [{"call": "Equal", "args": ["a", "b"], "returns": ["v"]}], "postconditions": ["(not (= post_v (= pre_a pre_b)))"], "expect": "sat"},
+    {"id": "Different_correct", "decls": [{"name": "x", "type": "string"}], "preconditions": ["(= pre_x \"allow\")"], "steps": [{"call": "Different", "args": ["x"], "returns": ["v"]}], "postconditions": ["post_v"], "expect": "unsat"},
+    {"id": "Different_wrong", "decls": [{"name": "x", "type": "string"}], "preconditions": ["(= pre_x \"allow\")"], "steps": [{"call": "Different", "args": ["x"], "returns": ["v"]}], "postconditions": ["(not post_v)"], "expect": "sat"},
+    {"id": "Set_correct", "decls": [{"name": "e", "type": "*Entry"}, {"name": "s", "type": "string"}], "observe": ["e.Name"], "steps": [{"call": "Set", "args": ["e", "s"]}], "postconditions": ["(= post_e.Name pre_s)"], "expect": "unsat"},
+    {"id": "Set_wrong", "decls": [{"name": "e", "type": "*Entry"}, {"name": "s", "type": "string"}], "observe": ["e.Name"], "steps": [{"call": "Set", "args": ["e", "s"]}], "postconditions": ["(not (= post_e.Name pre_s))"], "expect": "sat"},
+    {"id": "Quoted_correct", "steps": [{"call": "Quoted", "returns": ["v"]}], "postconditions": ["(= post_v \"a\"\"b (pre_e)\")"], "expect": "unsat"},
+    {"id": "Quoted_wrong", "steps": [{"call": "Quoted", "returns": ["v"]}], "postconditions": ["(not (= post_v \"a\"\"b (pre_e)\"))"], "expect": "sat"},
+    {"id": "EmptyArray_correct", "steps": [{"call": "EmptyArray", "returns": ["v"]}], "postconditions": ["(= post_v \"\")"], "expect": "unsat"},
+    {"id": "EmptyArray_wrong", "steps": [{"call": "EmptyArray", "returns": ["v"]}], "postconditions": ["(not (= post_v \"\"))"], "expect": "sat"},
+    {"id": "Zero_correct", "steps": [{"call": "Zero", "returns": ["v"]}], "postconditions": ["(= post_v \"\")"], "expect": "unsat"},
+    {"id": "Zero_wrong", "steps": [{"call": "Zero", "returns": ["v"]}], "postconditions": ["(not (= post_v \"\"))"], "expect": "sat"},
+    {"id": "Copied_correct", "decls": [{"name": "src", "type": "[2]Name"}], "steps": [{"call": "Copied", "args": ["src"], "returns": ["v"]}], "postconditions": ["(= post_v (select pre_src 1))"], "expect": "unsat"},
+    {"id": "Copied_wrong", "decls": [{"name": "src", "type": "[2]Name"}], "steps": [{"call": "Copied", "args": ["src"], "returns": ["v"]}], "postconditions": ["(not (= post_v (select pre_src 1)))"], "expect": "sat"},
+    {"id": "Bytes_correct", "steps": [{"call": "Bytes", "args": ["\"\\xff\\\"\""], "returns": ["v"]}], "postconditions": ["post_v"], "expect": "unsat"},
+    {"id": "Bytes_wrong", "steps": [{"call": "Bytes", "args": ["\"\\xff\\\"\""], "returns": ["v"]}], "postconditions": ["(not post_v)"], "expect": "sat"}
+  ]
+}

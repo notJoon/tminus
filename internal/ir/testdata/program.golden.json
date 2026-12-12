@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 3,
   "files": [
     {
       "path": "init.go"
@@ -46,6 +46,7 @@
     },
     {
       "kind": "interface",
+      "open": false,
       "methods": null,
       "implementors": [
         8
@@ -196,6 +197,8 @@
           "text": "b",
           "binds": [
             {
+              "role": "post",
+              "referenced": true,
               "name": "b",
               "val": {
                 "kind": "value",

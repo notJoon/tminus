@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer};
 
+pub const VERSION: u32 = 3;
+
 // Go encodes nil slices and maps as null.
 fn null_as_empty<'de, T, D>(deserializer: D) -> Result<T, D::Error>
 where
@@ -14,12 +16,14 @@ where
 }
 
 id!(
-    FileId, TypeId, FuncId, GlobalId, LocalId, ValueId, LabelId, StmtId
+    ContractId, FileId, TypeId, FuncId, GlobalId, LocalId, ValueId, LabelId, StmtId
 );
 
 #[derive(Debug, Deserialize)]
 pub struct Program {
     pub version: u32,
+    #[serde(default)]
+    pub contract_targets: Vec<String>,
     #[serde(deserialize_with = "null_as_empty")]
     pub files: Vec<File>,
     #[serde(deserialize_with = "null_as_empty")]
@@ -63,11 +67,20 @@ pub struct Origin {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct Predicate {
+    pub text: String,
+    #[serde(deserialize_with = "null_as_empty")]
+    pub symbols: std::collections::BTreeSet<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct Spec {
     #[serde(default)]
     pub opaque: Vec<String>,
     #[serde(default)]
-    pub contracts: BTreeMap<String, Vec<String>>,
+    pub opaque_function: Vec<String>,
+    #[serde(default)]
+    pub contracts: BTreeMap<ContractId, Vec<Predicate>>,
     pub recursion_depth: Option<usize>,
     #[serde(default)]
     pub allow_panic: bool,
@@ -113,6 +126,7 @@ pub enum Type {
         signed: bool,
     },
     Bool,
+    String,
     Array {
         len: u64,
         elem: TypeId,
@@ -132,6 +146,9 @@ pub enum Type {
         elem: TypeId,
     },
     Interface {
+        open: bool,
+        #[serde(default)]
+        exceeded_limit: usize,
         #[serde(deserialize_with = "null_as_empty")]
         methods: Vec<IfaceMethod>,
         #[serde(deserialize_with = "null_as_empty")]
@@ -157,6 +174,7 @@ pub struct Field {
 
 #[derive(Debug, Deserialize)]
 pub struct IfaceMethod {
+    pub index: usize,
     pub name: String,
     #[serde(deserialize_with = "null_as_empty")]
     pub params: Vec<TypeId>,
@@ -166,6 +184,7 @@ pub struct IfaceMethod {
 
 #[derive(Debug, Deserialize)]
 pub struct Func {
+    pub contract: Option<ContractId>,
     pub name: String,
     pub recv: Option<Receiver>,
     #[serde(deserialize_with = "null_as_empty")]
@@ -204,6 +223,8 @@ pub type Block = Vec<Stmt>;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Stmt {
     Assign {
+        #[serde(default)]
+        decl_init: bool,
         #[serde(flatten)]
         origin: Origin,
         dst: Place,
@@ -325,8 +346,26 @@ pub enum Stmt {
     },
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BindRole {
+    Pre,
+    Post,
+    Snapshot,
+    PreObserve,
+    Observe,
+    Literal,
+    #[serde(skip)]
+    Argument,
+    #[serde(skip)]
+    Result,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Bind {
+    pub role: BindRole,
+    #[serde(default)]
+    pub referenced: bool,
     pub name: String,
     pub val: Operand,
 }
@@ -357,13 +396,15 @@ pub enum Operand {
     Value {
         id: ValueId,
     },
-    /// `int` is a decimal string. Other types without `int` or `bool` are zero values.
+    /// Integers use decimal and Go string bytes use lowercase hex. Omitted payloads are zero.
     Const {
         #[serde(rename = "type")]
         ty: TypeId,
         int: Option<String>,
         #[serde(default)]
         bool: bool,
+        #[serde(default)]
+        string_hex: String,
     },
 }
 
@@ -439,6 +480,9 @@ impl TrapKind {
 
 #[derive(Debug, Deserialize)]
 pub struct Callee {
+    pub contract: Option<ContractId>,
+    #[serde(default)]
+    pub method: Option<usize>,
     pub kind: CalleeKind,
     pub func: FuncId,
     pub iface: TypeId,

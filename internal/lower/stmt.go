@@ -26,7 +26,7 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 		if err := fb.lowerStmt(s.Init); err != nil {
 			return err
 		}
-		if v := fb.l.pkg.Info.Types[s.Cond].Value; v != nil {
+		if v := fb.l.expressions[ast.Unparen(s.Cond)].value; v != nil {
 			if constant.BoolVal(v) {
 				return fb.lowerStmt(s.Body)
 			}
@@ -46,6 +46,8 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 		}
 		fb.emitIf(s, cond, then, els)
 		return nil
+	case *ast.TypeSwitchStmt:
+		return fb.lowerTypeSwitch(s)
 	case *ast.SwitchStmt:
 		return fb.lowerSwitch(s)
 	case *ast.ForStmt:
@@ -55,7 +57,11 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 		return fb.lowerStmt(s.Stmt)
 	case *ast.BranchStmt:
 		if s.Label == nil {
-			if s.Tok == token.BREAK && fb.breakLoop {
+			if s.Tok == token.BREAK && fb.breakTo.kind == breakLabel {
+				fb.emit(ir.Jump{Origin: fb.at(s), Target: fb.breakTo.label})
+				return nil
+			}
+			if s.Tok == token.BREAK && fb.breakTo.kind == breakLoop {
 				fb.emit(ir.Break{Origin: fb.at(s)})
 				return nil
 			}
@@ -96,6 +102,12 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 		if len(s.Results) == 0 {
 			for _, loc := range fb.results {
 				vals = append(vals, fb.load(s, fb.fn.Locals[loc].Type, ir.Local{Local: loc}))
+			}
+		}
+		for i, v := range vals {
+			vals[i], err = fb.coerceGo(func() ir.Origin { return fb.at(s) }, v, fb.resultTypes.At(i).Type())
+			if err != nil {
+				return fmt.Errorf("%s: %w", fb.l.pos(s), err)
 			}
 		}
 		fb.emit(ir.Return{Origin: fb.at(s), Vals: vals})
@@ -143,9 +155,8 @@ func (fb *funcBuilder) lowerVarDecl(s *ast.DeclStmt) error {
 
 func (fb *funcBuilder) lowerAssign(s *ast.AssignStmt) error {
 	if s.Tok != token.DEFINE && s.Tok != token.ASSIGN {
-		// go/token lists x op= y tokens in the same order as the binary operators.
-		op, ok := binaryOps[s.Tok-token.ADD_ASSIGN+token.ADD]
-		if !ok {
+		op := fb.l.expressions[s].op
+		if op == "" {
 			return fmt.Errorf("%s: unsupported assignment operator %s", fb.l.pos(s), s.Tok)
 		}
 		return fb.update(s, s.Lhs[0], op, s.Rhs[0])
@@ -175,6 +186,10 @@ func (fb *funcBuilder) lowerAssign(s *ast.AssignStmt) error {
 
 	stmtSpan := fb.l.spanOf(s)
 	for i, lhs := range s.Lhs {
+		rhsOps[i], err = fb.coerceGo(func() ir.Origin { return fb.at(lhs) }, rhsOps[i], fb.l.pkg.Info.TypeOf(lhs))
+		if err != nil {
+			return fmt.Errorf("%s: %w", fb.l.pos(lhs), err)
+		}
 		if p := places[i]; p.Place != nil {
 			fb.placeTraps(lhs, p)
 			fb.emit(ir.Assign{Origin: fb.origin(stmtSpan), Dst: p.Place, Src: rhsOps[i]})
@@ -302,9 +317,10 @@ func (fb *funcBuilder) lowerFor(s *ast.ForStmt) error {
 		return err
 	}
 	body, err := fb.capture(func() error {
-		inLoop, breakLoop := fb.inLoop, fb.breakLoop
-		fb.inLoop, fb.breakLoop = true, true
-		defer func() { fb.inLoop, fb.breakLoop = inLoop, breakLoop }()
+		inLoop := fb.inLoop
+		fb.inLoop = true
+		defer func() { fb.inLoop = inLoop }()
+		defer fb.setBreak(breakTo{kind: breakLoop})()
 		return fb.lowerStmt(s.Body)
 	})
 	if err != nil {
@@ -336,12 +352,20 @@ func (fb *funcBuilder) lowerSwitch(s *ast.SwitchStmt) error {
 		}
 		tag = v
 	}
-	savedBreak := fb.breakLoop
-	fb.breakLoop = false
-	defer func() { fb.breakLoop = savedBreak }()
+	defer fb.setBreak(breakTo{})()
+	return fb.switchCases(s.Body, func(e ast.Expr) (ir.Operand, error) {
+		v, err := fb.evalExpr(e)
+		if err == nil && tag != nil {
+			return fb.equality(e, ir.OpEq, fb.l.intern(ir.BoolType{}), tag, v)
+		}
+		return v, err
+	}, func(c *ast.CaseClause) error { return fb.lowerStmt(&ast.BlockStmt{List: c.Body}) })
+}
+
+func (fb *funcBuilder) switchCases(block *ast.BlockStmt, testCase func(ast.Expr) (ir.Operand, error), caseBody func(*ast.CaseClause) error) error {
 	var cases []*ast.CaseClause
 	var fallback *ast.CaseClause
-	for _, stmt := range s.Body.List {
+	for _, stmt := range block.List {
 		c := stmt.(*ast.CaseClause)
 		if c.List == nil {
 			fallback = c
@@ -353,31 +377,24 @@ func (fb *funcBuilder) lowerSwitch(s *ast.SwitchStmt) error {
 	chain = func(i int) error {
 		if i == len(cases) {
 			if fallback != nil {
-				return fb.lowerStmt(&ast.BlockStmt{List: fallback.Body})
+				return caseBody(fallback)
 			}
 			return nil
 		}
 		c := cases[i]
 		var match ir.Operand
 		for _, e := range c.List {
-			test := func() (ir.Operand, error) {
-				v, err := fb.evalExpr(e)
-				if err == nil && tag != nil {
-					v = fb.emitEval(e, ir.OpEq, fb.l.intern(ir.BoolType{}), tag, v)
-				}
-				return v, err
-			}
 			var err error
 			if match == nil {
-				match, err = test()
+				match, err = testCase(e)
 			} else {
-				match, err = fb.shortCircuit(e, match, true, test)
+				match, err = fb.shortCircuit(e, match, true, func() (ir.Operand, error) { return testCase(e) })
 			}
 			if err != nil {
 				return err
 			}
 		}
-		body, err := fb.capture(func() error { return fb.lowerStmt(&ast.BlockStmt{List: c.Body}) })
+		body, err := fb.capture(func() error { return caseBody(c) })
 		if err != nil {
 			return err
 		}
@@ -389,4 +406,23 @@ func (fb *funcBuilder) lowerSwitch(s *ast.SwitchStmt) error {
 		return nil
 	}
 	return chain(0)
+}
+
+type breakKind int
+
+const (
+	breakNone breakKind = iota
+	breakLoop
+	breakLabel
+)
+
+type breakTo struct {
+	kind  breakKind
+	label ir.LabelID
+}
+
+func (fb *funcBuilder) setBreak(target breakTo) func() {
+	saved := fb.breakTo
+	fb.breakTo = target
+	return func() { fb.breakTo = saved }
 }

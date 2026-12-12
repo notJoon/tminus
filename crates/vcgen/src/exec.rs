@@ -3,15 +3,18 @@
 use num_bigint::BigInt;
 use std::collections::{HashMap, HashSet};
 
-use crate::ir::{self, CalleeKind, Func, FuncId, Op, Operand, Place, Program, Stmt, Type, TypeId};
+use crate::ir::{
+    self, BindRole, CalleeKind, Func, FuncId, Op, Operand, Place, Program, Stmt, Type, TypeId,
+};
 use crate::state::{Frame, Object, ObjectData, SliceHeader, Storage, Val};
 use crate::term::{self, TermId, TermOp, TermTable, Ty, int_range};
 use crate::{
-    Assumption, CallAssumption, Obligation, ObligationKind, Origin, RawId, RawSmt, VcError,
-    VerificationConditions,
+    Assumption, CallAssumption, Obligation, ObligationKind, Origin, RawBind, RawId, RawSmt,
+    VcError, VerificationConditions,
 };
 
 /// Generates verification conditions by symbolically executing the harness of `spec`.
+/// Call [`crate::validate`] once after deserializing a program.
 pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationConditions, VcError> {
     const EXECUTION_STACK_BYTES: usize = 512 * 1024 * 1024;
     std::thread::scope(|scope| {
@@ -29,7 +32,7 @@ fn generate_on_stack(
     program: &Program,
     spec: &ir::Spec,
 ) -> Result<VerificationConditions, VcError> {
-    if program.version != 1 {
+    if program.version != ir::VERSION {
         return Err(VcError::UnsupportedVersion(program.version));
     }
     if !program.globals.is_empty() || !program.init_funcs.is_empty() {
@@ -47,6 +50,10 @@ fn generate_on_stack(
     let mut exec = Executor {
         program,
         storage: Storage::default(),
+        applied_contracts: Default::default(),
+        boxes: Vec::new(),
+        deferred: HashMap::new(),
+        tag_cache: HashMap::new(),
         spec,
         harness: spec.harness,
         terms,
@@ -54,8 +61,18 @@ fn generate_on_stack(
         assumptions: Vec::new(),
         obligations: Vec::new(),
         call_counts: HashMap::new(),
-        opaque: spec.opaque.iter().map(String::as_str).collect(),
+        opaque: spec
+            .opaque
+            .iter()
+            .map(|n| (n.as_str(), CallMode::Opaque))
+            .chain(
+                spec.opaque_function
+                    .iter()
+                    .map(|n| (n.as_str(), CallMode::Function)),
+            )
+            .collect(),
         seen_assumptions: HashSet::new(),
+        model_values: Vec::new(),
         call_assumptions: Vec::new(),
         choose_count: 0,
         explicit_panic: false_term,
@@ -63,7 +80,7 @@ fn generate_on_stack(
         false_term,
     };
 
-    let (results, _) = exec.run_func(spec.harness, Vec::new(), true_term)?;
+    let (results, _) = exec.run_func(spec.harness, Vec::new(), true_term, None)?;
     if !results.is_empty() {
         return Err(VcError::InvalidIr(format!(
             "harness {} must not return values",
@@ -71,9 +88,21 @@ fn generate_on_stack(
         )));
     }
 
+    for id in spec.contracts.keys() {
+        let name = at(&program.contract_targets, id.0, "ContractId")?;
+        if !exec.applied_contracts.contains_key(id) {
+            return Err(VcError::InvalidIr(format!(
+                "spec {} contracts[{name}]: no predicate applied at an abstract call",
+                spec.id
+            )));
+        }
+    }
+
     Ok(VerificationConditions {
+        applied_contracts: exec.applied_contracts,
         spec: spec.id.clone(),
         smt_defs: spec.smt_defs.iter().map(|d| d.text.clone()).collect(),
+        model_values: exec.model_values,
         call_assumptions: exec.call_assumptions,
         terms: exec.terms,
         raws: exec.raws,
@@ -89,7 +118,64 @@ enum CallLocation<'a> {
     Statement(FuncId, ir::StmtId),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallMode {
+    Opaque,
+    Function,
+    Summary { exceeded_limit: usize },
+    Extern,
+    Cutoff,
+}
+impl CallMode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Opaque => "opaque",
+            Self::Function => "opaque_function",
+            Self::Summary { .. } => "interface_summary",
+            Self::Extern => "extern",
+            Self::Cutoff => "recursion_cutoff",
+        }
+    }
+}
+#[derive(Clone)]
+struct CreationContext<'a> {
+    origin: Origin,
+    call: Option<(CallMode, &'a str)>,
+}
+
+struct ValueGenerator<'e, 'a> {
+    exec: &'e mut Executor<'a>,
+    context: &'e CreationContext<'a>,
+}
+
+enum Choice<'b> {
+    Declaration,
+    Payload,
+    Component,
+    AbstractResult,
+    FunctionResult {
+        symbol: String,
+        inputs: &'b [TermId],
+    },
+}
+
+// Dispatch bodies are shared, but inline-depth accounting follows source call sites.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ActiveCall {
+    Function(FuncId),
+    Dispatch(FuncId, ir::StmtId),
+}
+
+struct DeferredPayload<'a> {
+    creation: CreationContext<'a>,
+    witness: Option<(String, TermId)>,
+}
+
 struct Executor<'a> {
+    applied_contracts: std::collections::BTreeMap<ir::ContractId, Vec<(TermId, TermId)>>,
+    boxes: Vec<HashMap<TypeId, Val>>,
+    deferred: HashMap<usize, DeferredPayload<'a>>,
+    tag_cache: HashMap<(TermId, TypeId), TermId>,
     program: &'a Program,
     spec: &'a ir::Spec,
     storage: Storage,
@@ -99,14 +185,121 @@ struct Executor<'a> {
     raws: Vec<RawSmt>,
     assumptions: Vec<Assumption>,
     obligations: Vec<Obligation>,
-    call_counts: HashMap<FuncId, usize>,
-    opaque: HashSet<&'a str>,
+    call_counts: HashMap<ActiveCall, usize>,
+    opaque: HashMap<&'a str, CallMode>,
     seen_assumptions: HashSet<(CallLocation<'a>, &'static str, &'a str, Option<&'a str>)>,
+    model_values: Vec<crate::ModelValue>,
     call_assumptions: Vec<CallAssumption>,
     choose_count: u32,
     explicit_panic: TermId,
     true_term: TermId,
     false_term: TermId,
+}
+
+impl ValueGenerator<'_, '_> {
+    fn choose(&mut self, id: TypeId, choice: Choice) -> Result<Val, VcError> {
+        let value = match choice {
+            Choice::FunctionResult { symbol, inputs } => {
+                self.exec
+                    .function_result(id, &self.context.origin, &symbol, inputs)
+            }
+            _ => self.fresh(id, choice),
+        };
+        match (value, self.context.call) {
+            (Err(VcError::Unsupported(reason)), Some((mode, name))) => {
+                Err(VcError::Unsupported(format!(
+                    "{}: {} {name}: {reason}",
+                    self.context.origin.location(&self.exec.program.files),
+                    mode.name()
+                )))
+            }
+            (other, _) => other,
+        }
+    }
+
+    fn fresh(&mut self, id: TypeId, choice: Choice) -> Result<Val, VcError> {
+        let origin = &self.context.origin;
+        let source_ty = underlying(self.exec.program, id)?;
+        match source_ty {
+            Type::Interface {
+                open, implementors, ..
+            } => {
+                let tag = if *open {
+                    let tag = self.exec.choice(Ty::MathInt);
+                    let zero = self.exec.math_int(0);
+                    let nil = self.exec.fold_op(TermOp::Eq, Ty::Bool, vec![tag, zero]);
+                    let valid = self.exec.tag_matches(tag, id)?;
+                    let allowed = self.exec.or(nil, valid);
+                    let nonnegative = self.exec.intern(TermOp::Le, Ty::Bool, vec![zero, tag]);
+                    let domain = self.exec.and(nonnegative, allowed);
+                    self.exec.assumptions.push(Assumption {
+                        term: domain,
+                        origin: origin.clone(),
+                    });
+                    tag
+                } else {
+                    let mut tag = self.exec.math_int(0);
+                    for t in implementors {
+                        let selected = self.exec.choice(Ty::Bool);
+                        let literal = self.exec.math_int(t.0 + 1);
+                        tag = self.exec.ite(selected, literal, tag);
+                    }
+                    tag
+                };
+                self.exec.deferred.insert(
+                    self.exec.boxes.len(),
+                    DeferredPayload {
+                        creation: self.context.clone(),
+                        witness: None,
+                    },
+                );
+                self.exec.boxes.push(HashMap::new());
+                return Ok(Val::Iface {
+                    tag,
+                    payload: self.exec.math_int(self.exec.boxes.len()),
+                });
+            }
+            Type::Struct { fields } => {
+                return Ok(Val::Struct(
+                    fields
+                        .iter()
+                        .map(|f| self.fresh(f.ty, Choice::Component))
+                        .collect::<Result<_, _>>()?,
+                ));
+            }
+            Type::Pointer { .. } if self.context.call.is_some() => {
+                return Err(VcError::Unsupported("symbolic pointer result".into()));
+            }
+            Type::Pointer { .. } if matches!(choice, Choice::Declaration) => {
+                return Err(VcError::Unsupported("symbolic pointer".into()));
+            }
+            Type::Pointer { elem } if matches!(choice, Choice::Payload) => {
+                let data = self.fresh(*elem, Choice::Component)?;
+                self.exec.storage.objects.push(Object {
+                    ty: *elem,
+                    data: ObjectData::Owned(data),
+                });
+                let mut ptr = self.exec.math_int(0);
+                for j in 0..self.exec.storage.objects.len() {
+                    if self.exec.storage.objects[j].ty == *elem {
+                        let select = self.exec.choice(Ty::Bool);
+                        let obj = self.exec.math_int(j + 1);
+                        ptr = self.exec.ite(select, obj, ptr);
+                    }
+                }
+                return Ok(Val::Ptr(ptr));
+            }
+            Type::Pointer { .. } => return self.exec.zero_val(id),
+            _ => (),
+        }
+        let dst_ty = convert_type(self.exec.program, id)?;
+        // TODO: let the encoder name free symbols from TermOp::Var ids so vcgen and
+        // smtenc stop sharing a string namespace by convention.
+        // Leading '$' avoids collisions with Go identifiers and pre_*/post_* raw bindings.
+        let var_tid = self.exec.choice(dst_ty);
+
+        self.exec.domain_value(id, origin.clone(), var_tid)
+    }
 }
 
 impl<'a> Executor<'a> {
@@ -137,40 +330,52 @@ impl<'a> Executor<'a> {
     }
 
     fn zero_val(&mut self, ty_id: TypeId) -> Result<Val, VcError> {
-        if matches!(
-            at(&self.program.types, ty_id.0, "TypeId")?,
-            Type::Pointer { .. }
-        ) {
-            return Ok(Val::Ptr(self.math_int(0)));
-        }
-        if let Type::Struct { fields } = underlying(self.program, ty_id)? {
-            return Ok(Val::Struct(
+        let value = match underlying(self.program, ty_id)? {
+            Type::Pointer { .. } => Val::Ptr(self.math_int(0)),
+            Type::Interface { .. } => {
+                let zero = self.math_int(0);
+                Val::Iface {
+                    tag: zero,
+                    payload: zero,
+                }
+            }
+            Type::Slice { .. } => {
+                let zero = self.math_int(0);
+                Val::Slice(SliceHeader {
+                    backing: vec![],
+                    off: zero,
+                    len: zero,
+                    cap: zero,
+                    is_nil: self.true_term,
+                })
+            }
+            Type::Struct { fields } => Val::Struct(
                 fields
                     .iter()
                     .map(|f| self.zero_val(f.ty))
                     .collect::<Result<_, _>>()?,
-            ));
-        }
-        match convert_type(self.program, ty_id)? {
-            ty @ Ty::Int { .. } => {
-                let z = self.intern(TermOp::Int(BigInt::ZERO), ty, vec![]);
-                Ok(Val::Scalar(z))
-            }
-            Ty::Bool => Ok(Val::Scalar(self.false_term)),
-            Ty::Array { index, elem } => {
-                let zero = match elem.as_ref() {
-                    Ty::Bool => self.false_term,
-                    Ty::Int { .. } => self.intern(TermOp::Int(BigInt::ZERO), *elem.clone(), vec![]),
-                    other => return Err(VcError::Unsupported(format!("array element {other:?}"))),
+            ),
+            Type::Array { elem, .. } => {
+                let ty = convert_type(self.program, ty_id)?;
+                let Val::Scalar(zero) = self.zero_val(*elem)? else {
+                    return Err(VcError::Unsupported("non-scalar array element".into()));
                 };
-                Ok(Val::Array(self.intern(
-                    TermOp::ConstArray,
-                    Ty::Array { index, elem },
-                    vec![zero],
-                )))
+                Val::Array(self.intern(TermOp::ConstArray, ty, vec![zero]))
             }
-            other => Err(VcError::Unsupported(format!("zero value for {other:?}"))),
-        }
+            Type::Bool => Val::Scalar(self.false_term),
+            Type::String => {
+                Val::Scalar(self.intern(TermOp::StringLiteral(String::new()), Ty::Str, vec![]))
+            }
+            source => {
+                let ty = scalar_type(source, ty_id)?;
+                let op = match &ty {
+                    Ty::Sort(name) => TermOp::Var(format!("$nil_{name}")),
+                    _ => TermOp::Int(BigInt::ZERO),
+                };
+                Val::Scalar(self.intern(op, ty, vec![]))
+            }
+        };
+        Ok(value)
     }
 
     fn run_func(
@@ -178,6 +383,7 @@ impl<'a> Executor<'a> {
         func_id: FuncId,
         args: Vec<Val>,
         path: TermId,
+        dispatch_site: Option<(FuncId, &ir::Origin)>,
     ) -> Result<(Vec<Val>, TermId), VcError> {
         let program = self.program;
         let func = at(&program.funcs, func_id.0, "FuncId")?;
@@ -242,6 +448,7 @@ impl<'a> Executor<'a> {
         let mut frame = Frame {
             addresses,
             func: func_id,
+            dispatch_span: dispatch_site.and_then(|(_, o)| o.span),
             locals,
             values: vec![None; func.values.len()],
             defined_values: Vec::new(),
@@ -254,12 +461,15 @@ impl<'a> Executor<'a> {
             results: Vec::new(),
         };
 
-        *self.call_counts.entry(func_id).or_default() += 1;
+        let key = dispatch_site.map_or(ActiveCall::Function(func_id), |(caller, o)| {
+            ActiveCall::Dispatch(caller, o.stmt)
+        });
+        *self.call_counts.entry(key).or_default() += 1;
         let exec_res = self.exec_block(func, &mut frame, &func.body);
-        let count = self.call_counts.get_mut(&func_id).unwrap();
+        let count = self.call_counts.get_mut(&key).unwrap();
         *count -= 1;
         if *count == 0 {
-            self.call_counts.remove(&func_id);
+            self.call_counts.remove(&key);
         }
         exec_res?;
         if frame.jumped.iter().any(Option::is_some) {
@@ -320,8 +530,35 @@ impl<'a> Executor<'a> {
             )));
         }
         match stmt {
-            Stmt::Assign { dst, src, .. } => {
+            Stmt::Assign {
+                dst,
+                src,
+                decl_init,
+                ..
+            } => {
                 let val = self.eval_operand(frame, src)?;
+                if frame.func == self.harness
+                    && *decl_init
+                    && let Place::Local { local } = dst
+                {
+                    let decl = at(&func.locals, local.0, "LocalId")?;
+                    let label = format!("pre_{}", decl.name);
+                    match (&val, underlying(self.program, decl.ty)?) {
+                        (Val::Ptr(ptr), Type::Pointer { elem }) => {
+                            let value = self.deref(*ptr, *elem)?;
+                            let label = if matches!(value, Val::Struct(_)) {
+                                label
+                            } else {
+                                format!("*{label}")
+                            };
+                            self.record_value(&label, "", active, *elem, &value)?;
+                        }
+                        (Val::Struct(_) | Val::Iface { .. }, _) => {
+                            self.record_value(&label, "", active, decl.ty, &val)?
+                        }
+                        _ => {}
+                    }
+                }
                 let old = self.read_place(frame, dst)?;
                 let val = self.mux(active, &val, &old)?;
                 self.write_place(frame, dst, val)
@@ -411,6 +648,64 @@ impl<'a> Executor<'a> {
                 set_value(frame, *dst, Val::Scalar(self.explicit_panic))
             }
             Stmt::Eval {
+                dst,
+                op: op @ (Op::TypeIs | Op::TypeAssert),
+                args,
+                ty,
+                ..
+            } => {
+                let [receiver] = args.as_slice() else {
+                    return Err(VcError::InvalidIr("type assertion arity".into()));
+                };
+                let Val::Iface { tag, payload } = self.eval_operand(frame, receiver)? else {
+                    return Err(VcError::InvalidIr("expected interface".into()));
+                };
+                let matches = self.tag_matches(tag, *ty)?;
+                let value = if *op == Op::TypeIs {
+                    Val::Scalar(matches)
+                } else {
+                    let zero = self.zero_val(*ty)?;
+                    if matches == self.false_term {
+                        zero
+                    } else {
+                        let value = if matches!(zero, Val::Iface { .. }) {
+                            Val::Iface { tag, payload }
+                        } else {
+                            self.unbox(payload, *ty)?
+                        };
+                        self.mux(matches, &value, &zero)?
+                    }
+                };
+                set_value(frame, *dst, value)
+            }
+            Stmt::Eval {
+                dst,
+                op: Op::Convert,
+                args,
+                ty,
+                origin,
+            } if matches!(underlying(self.program, *ty)?, Type::Interface { .. }) => {
+                let [arg] = args.as_slice() else {
+                    let site = to_origin(frame, origin).location(&self.program.files);
+                    return Err(VcError::InvalidIr(format!(
+                        "{site}: interface convert expects one operand, got {}",
+                        args.len()
+                    )));
+                };
+                let value = self.eval_operand(frame, arg)?;
+                let value = if matches!(value, Val::Iface { .. }) {
+                    value
+                } else {
+                    let source = self.operand_type(frame, arg)?;
+                    self.boxes.push(HashMap::from([(source, value)]));
+                    Val::Iface {
+                        tag: self.math_int(source.0 + 1),
+                        payload: self.math_int(self.boxes.len()),
+                    }
+                };
+                set_value(frame, *dst, value)
+            }
+            Stmt::Eval {
                 dst, op, args, ty, ..
             } => {
                 let res_ty = convert_type(self.program, *ty)?;
@@ -466,26 +761,66 @@ impl<'a> Executor<'a> {
                     }
                     return Ok(());
                 }
+                let mut exceeded_limit = 0;
+                if callee.kind == CalleeKind::Iface {
+                    let Type::Interface {
+                        methods,
+                        exceeded_limit: limit,
+                        ..
+                    } = underlying(self.program, callee.iface)?
+                    else {
+                        return Err(VcError::InvalidIr("expected interface receiver".into()));
+                    };
+                    let index = callee
+                        .method
+                        .ok_or_else(|| VcError::InvalidIr("missing interface method".into()))?;
+                    let method = methods
+                        .iter()
+                        .find(|m| m.index == index)
+                        .ok_or_else(|| VcError::InvalidIr("unknown interface method".into()))?;
+                    if args.len() != method.params.len() + 1 || dsts.len() != method.results.len() {
+                        return Err(VcError::InvalidIr("interface method arity".into()));
+                    }
+                    exceeded_limit = *limit;
+                }
                 let boundary = match callee.kind {
-                    CalleeKind::Extern => Some(("extern", callee.name.as_str())),
+                    CalleeKind::Iface if callee.func.0 == 0 => Some((
+                        CallMode::Summary { exceeded_limit },
+                        callee.name.as_str(),
+                        callee.contract,
+                    )),
+                    CalleeKind::Extern => {
+                        Some((CallMode::Extern, callee.name.as_str(), callee.contract))
+                    }
                     CalleeKind::Func => {
                         let target = at(&self.program.funcs, callee.func.0, "FuncId")?;
-                        if self.opaque.contains(target.name.as_str()) {
-                            Some(("opaque", target.name.as_str()))
-                        } else if self.call_counts.get(&callee.func).copied().unwrap_or(0)
+                        if let Some(&mode) = self.opaque.get(target.name.as_str()) {
+                            Some((mode, target.name.as_str(), target.contract))
+                        } else if self
+                            .call_counts
+                            .get(&ActiveCall::Function(callee.func))
+                            .copied()
+                            .unwrap_or(0)
                             > self.spec.recursion_depth.unwrap_or(2)
                         {
-                            Some(("recursion_cutoff", target.name.as_str()))
+                            Some((CallMode::Cutoff, target.name.as_str(), target.contract))
                         } else {
                             None
                         }
                     }
                     _ => None,
                 };
-                if let Some(boundary) = boundary {
-                    return self.abstract_call(frame, args, dsts, boundary, origin, active);
+                if let Some((kind, name, contract)) = boundary {
+                    return self.abstract_call(
+                        frame,
+                        args,
+                        dsts,
+                        (kind, name, callee.func, contract),
+                        origin,
+                        active,
+                    );
                 }
-                if callee.kind != CalleeKind::Func {
+                if !matches!(callee.kind, CalleeKind::Func | CalleeKind::Iface) {
                     return Err(VcError::Unsupported(format!(
                         "callee kind {:?}",
                         callee.kind
@@ -493,7 +828,7 @@ impl<'a> Executor<'a> {
                 }
                 // The harness calls the first source function at depth zero.
                 if self.call_counts.len() > MAX_INLINE_DEPTH + 1 {
-                    let location = if let Some(span) = origin.span {
+                    let location = if let Some(span) = frame.dispatch_span.or(origin.span) {
                         let file = at(&self.program.files, span.file.0, "file")?;
                         format!("{}:{}:{}", file.path, span.line, span.col)
                     } else {
@@ -507,7 +842,12 @@ impl<'a> Executor<'a> {
                     .iter()
                     .map(|arg| self.eval_operand(frame, arg))
                     .collect::<Result<Vec<_>, _>>()?;
-                let (results, panicked) = self.run_func(callee.func, arg_vals, active)?;
+                let (results, panicked) = self.run_func(
+                    callee.func,
+                    arg_vals,
+                    active,
+                    (callee.kind == CalleeKind::Iface).then_some((frame.func, origin)),
+                )?;
                 frame.panicked = self.or(frame.panicked, panicked);
                 if results.len() != dsts.len() {
                     return Err(VcError::InvalidIr(format!(
@@ -535,10 +875,11 @@ impl<'a> Executor<'a> {
                         "non-boolean choice outside harness".into(),
                     ));
                 }
-                if matches!(source_ty, Type::Pointer { .. }) {
-                    return Err(VcError::Unsupported("symbolic pointer".into()));
-                }
-                let val = self.choose(id, to_origin(frame.func, origin), false)?;
+                let context = CreationContext {
+                    origin: to_origin(frame, origin),
+                    call: None,
+                };
+                let val = self.creating(&context).choose(id, Choice::Declaration)?;
                 set_value(frame, *dst, val)
             }
 
@@ -551,15 +892,21 @@ impl<'a> Executor<'a> {
                 let dst_ty = convert_type(self.program, *at(&func.values, dst.0, "ValueId")?)?;
                 let bind_terms = binds
                     .iter()
-                    .map(|b| self.binding(frame, &b.val))
+                    .map(|b| self.binding(frame, &b.val, &b.name))
                     .collect::<Result<Vec<_>, _>>()?;
 
                 let raw_id = RawId(self.raws.len() as u32);
                 self.raws.push(RawSmt {
-                    local_bindings: false,
                     text: text.clone(),
-                    binds: binds.iter().map(|b| b.name.clone()).collect(),
-                    origin: to_origin(frame.func, origin),
+                    binds: binds
+                        .iter()
+                        .map(|b| RawBind {
+                            name: b.name.clone(),
+                            role: b.role,
+                            referenced: b.referenced,
+                        })
+                        .collect(),
+                    origin: to_origin(frame, origin),
                 });
                 let tid = self.intern(TermOp::Raw(raw_id), dst_ty, bind_terms);
                 set_value(frame, *dst, Val::Scalar(tid))
@@ -573,7 +920,7 @@ impl<'a> Executor<'a> {
                 let term = self.under_path(TermOp::Implies, active, term);
                 self.assumptions.push(Assumption {
                     term,
-                    origin: to_origin(frame.func, origin),
+                    origin: to_origin(frame, origin),
                 });
                 Ok(())
             }
@@ -601,7 +948,7 @@ impl<'a> Executor<'a> {
                     kind: ObligationKind::Postcondition,
                     guard: active,
                     predicate: pred,
-                    origin: to_origin(frame.func, origin),
+                    origin: to_origin(frame, origin),
                 });
                 Ok(())
             }
@@ -724,7 +1071,7 @@ impl<'a> Executor<'a> {
                             kind: ObligationKind::LoopExhaustion,
                             guard: live,
                             predicate,
-                            origin: to_origin(frame.func, origin),
+                            origin: to_origin(frame, origin),
                         });
                         break;
                     }
@@ -862,18 +1209,53 @@ impl<'a> Executor<'a> {
         frame: &mut Frame,
         args: &[Operand],
         dsts: &[ir::ValueId],
-        (kind, name): (&'static str, &'a str),
+        (mode, name, target, contract): (CallMode, &'a str, FuncId, Option<ir::ContractId>),
         origin: &'a ir::Origin,
         active: TermId,
     ) -> Result<(), VcError> {
-        let site = to_origin(frame.func, origin);
+        let site = to_origin(frame, origin);
+        let kind = mode.name();
+        let suffix = format!(" at {}", site.location(&self.program.files));
+        let inputs = if mode == CallMode::Function && active != self.false_term {
+            let mut inputs = Vec::new();
+            for arg in args {
+                let ty = self.operand_type(frame, arg)?;
+                let val = self.eval_operand(frame, arg)?;
+                self.struct_leaves(ty, &val, &mut inputs, Some(&mut Vec::new()))
+                    .map_err(|e| {
+                        VcError::Unsupported(format!(
+                            "{}: {kind} {name}: {e}",
+                            site.location(&self.program.files)
+                        ))
+                    })?;
+            }
+            Some(inputs)
+        } else {
+            None
+        };
+        let creation = CreationContext {
+            origin: site.clone(),
+            call: Some((mode, name)),
+        };
+        let mut index = 0;
         self.bind_results(frame, dsts, active, |exec, id| {
-            exec.choose(id, site.clone(), true)
+            let choice = match &inputs {
+                Some(inputs) => Choice::FunctionResult {
+                    symbol: format!("$opaque.{}.{index}", target.0),
+                    inputs,
+                },
+                None => Choice::AbstractResult,
+            };
+            let value = exec.creating(&creation).choose(id, choice)?;
+            let label = format!("{kind} {name} result{index}");
+            exec.record_value(&label, &suffix, active, id, &value)?;
+            index += 1;
+            Ok(value)
         })?;
         if active == self.false_term {
             return Ok(());
         }
-        let location = if let Some(span) = origin.span {
+        let location = if let Some(span) = frame.dispatch_span.or(origin.span) {
             let path = self
                 .program
                 .files
@@ -885,41 +1267,178 @@ impl<'a> Executor<'a> {
         } else {
             CallLocation::Statement(frame.func, origin.stmt)
         };
-        self.record_call_assumption(location, kind, name, None, &site);
-        if let Some(predicates) = self.spec.contracts.get(name) {
+        let limit = match mode {
+            CallMode::Summary { exceeded_limit } if exceeded_limit > 0 => Some(exceeded_limit),
+            _ => None,
+        };
+        self.record_call_assumption(location, kind, (name, contract), None, limit, &site);
+        if let Some(id) = contract
+            && let Some(predicates) = self.spec.contracts.get(&id)
+        {
             let mut names = Vec::new();
             let mut terms = Vec::new();
-            let symbols = predicate_symbols(predicates);
-            let mut bind = |name: String, operand: &Operand| -> Result<(), VcError> {
-                if symbols.contains(name.as_str()) {
-                    terms.push(self.binding(frame, operand)?);
-                    names.push(name);
+            let symbols: HashSet<_> = predicates.iter().flat_map(|p| p.symbols.iter()).collect();
+            let mut bind = |role, name: String, operand: &Operand| -> Result<(), VcError> {
+                if symbols.contains(&name) {
+                    terms.push(self.binding(frame, operand, &name)?);
+                    names.push((role, name));
                 }
                 Ok(())
             };
             for (i, arg) in args.iter().enumerate() {
-                bind(format!("arg{i}"), arg)?;
+                bind(BindRole::Argument, format!("arg{i}"), arg)?;
             }
             for (i, dst) in dsts.iter().enumerate() {
-                bind(format!("result{i}"), &Operand::Value { id: *dst })?;
+                bind(
+                    BindRole::Result,
+                    format!("result{i}"),
+                    &Operand::Value { id: *dst },
+                )?;
             }
-            for text in predicates {
+            for p in predicates {
                 let raw = RawId(self.raws.len() as u32);
                 self.raws.push(RawSmt {
-                    local_bindings: true,
-                    text: text.clone(),
-                    binds: names.clone(),
+                    text: p.text.clone(),
+                    binds: names
+                        .iter()
+                        .map(|(role, name)| RawBind {
+                            name: name.clone(),
+                            role: *role,
+                            referenced: p.symbols.contains(name),
+                        })
+                        .collect(),
                     origin: site.clone(),
                 });
                 let term = self.intern(TermOp::Raw(raw), Ty::Bool, terms.clone());
+                let edges = self.applied_contracts.entry(id).or_default();
+                edges.extend(
+                    names
+                        .iter()
+                        .zip(&terms)
+                        .filter_map(|((role, name), &result)| {
+                            (*role == BindRole::Result && p.symbols.contains(name))
+                                .then_some((result, term))
+                        }),
+                );
                 let term = self.under_path(TermOp::Implies, active, term);
                 self.assumptions.push(Assumption {
                     term,
                     origin: site.clone(),
                 });
-                self.record_call_assumption(location, "contract", name, Some(text), &site);
+                self.record_call_assumption(
+                    location,
+                    "contract",
+                    (name, Some(id)),
+                    Some(&p.text),
+                    None,
+                    &site,
+                );
             }
         }
+        Ok(())
+    }
+
+    fn function_inputs(
+        &mut self,
+        ty: TypeId,
+        ptr: TermId,
+        elem: TypeId,
+        inputs: &mut Vec<TermId>,
+        path: &mut Vec<TypeId>,
+    ) -> Result<(), VcError> {
+        if path.contains(&ty) {
+            return Err(VcError::Unsupported("recursive opaque input".into()));
+        }
+        path.push(ty);
+        let value = self.deref(ptr, elem)?;
+        self.struct_leaves(elem, &value, inputs, Some(path))?;
+        path.pop();
+        Ok(())
+    }
+
+    fn function_result(
+        &mut self,
+        ty: TypeId,
+        site: &Origin,
+        symbol: &str,
+        inputs: &[TermId],
+    ) -> Result<Val, VcError> {
+        match underlying(self.program, ty)? {
+            Type::Struct { fields } => Ok(Val::Struct(
+                fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| {
+                        self.function_result(f.ty, site, &format!("{symbol}.{i}"), inputs)
+                    })
+                    .collect::<Result<_, _>>()?,
+            )),
+            Type::Bool
+            | Type::Int { .. }
+            | Type::String
+            | Type::Array { .. }
+            | Type::External { .. } => {
+                let term = self.intern(
+                    TermOp::Apply(symbol.into()),
+                    convert_type(self.program, ty)?,
+                    inputs.to_vec(),
+                );
+                self.domain_value(ty, site.clone(), term)
+            }
+            _ => Err(VcError::Unsupported(
+                "opaque function requires a scalar, array or struct result".into(),
+            )),
+        }
+    }
+
+    fn record_value(
+        &mut self,
+        label: &str,
+        suffix: &str,
+        active: TermId,
+        ty: TypeId,
+        val: &Val,
+    ) -> Result<(), VcError> {
+        let mut name = format!("{label}{suffix}");
+        let term = match val {
+            Val::Struct(values) => {
+                if let Type::Struct { fields } = underlying(self.program, ty)? {
+                    for (field, value) in fields.iter().zip(values) {
+                        self.record_value(
+                            &format!("{label}.{}", field.name),
+                            suffix,
+                            active,
+                            field.ty,
+                            value,
+                        )?;
+                    }
+                }
+                return Ok(());
+            }
+            Val::Iface { tag, payload } => {
+                if let TermOp::Int(id) = &self.terms[payload.0 as usize].op
+                    && let Ok(n) = usize::try_from(id)
+                    && let Some(b) = n.checked_sub(1).and_then(|i| self.deferred.get_mut(&i))
+                {
+                    b.witness = Some((name.clone(), active));
+                }
+                // The raw binding of an interface is its spec ordinal, not this Go type tag.
+                name.push_str(" (type tag)");
+                *tag
+            }
+            Val::Scalar(t) | Val::Array(t) | Val::Ptr(t) => *t,
+            _ => return Ok(()),
+        };
+        if suffix.is_empty()
+            && matches!(
+                self.terms[term.0 as usize].op,
+                TermOp::Int(_) | TermOp::Bool(_)
+            )
+        {
+            return Ok(());
+        }
+        self.model_values
+            .push(crate::ModelValue { name, term, active });
         Ok(())
     }
 
@@ -927,8 +1446,9 @@ impl<'a> Executor<'a> {
         &mut self,
         location: CallLocation<'a>,
         kind: &'static str,
-        name: &'a str,
+        (name, contract): (&'a str, Option<ir::ContractId>),
         predicate: Option<&'a str>,
+        implementor_limit: Option<usize>,
         site: &Origin,
     ) {
         if self
@@ -937,9 +1457,13 @@ impl<'a> Executor<'a> {
         {
             self.call_assumptions.push(CallAssumption {
                 kind,
-                target: name.into(),
+                target: match contract {
+                    Some(id) => crate::CallTarget::Contract(id),
+                    None => crate::CallTarget::Named(name.into()),
+                },
                 origin: site.clone(),
                 predicate: predicate.map(String::from),
+                implementor_limit,
             });
         }
     }
@@ -1001,6 +1525,10 @@ impl<'a> Executor<'a> {
     }
     fn mux(&mut self, c: TermId, y: &Val, n: &Val) -> Result<Val, VcError> {
         Ok(match (y, n) {
+            (Val::Iface { tag: a, payload: b }, Val::Iface { tag: x, payload: y }) => Val::Iface {
+                tag: self.ite(c, *a, *x),
+                payload: self.ite(c, *b, *y),
+            },
             (Val::Scalar(y), Val::Scalar(n)) => Val::Scalar(self.ite(c, *y, *n)),
             (Val::Ptr(y), Val::Ptr(n)) => Val::Ptr(self.ite(c, *y, *n)),
             (Val::Struct(y), Val::Struct(n)) if y.len() == n.len() => Val::Struct(
@@ -1009,37 +1537,126 @@ impl<'a> Executor<'a> {
                     .map(|(a, b)| self.mux(c, a, b))
                     .collect::<Result<_, _>>()?,
             ),
+            (Val::Slice(_), Val::Slice(_)) if c == self.true_term || y == n => y.clone(),
+            (Val::Slice(_), Val::Slice(_)) if c == self.false_term => n.clone(),
+            (Val::Slice(_), Val::Slice(_)) => {
+                return Err(VcError::Unsupported(
+                    "cannot merge distinct slices on a symbolic branch".into(),
+                ));
+            }
             (Val::Array(y), Val::Array(n)) => Val::Array(self.ite(c, *y, *n)),
             _ => return Err(VcError::Unsupported("branch value type".into())),
         })
     }
 
-    fn choose(&mut self, id: TypeId, origin: Origin, havoc: bool) -> Result<Val, VcError> {
-        let source_ty = underlying(self.program, id)?;
-        match source_ty {
-            Type::Struct { fields } => {
-                return Ok(Val::Struct(
-                    fields
-                        .iter()
-                        .map(|f| self.choose(f.ty, origin.clone(), havoc))
-                        .collect::<Result<_, _>>()?,
-                ));
-            }
-            Type::Pointer { .. } if havoc => {
-                return Err(VcError::Unsupported("symbolic pointer result".into()));
-            }
-            Type::Pointer { .. } => return self.zero_val(id),
-            _ => (),
+    fn tag_matches(&mut self, tag: TermId, ty: TypeId) -> Result<TermId, VcError> {
+        if let Some(term) = self.tag_cache.get(&(tag, ty)) {
+            return Ok(*term);
         }
-        let dst_ty = convert_type(self.program, id)?;
-        // TODO: let the encoder name free symbols from TermOp::Var ids so vcgen and
-        // smtenc stop sharing a string namespace by convention.
-        // Leading '$' avoids collisions with Go identifiers and pre_*/post_* raw bindings.
+        let term = self.compute_tag_match(tag, ty)?;
+        self.tag_cache.insert((tag, ty), term);
+        Ok(term)
+    }
+    fn compute_tag_match(&mut self, tag: TermId, ty: TypeId) -> Result<TermId, VcError> {
+        if let Type::Interface {
+            implementors,
+            methods,
+            open,
+            ..
+        } = underlying(self.program, ty)?
+        {
+            if methods.is_empty() && *open {
+                let zero = self.math_int(0);
+                let nil = self.fold_op(TermOp::Eq, Ty::Bool, vec![tag, zero]);
+                return Ok(self.not(nil));
+            }
+            let mut matched = self.false_term;
+            if *open {
+                // Other packages can supply additional concrete types to an open world.
+                let limit = self.math_int(self.program.types.len());
+                let unknown = self.fold_op(TermOp::Lt, Ty::Bool, vec![limit, tag]);
+                let table = self.intern(
+                    TermOp::Var(format!("$implements_{}", ty.0)),
+                    Ty::Array {
+                        index: Box::new(Ty::MathInt),
+                        elem: Box::new(Ty::Bool),
+                    },
+                    vec![],
+                );
+                let yes = self.array_op(TermOp::Select, &[table, tag])?;
+                matched = self.and(unknown, yes);
+            }
+            for t in implementors {
+                let yes = self.tag_matches(tag, *t)?;
+                matched = self.or(matched, yes)
+            }
+            return Ok(matched);
+        }
+        let literal = self.math_int(ty.0 + 1);
+        Ok(self.fold_op(TermOp::Eq, Ty::Bool, vec![tag, literal]))
+    }
+
+    fn unbox(&mut self, payload: TermId, ty: TypeId) -> Result<Val, VcError> {
+        if let TermOp::Int(id) = &self.terms[payload.0 as usize].op {
+            if let Ok(index) = usize::try_from(id)
+                && index > 0
+                && index <= self.boxes.len()
+                && let Some(value) = self.box_value(index - 1, ty)?
+            {
+                return Ok(value);
+            }
+            return self.zero_val(ty);
+        }
+        let mut result = self.zero_val(ty)?;
+        for i in 0..self.boxes.len() {
+            let id = self.math_int(i + 1);
+            let selected = self.fold_op(TermOp::Eq, Ty::Bool, vec![payload, id]);
+            if selected != self.false_term
+                && let Some(value) = self.box_value(i, ty)?
+            {
+                result = self.mux(selected, &value, &result)?
+            }
+        }
+        Ok(result)
+    }
+    fn box_value(&mut self, i: usize, ty: TypeId) -> Result<Option<Val>, VcError> {
+        let value = if let Some(value) = self.boxes[i].get(&ty) {
+            value.clone()
+        } else if let Some(deferred) = self.deferred.get(&i) {
+            let context = deferred.creation.clone();
+            let witness = deferred.witness.clone();
+            let value = self.creating(&context).choose(ty, Choice::Payload)?;
+            if let Some((name, active)) = witness {
+                self.record_value(&format!("{name} (payload)"), "", active, ty, &value)?;
+            }
+            self.boxes[i].insert(ty, value.clone());
+            value
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(value))
+    }
+
+    fn choice(&mut self, ty: Ty) -> TermId {
         let sym = format!("$choose_{}", self.choose_count);
         self.choose_count += 1;
-        let var_tid = self.intern(TermOp::Var(sym), dst_ty.clone(), vec![]);
+        self.intern(TermOp::Var(sym), ty, vec![])
+    }
 
-        let val = if let Type::Array { len, elem } = source_ty {
+    fn creating<'e>(&'e mut self, context: &'e CreationContext<'a>) -> ValueGenerator<'e, 'a> {
+        ValueGenerator {
+            exec: self,
+            context,
+        }
+    }
+
+    fn domain_value(
+        &mut self,
+        id: TypeId,
+        origin: Origin,
+        var_tid: TermId,
+    ) -> Result<Val, VcError> {
+        let val = if let Type::Array { len, elem } = underlying(self.program, id)? {
             let elem_ty = convert_type(self.program, *elem)?;
             for i in 0..*len {
                 let index = self.math_int(i);
@@ -1193,6 +1810,15 @@ impl<'a> Executor<'a> {
         Ok(v)
     }
 
+    fn deref(&mut self, id: TermId, ty: TypeId) -> Result<Val, VcError> {
+        let mut value = self.zero_val(ty)?;
+        for (i, selected) in self.object_candidates(id, ty)? {
+            let object = self.object_value(i)?.clone();
+            value = self.mux(selected, &object, &value)?;
+        }
+        Ok(value)
+    }
+
     fn read_place(&mut self, frame: &Frame, place: &Place) -> Result<Val, VcError> {
         match place {
             Place::Local { local } => {
@@ -1204,12 +1830,7 @@ impl<'a> Executor<'a> {
             }
             Place::Deref { ptr } => {
                 let (id, ty) = self.pointer(frame, ptr)?;
-                let mut value = self.zero_val(ty)?;
-                for (i, selected) in self.object_candidates(id, ty)? {
-                    let object = self.object_value(i)?.clone();
-                    value = self.mux(selected, &object, &value)?;
-                }
-                Ok(value)
+                self.deref(id, ty)
             }
             Place::FieldOf { base, field } => {
                 let Val::Struct(fields) = self.read_place(frame, base)? else {
@@ -1289,7 +1910,7 @@ impl<'a> Executor<'a> {
             kind: ObligationKind::Trap(trap),
             guard: active,
             predicate: safe,
-            origin: to_origin(frame.func, origin),
+            origin: to_origin(frame, origin),
         });
     }
 
@@ -1446,6 +2067,12 @@ impl<'a> Executor<'a> {
             Op::Quo => (TermOp::Quo, res_ty),
             Op::Rem => (TermOp::Rem, res_ty),
             Op::Convert => {
+                if let [arg] = args.as_slice()
+                    && matches!(res_ty, Ty::Str | Ty::Sort(_))
+                    && self.term_ty(*arg) == &res_ty
+                {
+                    return Ok(*arg);
+                }
                 // Widening keeps every value in range, so no wrap is needed.
                 if let (
                     [arg],
@@ -1506,13 +2133,21 @@ impl<'a> Executor<'a> {
                 }),
             Operand::Const { ty, .. }
                 if matches!(
-                    at(&self.program.types, ty.0, "TypeId")?,
+                    underlying(self.program, *ty)?,
                     Type::Pointer { .. }
+                        | Type::Slice { .. }
+                        | Type::Interface { .. }
+                        | Type::External { .. }
                 ) =>
             {
                 self.zero_val(*ty)
             }
-            Operand::Const { ty, int, bool: b } => match convert_type(self.program, *ty)? {
+            Operand::Const {
+                ty,
+                int,
+                bool: b,
+                string_hex,
+            } => match convert_type(self.program, *ty)? {
                 int_ty @ Ty::Int { .. } => {
                     let n = match int {
                         Some(s) => s.parse::<BigInt>().map_err(|e| {
@@ -1522,21 +2157,61 @@ impl<'a> Executor<'a> {
                     };
                     Ok(Val::Scalar(self.int_literal(n, int_ty)))
                 }
+                ty @ Ty::Str => {
+                    if !string_hex.len().is_multiple_of(2)
+                        || !string_hex
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    {
+                        return Err(VcError::InvalidIr(
+                            "string literal requires lowercase hex bytes".into(),
+                        ));
+                    }
+                    Ok(Val::Scalar(self.intern(
+                        TermOp::StringLiteral(string_hex.clone()),
+                        ty,
+                        vec![],
+                    )))
+                }
                 Ty::Bool => Ok(Val::Scalar(self.bool_term(*b))),
                 other => Err(VcError::Unsupported(format!("constant of type {other:?}"))),
             },
         }
     }
 
-    fn binding(&mut self, frame: &Frame, op: &Operand) -> Result<TermId, VcError> {
+    fn binding(&mut self, frame: &Frame, op: &Operand, name: &str) -> Result<TermId, VcError> {
         let ty = self.operand_type(frame, op)?;
+        if let Type::Interface {
+            open, implementors, ..
+        } = underlying(self.program, ty)?
+        {
+            let Val::Iface { tag, .. } = self.eval_operand(frame, op)? else {
+                return Err(VcError::InvalidIr("expected interface binding".into()));
+            };
+            if *open {
+                return Ok(tag);
+            }
+            let mut result = self.math_int(0);
+            for (i, t) in implementors.iter().enumerate() {
+                let matched = self.tag_matches(tag, *t)?;
+                let ordinal = self.math_int(i + 1);
+                result = self.ite(matched, ordinal, result)
+            }
+            return Ok(result);
+        }
         if !matches!(underlying(self.program, ty)?, Type::Struct { .. }) {
             return self.eval_scalar(frame, op);
         }
         // Represent a struct snapshot by its leaves in declaration and array-index order.
         let v = self.eval_operand(frame, op)?;
         let mut leaves = Vec::new();
-        self.struct_leaves(ty, &v, &mut leaves)?;
+        self.struct_leaves(ty, &v, &mut leaves, None)
+            .map_err(|err| match err {
+                VcError::Unsupported(reason) => {
+                    VcError::Unsupported(format!("spec {} binding {name}: {reason}", self.spec.id))
+                }
+                other => other,
+            })?;
         let zero = self.math_int(0);
         let mut arr = self.intern(
             TermOp::ConstArray,
@@ -1553,24 +2228,46 @@ impl<'a> Executor<'a> {
         Ok(arr)
     }
 
-    fn struct_leaves(&mut self, ty: TypeId, v: &Val, out: &mut Vec<TermId>) -> Result<(), VcError> {
+    fn struct_leaves(
+        &mut self,
+        ty: TypeId,
+        v: &Val,
+        out: &mut Vec<TermId>,
+        mut pointees: Option<&mut Vec<TypeId>>,
+    ) -> Result<(), VcError> {
         match (underlying(self.program, ty)?, v) {
             (Type::Struct { fields }, Val::Struct(values)) => {
                 for (f, v) in fields.iter().zip(values) {
-                    self.struct_leaves(f.ty, v, out)?
+                    self.struct_leaves(f.ty, v, out, pointees.as_deref_mut())?
                 }
             }
             (Type::Array { len, elem }, Val::Array(arr)) => {
                 for i in 0..*len {
                     let index = self.math_int(i);
                     let item = self.array_op(TermOp::Select, &[*arr, index])?;
-                    self.struct_leaves(*elem, &Val::Scalar(item), out)?
+                    self.struct_leaves(*elem, &Val::Scalar(item), out, pointees.as_deref_mut())?
                 }
             }
             (Type::Bool, Val::Scalar(b)) => {
                 let yes = self.math_int(1);
                 let no = self.math_int(0);
                 out.push(self.ite(*b, yes, no))
+            }
+            (Type::External { name }, _) if name == "func" => {
+                return Err(VcError::Unsupported(
+                    "whole struct snapshot with function field: observe the field directly".into(),
+                ));
+            }
+            (Type::String, _) if pointees.is_none() => {
+                return Err(VcError::Unsupported(
+                    "whole struct snapshot with string field: observe the field directly".into(),
+                ));
+            }
+            (Type::Pointer { elem }, Val::Ptr(ptr)) => {
+                out.push(*ptr);
+                if let Some(path) = pointees {
+                    self.function_inputs(ty, *ptr, *elem, out, path)?;
+                }
             }
             (_, Val::Ptr(t) | Val::Scalar(t)) => out.push(*t),
             _ => return Err(VcError::Unsupported("struct snapshot field".into())),
@@ -1580,7 +2277,7 @@ impl<'a> Executor<'a> {
 
     fn eval_scalar(&mut self, frame: &Frame, op: &Operand) -> Result<TermId, VcError> {
         match self.eval_operand(frame, op)? {
-            Val::Scalar(id) | Val::Ptr(id) | Val::Array(id) => Ok(id),
+            Val::Scalar(id) | Val::Ptr(id) | Val::Array(id) | Val::Iface { tag: id, .. } => Ok(id),
             other => Err(VcError::Unsupported(format!(
                 "non-scalar operand {other:?}"
             ))),
@@ -1640,7 +2337,7 @@ fn set_value(frame: &mut Frame, dst: ir::ValueId, val: Val) -> Result<(), VcErro
     Ok(())
 }
 
-fn underlying(program: &Program, id: TypeId) -> Result<&Type, VcError> {
+pub(crate) fn underlying(program: &Program, id: TypeId) -> Result<&Type, VcError> {
     match at(&program.types, id.0, "TypeId")? {
         Type::Named { underlying, .. } => at(&program.types, underlying.0, "TypeId"),
         ty => Ok(ty),
@@ -1650,42 +2347,37 @@ fn underlying(program: &Program, id: TypeId) -> Result<&Type, VcError> {
 fn convert_type(program: &Program, id: TypeId) -> Result<Ty, VcError> {
     match underlying(program, id)? {
         Type::Array { elem, .. } => {
-            let elem = match underlying(program, *elem)? {
-                Type::Int { bits, signed } => Ty::Int {
-                    bits: *bits,
-                    signed: *signed,
-                },
-                Type::Bool => Ty::Bool,
-                other => return Err(VcError::Unsupported(format!("array element {other:?}"))),
-            };
+            let element = underlying(program, *elem)?;
+            if matches!(element, Type::Array { .. } | Type::External { .. }) {
+                return Err(VcError::Unsupported(format!("array element {element:?}")));
+            }
             Ok(Ty::Array {
                 index: Box::new(Ty::MathInt),
-                elem: Box::new(elem),
+                elem: Box::new(convert_type(program, *elem)?),
             })
         }
+        source => scalar_type(source, id),
+    }
+}
+
+fn scalar_type(source: &Type, id: TypeId) -> Result<Ty, VcError> {
+    match source {
         Type::Int { bits, signed } => Ok(Ty::Int {
             bits: *bits,
             signed: *signed,
         }),
+        Type::External { name } if name == "func" => Ok(Ty::Sort(format!("Func_{}", id.0))),
+        Type::String => Ok(Ty::Str),
         Type::Bool => Ok(Ty::Bool),
         other => Err(VcError::Unsupported(format!("type {other:?}"))),
     }
 }
 
-// Keep token boundaries in sync with symbols in internal/lower/spec.go.
-fn predicate_symbols(predicates: &[String]) -> HashSet<&str> {
-    predicates
-        .iter()
-        .flat_map(|p| p.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '|')))
-        .filter(|s| !s.is_empty())
-        .collect()
-}
-
-fn to_origin(func: FuncId, o: &ir::Origin) -> Origin {
+fn to_origin(frame: &Frame, o: &ir::Origin) -> Origin {
     Origin {
-        func,
+        func: frame.func,
         stmt: o.stmt,
-        span: o.span,
+        span: frame.dispatch_span.or(o.span),
         spec: o.spec.clone(),
     }
 }
@@ -1716,6 +2408,40 @@ fn stmt_name(stmt: &Stmt) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assigning_a_slice_on_a_symbolic_branch_reports_the_merge_limit() {
+        let mut wire: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../testdata/quotient/quotient.program.golden.json"
+        ))
+        .unwrap();
+        let types = wire["types"].as_array_mut().unwrap();
+        let array = types.len();
+        let pointer = array + 1;
+        let slice = array + 2;
+        types.extend([
+            serde_json::json!({"kind":"array","len":1,"elem":0}),
+            serde_json::json!({"kind":"pointer","elem":array}),
+            serde_json::json!({"kind":"slice","elem":0}),
+        ]);
+        let harness = wire["specs"][0]["harness"].as_u64().unwrap() as usize;
+        wire["funcs"][harness]["locals"] = serde_json::json!([{"name":"s","type":slice}]);
+        wire["funcs"][harness]["values"] = serde_json::json!([pointer, slice, 1]);
+        wire["funcs"][harness]["body"] = serde_json::json!([
+            {"kind":"new","stmt":0,"dst":0,"type":array},
+            {"kind":"eval","stmt":1,"dst":1,"op":"slice","type":slice,"args":[
+                {"kind":"value","id":0},{"kind":"const","type":0,"int":"0"},{"kind":"const","type":0,"int":"1"}]},
+            {"kind":"choose","stmt":2,"dst":2},
+            {"kind":"if","stmt":3,"cond":{"kind":"value","id":2},"else":[],
+             "then":[{"kind":"assign","stmt":4,"dst":{"kind":"local","local":0},"src":{"kind":"value","id":1}}]}
+        ]);
+        let p: Program = serde_json::from_value(wire).unwrap();
+        let err = generate(&p, &p.specs[0]).unwrap_err();
+        assert_eq!(
+            err,
+            VcError::Unsupported("cannot merge distinct slices on a symbolic branch".into())
+        );
+    }
 
     #[test]
     fn allocate_checks_loop_addresses() {
@@ -1810,6 +2536,7 @@ mod tests {
             cond: Operand::Const {
                 ty: ir::TypeId(1),
                 int: None,
+                string_hex: String::new(),
                 bool: false,
             },
         });

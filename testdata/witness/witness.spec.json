@@ -1,0 +1,16 @@
+{
+  "suite_name": "counterexample witnesses",
+  "package_dir": "../boundaries",
+  "specs": [
+    {"id":"Summary_free","decls":[{"name":"r","type":"Reader"}],"preconditions":["(distinct pre_r 0)"],"steps":[{"call":"ReadValue","args":["r"],"returns":["v"]}],"postconditions":["(= post_v 8)"],"expect":"sat"},
+    {"id":"Summary_contracted","decls":[{"name":"r","type":"Reader"}],"preconditions":["(distinct pre_r 0)"],"steps":[{"call":"ReadValue","args":["r"],"returns":["v"]}],"contracts":{"(example.org/dep.Reader).ReadValue":["(= result0 8)"]},"postconditions":["(= post_v 8)"],"expect":"unsat"},
+    {"id":"Repeat_fresh","opaque":["Hidden"],"steps":[{"call":"Hidden","args":["2"],"returns":["a"]},{"call":"Hidden","args":["2"],"returns":["b"]}],"postconditions":["(= post_a post_b)"],"expect":"sat"},
+    {"id":"Repeat_function","opaque_function":["Hidden"],"steps":[{"call":"Hidden","args":["2"],"returns":["a"]},{"call":"Hidden","args":["2"],"returns":["b"]}],"postconditions":["(= post_a post_b)"]},
+    {"id":"Repeat_symbolic","opaque_function":["Hidden"],"decls":[{"name":"x","type":"int"},{"name":"y","type":"int"}],"preconditions":["(= pre_x pre_y)"],"steps":[{"call":"Hidden","args":["x"],"returns":["a"]},{"call":"Hidden","args":["y"],"returns":["b"]}],"postconditions":["(= post_a post_b)"]},
+    {"id":"Other_heap","opaque_function":["Cell.Read"],"decls":[{"name":"p","type":"*Cell"},{"name":"q","type":"*Cell"}],"steps":[{"call":"Cell.Read","receiver":"p","returns":["a"]},{"call":"Change","args":["q"]},{"call":"Cell.Read","receiver":"p","returns":["b"]}],"postconditions":["(= post_a post_b)"]},
+    {"id":"Reachable_heap","opaque_function":["Cell.Read"],"decls":[{"name":"p","type":"*Cell"}],"steps":[{"call":"Cell.Read","receiver":"p","returns":["a"]},{"call":"Change","args":["p"]},{"call":"Cell.Read","receiver":"p","returns":["b"]}],"postconditions":["(= post_a post_b)"],"expect":"sat"},
+    {"id":"Function_contract","opaque_function":["Hidden"],"contracts":{"Hidden":["(= result0 arg0)"]},"steps":[{"call":"Hidden","args":["2"],"returns":["a"]}],"postconditions":["(= post_a 2)"]},
+    {"id":"Function_wrong","opaque_function":["Hidden"],"contracts":{"Hidden":["(= result0 arg0)"]},"steps":[{"call":"Hidden","args":["2"],"returns":["a"]}],"postconditions":["(= post_a 3)"],"expect":"sat"},
+    {"id":"Contract_model","decls":[{"name":"x","type":"int"},{"name":"unused","type":"int"}],"preconditions":["(= pre_x 7)"],"steps":[{"call":"Wrapper","args":["x"],"returns":["v"]}],"opaque":["Hidden"],"contracts":{"Hidden":["(= arg0 result0)"]},"postconditions":["(= post_v 8)"],"expect":"sat"}
+  ]
+}

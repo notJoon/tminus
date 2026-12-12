@@ -1,0 +1,20 @@
+{
+  "suite_name": "generic",
+  "package_dir": ".",
+  "specs": [
+    {
+      "id": "Identity_unsat",
+      "decls": [{"name": "x", "type": "int"}],
+      "steps": [{"call": "Identity", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(= post_v pre_x)"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Identity_sat",
+      "decls": [{"name": "x", "type": "int"}],
+      "steps": [{"call": "Identity", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(not (= post_v pre_x))"],
+      "expect": "sat"
+    }
+  ]
+}

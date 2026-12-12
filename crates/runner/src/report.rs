@@ -22,6 +22,8 @@ pub struct ReportedObligation {
     pub line: Option<u32>,
     pub col: Option<u32>,
     pub included: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -32,6 +34,8 @@ pub struct BuildError {
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportedAssumption {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub implementor_limit: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub predicate: Option<String>,
     pub kind: String,

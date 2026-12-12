@@ -60,7 +60,7 @@ func goldenProgram() Program {
 					Eval{Origin: Origin{Stmt: 5}, Dst: 3, Op: OpNeg, Args: []Operand{Value{ID: 0}}, Type: 0},
 					Choose{Origin: Origin{Stmt: 6}, Dst: 4},
 					Assume{Origin: Origin{Stmt: 7}, Cond: Value{ID: 4}},
-					Raw{Origin: Origin{Stmt: 8}, Dst: 5, Text: "b", Binds: []Bind{{Name: "b", Val: Value{ID: 4}}}},
+					Raw{Origin: Origin{Stmt: 8}, Dst: 5, Text: "b", Binds: []Bind{{Role: BindPost, Referenced: true, Name: "b", Val: Value{ID: 4}}}},
 					Assert{Origin: Origin{Stmt: 9, Spec: &spec}, Cond: Value{ID: 5}},
 					Loop{Origin: Origin{Stmt: 10}, Head: Block{}, Cond: truth, Body: Block{
 						If{Origin: Origin{Stmt: 11}, Cond: Value{ID: 4},

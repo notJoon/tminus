@@ -2,6 +2,7 @@ package ircheck
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/notJoon/tminus/internal/ir"
 )
@@ -42,6 +43,24 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 			return fmt.Errorf("invalid array slice types")
 		}
 	case ir.OpConvert:
+		if iface, ok := fc.underlying(dst).(ir.InterfaceType); ok {
+			if iface.Open {
+				return nil
+			}
+			if source, ok := fc.underlying(args[0]).(ir.InterfaceType); ok {
+				if source.Open || len(source.Implementors) == 0 || slices.ContainsFunc(source.Implementors, func(t ir.TypeID) bool { return !slices.Contains(iface.Implementors, t) }) {
+					return fmt.Errorf("convert: implementors of interface %d are not a subset of interface %d", args[0], dst)
+				}
+			} else if !slices.Contains(iface.Implementors, args[0]) {
+				return fmt.Errorf("convert: type %d is not an implementor of interface %d", args[0], dst)
+			}
+			return nil
+		}
+		if _, ok := fc.underlying(dst).(ir.StringType); ok {
+			if _, ok := fc.underlying(args[0]).(ir.StringType); ok {
+				return nil
+			}
+		}
 		if !isInt(args[0]) || !isInt(dst) {
 			return fmt.Errorf("convert requires integers")
 		}
@@ -104,6 +123,8 @@ func sameType(p *ir.Program, a, b ir.TypeID) bool {
 	case ir.IntType:
 		tb, ok := p.Types[b].(ir.IntType)
 		return ok && ta == tb
+	case ir.StringType:
+		return isType[ir.StringType](p, b)
 	case ir.BoolType:
 		_, ok := p.Types[b].(ir.BoolType)
 		return ok
@@ -123,7 +144,7 @@ func (fc *funcChecker) checkIntrinsic(s ir.Call) error {
 			return fmt.Errorf("%s argument type mismatch", s.Callee.Name)
 		}
 		return nil
-	}, func(ty ir.TypeID) error {
+	}, func(_ int, ty ir.TypeID) error {
 		if fc.prog.Types[ty] != result {
 			return fmt.Errorf("%s result type mismatch", s.Callee.Name)
 		}
@@ -131,7 +152,7 @@ func (fc *funcChecker) checkIntrinsic(s ir.Call) error {
 	})
 }
 
-func (fc *funcChecker) checkCallOperands(s ir.Call, argType func(int, ir.TypeID) error, resultType func(ir.TypeID) error) error {
+func (fc *funcChecker) checkCallOperands(s ir.Call, argType func(int, ir.TypeID) error, resultType func(int, ir.TypeID) error) error {
 	for i, arg := range s.Args {
 		ty, err := fc.operandType(arg)
 		if err != nil {
@@ -143,13 +164,13 @@ func (fc *funcChecker) checkCallOperands(s ir.Call, argType func(int, ir.TypeID)
 			}
 		}
 	}
-	for _, dst := range s.Dsts {
+	for i, dst := range s.Dsts {
 		ty, err := fc.defineValue(dst)
 		if err != nil {
 			return err
 		}
 		if resultType != nil {
-			if err := resultType(ty); err != nil {
+			if err := resultType(i, ty); err != nil {
 				return err
 			}
 		}

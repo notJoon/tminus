@@ -1,8 +1,10 @@
 //! Encoding of verification conditions into SMT-LIB2 text.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
+use vcgen::ir::BindRole;
 
+use indexmap::IndexSet;
 use num_bigint::{BigInt, Sign};
 use vcgen::term::{self, Term, TermId, TermOp, Ty};
 use vcgen::{AssumptionId, ObligationId, ObligationKind, RawId, VerificationConditions};
@@ -17,8 +19,15 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
             *uses.entry(arg).or_default() += 1;
         }
     }
+    let mut contracts = HashMap::<_, Vec<_>>::new();
+    for &(result, predicate) in vc.applied_contracts.values().flatten() {
+        contracts.entry(result).or_default().push(predicate);
+    }
     let mut state = EncodeState {
+        occupied: occupied_names(vc),
         uses,
+        sorts: BTreeSet::new(),
+        literals: Vec::new(),
         vc,
         enc: Encoder {
             config,
@@ -26,7 +35,9 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
             memo: HashMap::new(),
             decls: Vec::new(),
         },
-        raw_bindings: HashMap::new(),
+        functions: HashMap::new(),
+        contracts,
+        raw_bindings: BTreeMap::new(),
         binding_defs: Vec::new(),
     };
 
@@ -37,25 +48,56 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut ob_exprs = Vec::with_capacity(vc.obligations.len());
-    let mut included_obligations = Vec::with_capacity(vc.obligations.len());
     for (idx, ob) in vc.obligations.iter().enumerate() {
         // Unchecked queries skip traps and keep model bounds and postconditions.
         if !config.check_safety && matches!(ob.kind, ObligationKind::Trap(_)) {
             continue;
         }
         let pred = state.encode_term(ob.predicate)?;
-        if matches!(state.term_at(ob.guard)?.op, TermOp::Bool(true)) {
-            ob_exprs.push(pred);
+        let expr = if matches!(state.term_at(ob.guard)?.op, TermOp::Bool(true)) {
+            pred
         } else {
             let guard = state.encode_term(ob.guard)?;
-            ob_exprs.push(format!("(=> {guard} {pred})"));
+            format!("(=> {guard} {pred})")
+        };
+        ob_exprs.push((ObligationId(idx as u32), expr));
+    }
+
+    let mut probes = IndexSet::new();
+    let mut work = WitnessWork::default();
+    for (name, &(term, role)) in &state.raw_bindings {
+        if matches!(role, BindRole::Pre | BindRole::PreObserve)
+            && !matches!(
+                state.term_at(term)?.op,
+                TermOp::Int(_) | TermOp::Bool(_) | TermOp::StringLiteral(_)
+            )
+        {
+            work.pre_names.entry(term).or_default().push(name.clone());
         }
-        included_obligations.push(ObligationId(idx as u32));
+    }
+    let mut counts = HashMap::new();
+    for (i, value) in vc.model_values.iter().enumerate() {
+        let count = counts.entry(&value.name).or_insert(0);
+        *count += 1;
+        let name = if *count == 1 {
+            value.name.clone()
+        } else {
+            format!("{} (call {})", value.name, count)
+        };
+        work.model_names.push(name);
+        work.model_indices.entry(value.term).or_default().push(i);
+    }
+    let mut witnesses = Vec::new();
+    for (id, expr) in ob_exprs {
+        witnesses.push(state.witness(id, &expr, &mut probes, &mut work)?);
     }
 
     // Declarations come first because term encoding appends declare-consts and
     // define-funs while the asserts above are built.
     let mut body = String::new();
+    for sort in &state.sorts {
+        writeln!(body, "(declare-sort {sort} 0)").unwrap();
+    }
     for decl in state
         .enc
         .decls
@@ -65,16 +107,35 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
     {
         writeln!(body, "{decl}").unwrap();
     }
+    if state.literals.len() > 1 {
+        writeln!(body, "(assert (distinct {}))", state.literals.join(" ")).unwrap();
+    }
     for expr in &assumptions {
         writeln!(body, "(assert {expr})").unwrap();
     }
-    writeln!(body, "(assert (not {}))", nary("and", "true", ob_exprs)).unwrap();
+
+    let probe_names: Vec<_> = (0..probes.len())
+        .map(|i| state.fresh_name(format!("$witness.{i}")))
+        .collect();
+    for ((expr, sort), name) in probes.into_iter().zip(&probe_names) {
+        writeln!(
+            body,
+            "(declare-const {name} {sort})\n(assert (= {name} {expr}))"
+        )
+        .unwrap();
+    }
+    let holds = witnesses
+        .iter()
+        .map(|w| probe_names[w.holds].clone())
+        .collect();
+    writeln!(body, "(assert (not {}))", nary("and", "true", holds)).unwrap();
 
     Ok(SmtQuery {
         spec: vc.spec.clone(),
         logic: "ALL".into(),
         body,
-        obligations: included_obligations,
+        probes: probe_names,
+        witnesses,
         assumptions: (0..vc.assumptions.len())
             .map(|i| AssumptionId(i as u32))
             .collect(),
@@ -83,15 +144,159 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
     })
 }
 
+fn occupied_names(vc: &VerificationConditions) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let mut reserve = |text: &str| {
+        for token in
+            text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '$' | '_' | '.')))
+        {
+            if token.starts_with("$term_")
+                || token.starts_with("$lit_")
+                || token.starts_with("$witness.")
+            {
+                names.insert(token.to_owned());
+            }
+        }
+    };
+    for text in &vc.smt_defs {
+        reserve(text);
+    }
+    for raw in &vc.raws {
+        reserve(&raw.text);
+        for bind in &raw.binds {
+            reserve(&bind.name);
+        }
+    }
+    for term in &vc.terms {
+        if let TermOp::Var(name) | TermOp::Apply(name) = &term.op {
+            reserve(name);
+        }
+    }
+    names
+}
+
+#[derive(Default)]
+struct WitnessWork {
+    visited: HashSet<TermId>,
+    pending: Vec<TermId>,
+    pre_names: HashMap<TermId, Vec<String>>,
+    model_indices: HashMap<TermId, Vec<usize>>,
+    model_names: Vec<String>,
+}
+
 struct EncodeState<'a> {
     vc: &'a VerificationConditions,
+    occupied: HashSet<String>,
     enc: Encoder,
+    sorts: BTreeSet<String>,
+    literals: Vec<String>,
     uses: HashMap<TermId, usize>,
-    raw_bindings: HashMap<String, TermId>,
+    functions: HashMap<String, (Vec<String>, String)>,
+    contracts: HashMap<TermId, Vec<TermId>>,
+    raw_bindings: BTreeMap<String, (TermId, BindRole)>,
     binding_defs: Vec<String>,
 }
 
 impl<'a> EncodeState<'a> {
+    fn fresh_name(&mut self, base: String) -> String {
+        if self.occupied.insert(base.clone()) {
+            return base;
+        }
+        for i in 1.. {
+            let candidate = format!("{base}.{i}");
+            if self.occupied.insert(candidate.clone()) {
+                return candidate;
+            }
+        }
+        unreachable!()
+    }
+
+    fn witness(
+        &mut self,
+        id: ObligationId,
+        expr: &str,
+        probes: &mut IndexSet<(String, String)>,
+        work: &mut WitnessWork,
+    ) -> Result<crate::Witness, EncodeError> {
+        let ob = &self.vc.obligations[id.0 as usize];
+        let visited = &mut work.visited;
+        visited.clear();
+        let mut models = Vec::new();
+        let mut names = BTreeSet::new();
+        let pending = &mut work.pending;
+        pending.extend([ob.guard, ob.predicate]);
+        while let Some(term) = pending.pop() {
+            if !visited.insert(term) {
+                continue;
+            }
+            if let Some(pre) = work.pre_names.get(&term) {
+                names.extend(pre.iter().cloned())
+            }
+            if let Some(indices) = work.model_indices.get(&term) {
+                models.extend_from_slice(indices)
+            }
+            if let Some(contracts) = self.contracts.get(&term) {
+                pending.extend(contracts);
+            }
+            let node = self.term_at(term)?;
+            if let TermOp::Raw(raw) = node.op {
+                let id = raw.0 as usize;
+                let raw = &self.vc.raws[id];
+                for (bind, &arg) in raw.binds.iter().zip(&node.args) {
+                    if bind.referenced {
+                        pending.push(arg);
+                        if !matches!(
+                            bind.role,
+                            BindRole::Argument | BindRole::Result | BindRole::Literal
+                        ) {
+                            names.insert(bind.name.clone());
+                        }
+                    }
+                }
+            } else {
+                pending.extend(&node.args);
+            }
+        }
+        let mut values = Vec::new();
+        for name in names {
+            if let Some(&(term, _)) = self.raw_bindings.get(&name) {
+                values.push(crate::WitnessValue {
+                    name,
+                    probe: probes
+                        .insert_full((
+                            self.enc.memo[&(term, Repr::Natural)].clone(),
+                            smt_sort(&self.term_at(term)?.ty)?,
+                        ))
+                        .0,
+                    guard: None,
+                });
+            }
+        }
+        models.sort_unstable();
+        for i in models {
+            let value = &self.vc.model_values[i];
+            values.push(crate::WitnessValue {
+                name: work.model_names[i].clone(),
+                probe: probes
+                    .insert_full((
+                        self.encode_term(value.term)?,
+                        smt_sort(&self.term_at(value.term)?.ty)?,
+                    ))
+                    .0,
+                guard: Some(
+                    probes
+                        .insert_full((self.encode_term(value.active)?, "Bool".into()))
+                        .0,
+                ),
+            });
+        }
+        Ok(crate::Witness {
+            obligation: id,
+            holds: probes.insert_full((expr.to_owned(), "Bool".into())).0,
+            values,
+        })
+    }
+
     fn term_at(&self, id: TermId) -> Result<&'a Term, EncodeError> {
         self.vc
             .terms
@@ -127,6 +332,12 @@ impl<'a> EncodeState<'a> {
     fn encode_node(&mut self, id: TermId) -> Result<(), EncodeError> {
         let term = self.term_at(id)?;
         let expr = match &term.op {
+            TermOp::StringLiteral(_) => {
+                let name = self.fresh_name(format!("$lit_{}", id.0));
+                self.encode_var(&name, &term.ty)?;
+                self.literals.push(name.clone());
+                name
+            }
             TermOp::Int(n) => encode_int_literal(n, &term.ty)?,
             TermOp::Bool(b) => b.to_string(),
             TermOp::Var(name) => self.encode_var(name, &term.ty)?,
@@ -143,6 +354,17 @@ impl<'a> EncodeState<'a> {
             }
             TermOp::Implies | TermOp::Eq | TermOp::Lt | TermOp::Le => {
                 let [a, b] = self.encode_fixed::<2>(&term.args)?;
+                if matches!(term.op, TermOp::Lt | TermOp::Le) {
+                    for arg in &term.args {
+                        let ty = &self.term_at(*arg)?.ty;
+                        if !matches!(ty, Ty::MathInt | Ty::Int { .. }) {
+                            return Err(EncodeError::InvalidVc(format!(
+                                "term {}: {:?} requires integer operands, operand {} has type {ty:?}",
+                                id.0, term.op, arg.0
+                            )));
+                        }
+                    }
+                }
                 format!("({} {a} {b})", smt_symbol(&term.op))
             }
 
@@ -243,16 +465,50 @@ impl<'a> EncodeState<'a> {
                 };
                 format!("(- {} {v})", format_bigint(&mask))
             }
-            TermOp::Raw(raw_id) => self.encode_raw(*raw_id, &term.args)?,
+            TermOp::Apply(name) => {
+                if !is_valid_smt_ident(name) {
+                    return Err(EncodeError::InvalidBindingName(name.clone()));
+                }
 
-            other => return Err(EncodeError::Unsupported(format!("term op {other:?}"))),
+                let mut domain = Vec::new();
+                for &a in &term.args {
+                    let ty = &self.term_at(a)?.ty;
+                    collect_sorts(ty, &mut self.sorts);
+                    domain.push(smt_sort(ty)?);
+                }
+                collect_sorts(&term.ty, &mut self.sorts);
+                let range = smt_sort(&term.ty)?;
+                let signature = (domain, range);
+                if let Some(previous) = self.functions.get(name) {
+                    if previous != &signature {
+                        return Err(EncodeError::InvalidVc(format!(
+                            "term {}: conflicting signature for {name}: {previous:?} and {signature:?}",
+                            id.0
+                        )));
+                    }
+                } else {
+                    self.enc.decls.push(format!(
+                        "(declare-fun {name} ({}) {})",
+                        signature.0.join(" "),
+                        signature.1
+                    ));
+                    self.functions.insert(name.clone(), signature);
+                }
+                let args = self.encode_many(&term.args)?;
+                if args.is_empty() {
+                    name.clone()
+                } else {
+                    format!("({name} {})", args.join(" "))
+                }
+            }
+            TermOp::Raw(raw_id) => self.encode_raw(*raw_id, &term.args)?,
         };
 
         let expr = if !term.args.is_empty()
             && !matches!(term.op, TermOp::Raw(_))
             && self.uses.get(&id).copied().unwrap_or(0) > 1
         {
-            let name = format!("$term_{}", id.0);
+            let name = self.fresh_name(format!("$term_{}", id.0));
             let sort = smt_sort(&term.ty)?;
             self.binding_defs
                 .push(format!("(define-fun {name} () {sort} {expr})"));
@@ -269,6 +525,7 @@ impl<'a> EncodeState<'a> {
             return Err(EncodeError::InvalidBindingName(name.to_owned()));
         }
         // The term memo encodes each Var once, so it is declared once.
+        collect_sorts(ty, &mut self.sorts);
         let sort = smt_sort(ty)?;
         self.enc
             .decls
@@ -314,21 +571,22 @@ impl<'a> EncodeState<'a> {
         }
 
         let mut locals = String::new();
-        for (name, (arg_id, sort, expr)) in raw.binds.iter().zip(encoded_binds) {
+        for (bind, (arg_id, sort, expr)) in raw.binds.iter().zip(encoded_binds) {
+            let name = &bind.name;
             if !is_valid_smt_ident(name) {
                 return Err(EncodeError::InvalidBindingName(name.clone()));
             }
-            if raw.local_bindings {
+            if matches!(bind.role, BindRole::Argument | BindRole::Result) {
                 write!(locals, "({name} {expr})").unwrap();
                 continue;
             }
             match self.raw_bindings.get(name) {
-                Some(&prev) if prev == arg_id => {}
+                Some(&(prev, role)) if prev == arg_id && role == bind.role => {}
                 Some(_) => {
                     return Err(EncodeError::ConflictingBinding { name: name.clone() });
                 }
                 None => {
-                    self.raw_bindings.insert(name.clone(), arg_id);
+                    self.raw_bindings.insert(name.clone(), (arg_id, bind.role));
                     self.binding_defs
                         .push(format!("(define-fun {name} () {sort} {expr})"));
                 }
@@ -368,8 +626,26 @@ fn smt_symbol(op: &TermOp) -> &'static str {
     }
 }
 
+fn collect_sorts(ty: &Ty, sorts: &mut BTreeSet<String>) {
+    match ty {
+        Ty::Str => {
+            sorts.insert("Str".into());
+        }
+        Ty::Sort(name) => {
+            sorts.insert(name.clone());
+        }
+        Ty::Array { index, elem } => {
+            collect_sorts(index, sorts);
+            collect_sorts(elem, sorts);
+        }
+        _ => (),
+    }
+}
+
 fn smt_sort(ty: &Ty) -> Result<String, EncodeError> {
     match ty {
+        Ty::Sort(name) if is_valid_smt_ident(name) => Ok(name.clone()),
+        Ty::Str => Ok("Str".into()),
         Ty::Bool => Ok("Bool".into()),
         Ty::Int { .. } | Ty::MathInt => Ok("Int".into()),
         Ty::Array { index, elem } => {
@@ -505,11 +781,137 @@ mod tests {
 
     fn raw(text: &str, bind: &str) -> RawSmt {
         RawSmt {
-            local_bindings: false,
             text: text.into(),
-            binds: vec![bind.into()],
+            binds: vec![vcgen::RawBind {
+                name: bind.into(),
+                role: BindRole::Post,
+                referenced: true,
+            }],
             origin: dummy_origin(),
         }
+    }
+
+    fn query(terms: TermTable, obligations: Vec<Obligation>) -> VerificationConditions {
+        VerificationConditions {
+            spec: "sorts".into(),
+            terms,
+            obligations,
+            smt_defs: vec![],
+            model_values: vec![],
+            assumptions: vec![],
+            raws: vec![],
+            call_assumptions: vec![],
+            applied_contracts: Default::default(),
+        }
+    }
+
+    #[test]
+    fn apply_rejects_conflicting_signatures() {
+        for (args, result) in [
+            (vec![], Ty::Bool),
+            (vec![TermId(1)], Ty::Bool),
+            (vec![TermId(0)], I64),
+        ] {
+            let mut terms = TermTable::new();
+            let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+            int(&mut terms, 1);
+            let f = TermOp::Apply("f".into());
+            let first = intern(&mut terms, f.clone(), Ty::Bool, vec![guard]);
+            let second = intern(&mut terms, f, result, args);
+            let eq = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![second, second]);
+            let vc = query(terms, vec![post(guard, first), post(guard, eq)]);
+            let reason = encode(&vc, CFG).unwrap_err().to_string();
+            assert!(
+                reason.contains("term 3") && reason.contains("conflicting signature for f"),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn comparisons_require_ordered_operands() {
+        for op in [TermOp::Lt, TermOp::Le] {
+            for ty in [Ty::Str, Ty::Sort("Bytes32".into())] {
+                let mut terms = TermTable::new();
+                let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+                let n = int(&mut terms, 1);
+                let other = intern(&mut terms, TermOp::Var("x".into()), ty, vec![]);
+                let pred = intern(&mut terms, op.clone(), Ty::Bool, vec![n, other]);
+                let reason = encode(&query(terms, vec![post(guard, pred)]), CFG)
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    reason.contains("term 3") && reason.contains("requires integer operands"),
+                    "{reason}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn generated_names_avoid_raw_bindings() {
+        let mut terms = TermTable::new();
+        let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+        let lit = intern(
+            &mut terms,
+            TermOp::StringLiteral("61".into()),
+            Ty::Str,
+            vec![],
+        );
+        let eq = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![lit, lit]);
+        let r = intern(&mut terms, TermOp::Raw(RawId(0)), Ty::Bool, vec![eq, eq]);
+        let mut vc = query(terms, vec![post(guard, r)]);
+        let mut predicate = raw("(and $lit_1 $term_2)", "$lit_1");
+        predicate.binds.push(vcgen::RawBind {
+            name: "$term_2".into(),
+            role: BindRole::Post,
+            referenced: true,
+        });
+        vc.raws.push(predicate);
+        let body = encode(&vc, CFG).unwrap().body;
+        assert!(!body.contains("(declare-const $lit_1 Str)"), "{body}");
+        assert_eq!(body.matches("(define-fun $term_2 ").count(), 1, "{body}");
+    }
+
+    #[test]
+    fn model_binding_visibility_uses_roles() {
+        let mut terms = TermTable::new();
+        let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+        let snapshot = intern(&mut terms, TermOp::Var("snapshot".into()), Ty::Str, vec![]);
+        let literal = intern(
+            &mut terms,
+            TermOp::StringLiteral("61".into()),
+            Ty::Str,
+            vec![],
+        );
+        let r = intern(
+            &mut terms,
+            TermOp::Raw(RawId(0)),
+            Ty::Bool,
+            vec![snapshot, literal],
+        );
+        let mut predicate = raw("(= $str_snapshot user_literal)", "$str_snapshot");
+        predicate.binds[0].role = BindRole::Snapshot;
+        predicate.binds.push(vcgen::RawBind {
+            name: "user_literal".into(),
+            role: BindRole::Literal,
+            referenced: true,
+        });
+        let vc = VerificationConditions {
+            applied_contracts: Default::default(),
+            model_values: vec![],
+            call_assumptions: vec![],
+            spec: "roles".into(),
+            smt_defs: vec![],
+            terms,
+            raws: vec![predicate],
+            assumptions: vec![],
+            obligations: vec![post(guard, r)],
+        };
+        let query = encode(&vc, CFG).unwrap();
+        let values = &query.witnesses[0].values;
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0].name, "$str_snapshot");
     }
 
     #[test]
@@ -522,6 +924,8 @@ mod tests {
         let r1 = intern(&mut terms, TermOp::Raw(RawId(1)), Ty::Bool, vec![t_two]);
 
         let vc = VerificationConditions {
+            applied_contracts: Default::default(),
+            model_values: vec![],
             call_assumptions: vec![],
             smt_defs: vec![],
             spec: "conflict".into(),
@@ -558,6 +962,8 @@ mod tests {
             let eq = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![res, want]);
 
             let vc = VerificationConditions {
+                applied_contracts: Default::default(),
+                model_values: vec![],
                 call_assumptions: vec![],
                 smt_defs: vec![],
                 spec: format!("{op:?}_{lhs}_{rhs}"),
@@ -593,6 +999,8 @@ mod tests {
         }
         let pred = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![value, one]);
         let vc = VerificationConditions {
+            applied_contracts: Default::default(),
+            model_values: vec![],
             call_assumptions: vec![],
             spec: "shared".into(),
             terms,
@@ -618,6 +1026,8 @@ mod tests {
             let pred = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![result, zero]);
             let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
             let vc = VerificationConditions {
+                applied_contracts: Default::default(),
+                model_values: vec![],
                 call_assumptions: vec![],
                 smt_defs: vec![],
                 spec: "nested".into(),
@@ -627,9 +1037,13 @@ mod tests {
                 obligations: vec![post(guard, pred)],
             };
             let query = encode(&vc, CFG).unwrap();
-            let assertion = query.body.lines().last().unwrap();
+            let assertions: String = query
+                .body
+                .lines()
+                .filter(|line| line.starts_with("(assert "))
+                .collect();
             for name in ["arg_x", "arg_y", "arg_z", "arg_w"] {
-                assert_eq!(assertion.matches(name).count(), 1, "{name}");
+                assert_eq!(assertions.matches(name).count(), 1, "{name}");
             }
         }
     }
@@ -647,6 +1061,8 @@ mod tests {
         };
 
         let vc = VerificationConditions {
+            applied_contracts: Default::default(),
+            model_values: vec![],
             call_assumptions: vec![],
             smt_defs: vec![],
             spec: "unchecked".into(),
@@ -667,6 +1083,13 @@ mod tests {
             ..CFG
         };
         let query = encode(&vc, unchecked).unwrap();
-        assert_eq!(query.obligations, vec![ObligationId(1), ObligationId(2)]);
+        assert_eq!(
+            query
+                .witnesses
+                .iter()
+                .map(|w| w.obligation)
+                .collect::<Vec<_>>(),
+            vec![ObligationId(1), ObligationId(2)]
+        );
     }
 }

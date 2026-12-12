@@ -3,16 +3,17 @@ package ir
 import "encoding/json"
 
 type Func struct {
-	Name    string      `json:"name"` // "F", "T.M", "init#1" or a harness spec ID
-	Recv    *Receiver   `json:"recv,omitempty"`
-	Params  []LocalID   `json:"params"` // receiver first for methods
-	Results []TypeID    `json:"results"`
-	Locals  []LocalDecl `json:"locals"`
-	Values  []TypeID    `json:"values"` // type of each ValueID
-	Labels  int         `json:"labels"` // LabelIDs are 0 to Labels-1
-	Body    Block       `json:"body"`
-	Span    *Span       `json:"span,omitempty"` // nil for synthetic funcs
-	Hash    string      `json:"hash,omitempty"` // SHA-256 of the formatted decl, for drift detection
+	Contract *ContractID `json:"contract,omitempty"`
+	Name     string      `json:"name"` // "F", "T.M", "init#1" or a harness spec ID
+	Recv     *Receiver   `json:"recv,omitempty"`
+	Params   []LocalID   `json:"params"` // receiver first for methods
+	Results  []TypeID    `json:"results"`
+	Locals   []LocalDecl `json:"locals"`
+	Values   []TypeID    `json:"values"` // type of each ValueID
+	Labels   int         `json:"labels"` // LabelIDs are 0 to Labels-1
+	Body     Block       `json:"body"`
+	Span     *Span       `json:"span,omitempty"` // nil for synthetic funcs
+	Hash     string      `json:"hash,omitempty"` // SHA-256 of the formatted decl, for drift detection
 }
 
 type Receiver struct {
@@ -39,6 +40,7 @@ func (o Origin) origin() Origin { return o }
 // Assign stores Src into Dst. Parallel assignment is already serialized
 // through temporaries.
 type Assign struct {
+	DeclInit bool `json:"decl_init,omitempty"`
 	Origin
 	Dst Place   `json:"dst"`
 	Src Operand `json:"src"`
@@ -132,9 +134,22 @@ type Raw struct {
 	Binds []Bind  `json:"binds"`
 }
 
+type BindRole string
+
+const (
+	BindPre        BindRole = "pre"
+	BindPost       BindRole = "post"
+	BindSnapshot   BindRole = "snapshot"
+	BindPreObserve BindRole = "pre_observe"
+	BindObserve    BindRole = "observe"
+	BindLiteral    BindRole = "literal"
+)
+
 type Bind struct {
-	Name string  `json:"name"`
-	Val  Operand `json:"val"`
+	Role       BindRole `json:"role"`
+	Referenced bool     `json:"referenced,omitempty"`
+	Name       string   `json:"name"`
+	Val        Operand  `json:"val"`
 }
 
 type Label struct {

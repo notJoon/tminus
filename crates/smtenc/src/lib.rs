@@ -52,10 +52,26 @@ pub struct SmtQuery {
     pub logic: String,
     /// Declarations, definitions and asserts without `(check-sat)`.
     pub body: String,
-    pub obligations: Vec<ObligationId>,
+    pub witnesses: Vec<Witness>,
+    /// Names of nullary declarations, indexed by the witnesses.
+    pub probes: Vec<String>,
     pub assumptions: Vec<AssumptionId>,
     pub raws: Vec<RawId>,
     pub config: EncoderConfig,
+}
+
+#[derive(Debug)]
+pub struct Witness {
+    pub obligation: ObligationId,
+    pub holds: usize,
+    pub values: Vec<WitnessValue>,
+}
+
+#[derive(Debug)]
+pub struct WitnessValue {
+    pub name: String,
+    pub probe: usize,
+    pub guard: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

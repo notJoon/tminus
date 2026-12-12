@@ -3,6 +3,7 @@
 pub mod report;
 mod scan;
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use smtenc::{EncoderConfig, SmtQuery};
@@ -27,7 +28,9 @@ pub enum Verdict {
 #[derive(Debug)]
 pub struct SolverOutcome {
     pub spec: String,
+    pub models: BTreeMap<ObligationId, BTreeMap<String, String>>,
     pub verdict: Verdict,
+    pub witness_error: Option<String>,
     pub expected: Expect,
     pub obligations: Vec<ObligationId>,
     pub assumptions: Vec<AssumptionId>,
@@ -107,6 +110,15 @@ pub fn split_cli_script(script: &str) -> Result<CliScript<'_>, ScriptError> {
 ///
 /// The timeout bounds only `check()`, unlike the CLI `-T` process limit, so overall deadlines belong to the caller.
 pub fn check_body(logic: Option<&str>, body: &str, timeout: Duration) -> Verdict {
+    solve(logic, body, timeout, |_| {})
+}
+
+fn solve(
+    logic: Option<&str>,
+    body: &str,
+    timeout: Duration,
+    on_sat: impl FnOnce(&z3::Solver) + Send + Sync,
+) -> Verdict {
     let body_only = Scanner::new(body).try_for_each(|cmd| match cmd?.head {
         Head::Body(_) => Ok(()),
         head => Err(ScriptError::ForbiddenCommand(head.to_string())),
@@ -143,7 +155,10 @@ pub fn check_body(logic: Option<&str>, body: &str, timeout: Duration) -> Verdict
         }
 
         match solver.check() {
-            z3::SatResult::Sat => Verdict::Sat,
+            z3::SatResult::Sat => {
+                on_sat(&solver);
+                Verdict::Sat
+            }
             z3::SatResult::Unsat => Verdict::Unsat,
             z3::SatResult::Unknown => {
                 let reason = solver.get_reason_unknown().unwrap_or_default();
@@ -160,17 +175,83 @@ pub fn check_body(logic: Option<&str>, body: &str, timeout: Duration) -> Verdict
 pub fn run(query: &SmtQuery, expected: Expect, timeout: Duration) -> SolverOutcome {
     let start = Instant::now();
     let logic = Some(query.logic.as_str()).filter(|l| !l.is_empty());
-    let verdict = check_body(logic, &query.body, timeout);
+    let mut models = BTreeMap::new();
+    let mut witness_error = None;
+    let verdict = solve(logic, &query.body, timeout, |solver| {
+        match solver
+            .get_model()
+            .ok_or_else(|| format!("spec {}: Z3 returned sat without a model", query.spec))
+            .and_then(|model| extract_witnesses(query, &model))
+        {
+            Ok(complete) => models = complete,
+            Err(reason) => witness_error = Some(reason),
+        }
+    });
+
     SolverOutcome {
+        models,
+        witness_error,
         spec: query.spec.clone(),
         verdict,
         expected,
-        obligations: query.obligations.clone(),
+        obligations: query.witnesses.iter().map(|w| w.obligation).collect(),
         assumptions: query.assumptions.clone(),
         config: query.config,
         raw_smt: !query.raws.is_empty(),
         elapsed: start.elapsed(),
     }
+}
+
+fn extract_witnesses(
+    query: &SmtQuery,
+    model: &z3::Model,
+) -> Result<BTreeMap<ObligationId, BTreeMap<String, String>>, String> {
+    let mut models = BTreeMap::new();
+    let declarations: BTreeMap<_, _> = model
+        .iter()
+        .filter(|d| d.arity() == 0)
+        .map(|d| (d.name(), d))
+        .collect();
+    let eval = |i: usize| {
+        let name = query
+            .probes
+            .get(i)
+            .ok_or_else(|| format!("spec {}: unknown probe {i}", query.spec))?;
+        declarations
+            .get(name)
+            .and_then(|d| model.get_const_interp(&d.apply(&[])))
+            .ok_or_else(|| format!("spec {}: missing model declaration {name}", query.spec))
+    };
+    let boolean = |i| {
+        eval(i)?.as_bool().and_then(|b| b.as_bool()).ok_or_else(|| {
+            format!(
+                "spec {}: model did not determine an obligation or call guard",
+                query.spec
+            )
+        })
+    };
+    for w in &query.witnesses {
+        if boolean(w.holds)? {
+            continue;
+        }
+        let mut values = BTreeMap::new();
+        for value in &w.values {
+            if let Some(g) = value.guard
+                && !boolean(g)?
+            {
+                continue;
+            }
+            values.insert(value.name.clone(), eval(value.probe)?.to_string());
+        }
+        models.insert(w.obligation, values);
+    }
+    if models.is_empty() {
+        return Err(format!(
+            "spec {}: sat model has no failing obligation",
+            query.spec
+        ));
+    }
+    Ok(models)
 }
 
 #[cfg(test)]
@@ -299,10 +380,11 @@ mod tests {
     #[test]
     fn run_applies_query_logic_and_records_metadata() {
         let ok_query = SmtQuery {
+            witnesses: vec![],
+            probes: vec![],
             spec: "swap_ok".into(),
             logic: "ALL".into(),
             body: "(declare-const x Int) (assert (not (= x x)))".into(),
-            obligations: vec![ObligationId(0)],
             assumptions: vec![AssumptionId(1)],
             raws: vec![RawId(0)],
             config: EncoderConfig {
@@ -314,11 +396,41 @@ mod tests {
         assert_eq!(outcome.verdict, Verdict::Unsat);
         assert!(outcome.raw_smt);
 
+        let missing_witness = SmtQuery {
+            body: "(assert true)".into(),
+            probes: vec![],
+            ..ok_query
+        };
+        let outcome = run(&missing_witness, Expect::Sat, TEST_TIMEOUT);
+        assert_eq!(outcome.verdict, Verdict::Sat);
+        assert_eq!(
+            outcome.witness_error.as_deref(),
+            Some("spec swap_ok: sat model has no failing obligation")
+        );
+
+        let partial = SmtQuery {
+            body: "(declare-const h Bool) (assert (not h))".into(),
+            probes: vec!["h".into()],
+            witnesses: [0, 1]
+                .map(|i| smtenc::Witness {
+                    obligation: ObligationId(i),
+                    holds: i as usize,
+                    values: vec![],
+                })
+                .into(),
+            ..missing_witness
+        };
+        let outcome = run(&partial, Expect::Sat, TEST_TIMEOUT);
+        assert_eq!(outcome.verdict, Verdict::Sat);
+        assert!(outcome.witness_error.unwrap().contains("unknown probe 1"));
+        assert!(outcome.models.is_empty());
+
         let restricted_query = SmtQuery {
+            witnesses: vec![],
+            probes: vec![],
             spec: "bv_only".into(),
             logic: "QF_BV".into(),
             body: "(declare-const x Int) (assert (> x 0))".into(),
-            obligations: vec![],
             assumptions: vec![],
             raws: vec![],
             config: EncoderConfig {

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use runner::{Verdict, run};
 use smtenc::{EncoderConfig, encode};
 use vcgen::ir::{Expect, File, Program};
-use vcgen::{Obligation, ObligationId, ObligationKind, Origin, generate};
+use vcgen::{Obligation, ObligationId, ObligationKind, generate};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -58,6 +58,7 @@ fn verify() -> Result<bool, Box<dyn std::error::Error>> {
         let raw = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
         let program: Program =
             serde_json::from_slice(&raw).map_err(|e| format!("parse {}: {e}", path.display()))?;
+        vcgen::validate(&program).map_err(|e| format!("{}: {e}", path.display()))?;
         if program.specs.is_empty() {
             return Err(format!("{}: program contains no specs", path.display()).into());
         }
@@ -111,11 +112,19 @@ fn verify() -> Result<bool, Box<dyn std::error::Error>> {
                 a.kind,
                 a.target,
                 a.location,
-                a.predicate.as_deref().unwrap_or("")
+                a.predicate
+                    .clone()
+                    .or_else(|| a
+                        .implementor_limit
+                        .map(|limit| format!("(implementor limit {limit} exceeded)")))
+                    .unwrap_or_default()
             );
         }
         for ob_line in lines {
             println!("  {ob_line}");
+        }
+        if row.verdict == "timeout" || row.verdict.starts_with("unknown(") {
+            println!("  model unavailable ({})", row.verdict);
         }
     }
 
@@ -152,9 +161,15 @@ fn verify_spec(
             for site in vc.call_assumptions.drain(..) {
                 result.assumptions.push(ReportedAssumption {
                     kind: site.kind.into(),
-                    target: site.target,
+                    implementor_limit: site.implementor_limit,
+                    target: match site.target {
+                        vcgen::CallTarget::Contract(id) => {
+                            program.contract_targets[id.0 as usize].clone()
+                        }
+                        vcgen::CallTarget::Named(name) => name,
+                    },
                     predicate: site.predicate,
-                    location: format_origin_location(&program.files, &site.origin),
+                    location: site.origin.location(&program.files),
                 });
             }
             result.conditional = !result.assumptions.is_empty();
@@ -162,6 +177,7 @@ fn verify_spec(
                 use_bounds: false,
                 check_safety: spec.check_safety,
             };
+            let mut models = std::collections::BTreeMap::new();
             let mut included = Vec::new();
             match encode(&vc, cfg) {
                 Err(e) => {
@@ -173,26 +189,53 @@ fn verify_spec(
                 Ok(query) => {
                     let outcome = run(&query, spec.expect, timeout);
                     result.verdict = verdict_label(&outcome.verdict);
+                    if let Verdict::Error(reason) = outcome.verdict {
+                        result.error = Some(BuildError {
+                            stage: "solver".into(),
+                            message: reason,
+                        });
+                    } else if let Some(message) = outcome.witness_error {
+                        result.error = Some(BuildError {
+                            stage: "witness".into(),
+                            message,
+                        });
+                    } else {
+                        models = outcome.models;
+                    }
                     included = outcome.obligations;
                     lines = format_obligations(&program.files, &vc.obligations, &included);
                 }
             }
             for (i, ob) in vc.obligations.iter().enumerate() {
                 let span = ob.origin.span;
-                result.obligations.push(ReportedObligation {
+                let report = ReportedObligation {
                     kind: obligation_kind_label(ob.kind).into(),
                     path: span
                         .and_then(|s| program.files.get(s.file.0 as usize))
                         .map(|f| f.path.clone()),
                     line: span.map(|s| s.line),
                     col: span.map(|s| s.col),
+                    model: models.remove(&ObligationId(i as u32)),
                     included: included.contains(&ObligationId(i as u32)),
-                });
+                };
+                if let Some(values) = &report.model {
+                    let location = match (&report.path, report.line, report.col) {
+                        (Some(path), Some(line), Some(col)) => format!("{path}:{line}:{col}"),
+                        _ => ob.origin.location(&program.files),
+                    };
+                    lines.push(format!("failed {} at {location}", report.kind));
+                    lines.extend(
+                        values
+                            .iter()
+                            .map(|(name, value)| format!("  {name} = {value}")),
+                    );
+                }
+                result.obligations.push(report);
             }
         }
     }
     if let Some(err) = &result.error {
-        eprintln!("{}: {}", spec.id, err.message)
+        eprintln!("{}: {}: {}", spec.id, err.stage, err.message)
     }
     result.elapsed_ms = start.elapsed().as_millis();
     (result, lines)
@@ -209,7 +252,7 @@ fn format_obligations(
             continue;
         }
         let kind = obligation_kind_label(ob.kind);
-        let loc = format_origin_location(files, &ob.origin);
+        let loc = ob.origin.location(files);
         let excluded = if included.contains(&ObligationId(idx as u32)) {
             ""
         } else {
@@ -230,20 +273,6 @@ fn obligation_kind_label(kind: ObligationKind) -> &'static str {
     }
 }
 
-fn format_origin_location(files: &[File], origin: &Origin) -> String {
-    if let Some(span) = origin.span {
-        let path = files
-            .get(span.file.0 as usize)
-            .map(|f| f.path.as_str())
-            .unwrap_or("<unknown>");
-        return format!("{path}:{}:{}", span.line, span.col);
-    }
-    if let Some(spec) = &origin.spec {
-        return format!("{}:{}", spec.spec, spec.field);
-    }
-    format!("func#{}@stmt#{}", origin.func.0, origin.stmt.0)
-}
-
 fn expect_label(e: Expect) -> &'static str {
     match e {
         Expect::Sat => "sat",
@@ -257,6 +286,6 @@ fn verdict_label(v: &Verdict) -> String {
         Verdict::Unsat => "unsat".into(),
         Verdict::Timeout => "timeout".into(),
         Verdict::Unknown(r) => format!("unknown({r})"),
-        Verdict::Error(e) => format!("error({e})"),
+        Verdict::Error(_) => "error".into(),
     }
 }

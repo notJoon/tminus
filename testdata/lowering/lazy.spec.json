@@ -1,0 +1,25 @@
+{
+  "suite_name": "lazy",
+  "package_dir": ".",
+  "implementors": {
+    "Store": [
+      "Entry"
+    ]
+  },
+  "specs": [
+    {
+      "id": "Read_unsat",
+      "decls": [{"name": "x", "type": "Entry"}],
+      "steps": [{"call": "Read", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(= post_v pre_x)"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Read_sat",
+      "decls": [{"name": "x", "type": "Entry"}],
+      "steps": [{"call": "Read", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(not (= post_v pre_x))"],
+      "expect": "sat"
+    }
+  ]
+}
