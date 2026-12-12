@@ -10,6 +10,7 @@ import (
 	"go/format"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 
 	"github.com/notJoon/tminus/internal/frontend"
@@ -45,6 +46,8 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 		named:   make(map[*types.TypeName]ir.TypeID),
 		typeIDs: make(map[ir.Type]ir.TypeID),
 	}
+	// Lowering can encounter fresh, structurally identical Go types. Cache them locally.
+	l.fields.byType = maps.Clone(selection.fields.byType)
 	l.prog.Version = ir.Version
 	l.prog.Funcs = append(l.prog.Funcs, ir.Func{Name: "global_init"})
 
@@ -79,7 +82,7 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 	}
 
 	for i := range suite.Specs {
-		if err := l.lowerSpec(&suite.Specs[i], suite.SMTDefs); err != nil {
+		if err := l.lowerSpec(&suite.Specs[i], suite.SMTDefs, selection.specs[i]); err != nil {
 			return nil, err
 		}
 	}
@@ -180,9 +183,10 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 				return id, nil
 			}
 		}
+		projection := l.fields.projection(t, false)
 		fields := []ir.Field{}
 		for i := range t.NumFields() {
-			if !l.fields.used(t, i) {
+			if projection[i] < 0 {
 				continue
 			}
 			f := t.Field(i)
@@ -422,8 +426,16 @@ func (fb *funcBuilder) load(n ast.Node, ty ir.TypeID, src ir.Place) ir.Operand {
 }
 
 func (fb *funcBuilder) trap(n ast.Node, k ir.TrapKind, op ir.Op, a, b ir.Operand) {
-	c := fb.emitEval(n, op, fb.l.intern(ir.BoolType{}), a, b)
-	fb.emit(ir.Trap{Origin: fb.at(n), Kind: k, Cond: c})
+	fb.trapAt(fb.at(n), k, op, a, b)
+}
+
+func (fb *funcBuilder) trapAt(o ir.Origin, k ir.TrapKind, op ir.Op, a, b ir.Operand) {
+	ty := fb.l.intern(ir.BoolType{})
+	dst := fb.allocValue(ty)
+	fb.emit(ir.Eval{Origin: o, Dst: dst, Op: op, Type: ty, Args: []ir.Operand{a, b}})
+	trap := fb.origin(o.Span)
+	trap.Spec = o.Spec
+	fb.emit(ir.Trap{Origin: trap, Kind: k, Cond: ir.Value{ID: dst}})
 }
 
 // nilTrap panics with nil_deref when the pointer p is nil.

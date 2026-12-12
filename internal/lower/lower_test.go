@@ -397,3 +397,52 @@ func TestInvalidObservations(t *testing.T) {
 		}
 	}
 }
+
+func TestUnknownContractTarget(t *testing.T) {
+	pkg, err := frontend.Load("../../testdata/boundaries", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"Hiddden", "example.net/dep.Identity"} {
+		spec := frontend.VerificationSpec{ID: "bad_contract", Contracts: map[string][]string{key: {"true"}}}
+		_, err := lower.Select(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+		if want := fmt.Sprintf("spec bad_contract: unknown contract function %q", key); err == nil || err.Error() != want {
+			t.Errorf("got %v, want %s", err, want)
+		}
+	}
+}
+
+func TestPanicArgumentCalls(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module fixture\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const src = `package fixture
+import "fmt"
+type T int
+func (p *T) bump() int { *p++; return int(*p) }
+func local[A any](p *T) int { return p.bump() }
+func Nested(p *T) { panic(fmt.Sprint(local[int](p))) }
+func Method(p *T) { panic(p.bump()) }
+func External(p *T) { panic(fmt.Sprint(p)) }
+func Simple(p *T) { panic(1 / int(*p)) }
+`
+	if err := os.WriteFile(filepath.Join(dir, "f.go"), []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := frontend.Load(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, want string }{
+		{"Nested", "f.go:6:38: panic argument calls target-package function local"},
+		{"Method", "f.go:7:27: panic argument calls target-package function T.bump"},
+		{"External", ""}, {"Simple", ""},
+	} {
+		spec := frontend.VerificationSpec{ID: tc.name, Decls: []frontend.DeclSpec{{Name: "p", Type: "*T"}}, Steps: []frontend.CallStep{{Call: tc.name, Args: []string{"p"}}}, Postconditions: []string{"true"}}
+		_, err := lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: got %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}

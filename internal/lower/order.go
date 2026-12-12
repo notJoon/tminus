@@ -18,13 +18,7 @@ func recvMode(info *types.Info, sel *ast.SelectorExpr) (addr, deref bool) {
 		return false, false
 	}
 	_, want := s.Obj().Type().(*types.Signature).Recv().Type().Underlying().(*types.Pointer)
-	base := s.Recv()
-	for _, i := range s.Index()[:len(s.Index())-1] {
-		if ptr, ok := base.Underlying().(*types.Pointer); ok {
-			base = ptr.Elem()
-		}
-		base = base.Underlying().(*types.Struct).Field(i).Type()
-	}
+	base := walkFields(s.Recv(), s.Index()[:len(s.Index())-1], nil)
 	_, got := base.Underlying().(*types.Pointer)
 	return want && !got, got && !want
 }

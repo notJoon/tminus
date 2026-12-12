@@ -15,6 +15,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -140,17 +142,16 @@ func load(dir string, files []string, root string) (*TypedPackage, error) {
 		Uses:       make(map[*ast.Ident]types.Object),
 		Selections: make(map[*ast.SelectorExpr]*types.Selection),
 	}
+	exports, err := importExports(dir, parsed)
+	if err != nil {
+		return nil, err
+	}
 	conf := types.Config{Importer: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
-		cmd := exec.Command("go", "list", "-mod=readonly", "-export", "-f", "{{.Export}}", "--", path)
-		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), "GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local")
-		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			return nil, fmt.Errorf("go list %s: %w: %s", path, err, strings.TrimSpace(stderr.String()))
+		entry := exports[path]
+		if entry.Error != nil {
+			return nil, errors.New(entry.Error.Err)
 		}
-		return os.Open(strings.TrimSpace(string(out)))
+		return os.Open(entry.Export)
 	})}
 	pkg, err := conf.Check(parsed[0].Name.Name, fset, parsed, info)
 	if err != nil {
@@ -165,6 +166,52 @@ func load(dir string, files []string, root string) (*TypedPackage, error) {
 		Pkg:   pkg,
 		Info:  info,
 	}, nil
+}
+
+type exportInfo struct {
+	ImportPath string
+	Export     string
+	Error      *struct{ Err string }
+}
+
+func importExports(dir string, files []*ast.File) (map[string]exportInfo, error) {
+	var paths []string
+	for _, file := range files {
+		for _, imp := range file.Imports {
+			path, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				return nil, err
+			}
+			if path != "unsafe" && path != "C" {
+				paths = append(paths, path)
+			}
+		}
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	slices.Sort(paths)
+	paths = slices.Compact(paths)
+	args := append([]string{"list", "-mod=readonly", "-e", "-export", "-json=ImportPath,Export,Error", "--"}, paths...)
+	cmd := exec.Command("go", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("go list %s: %w: %s", strings.Join(paths, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	exports := map[string]exportInfo{}
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for dec.More() {
+		var entry exportInfo
+		if err := dec.Decode(&entry); err != nil {
+			return nil, err
+		}
+		exports[entry.ImportPath] = entry
+	}
+	return exports, nil
 }
 
 func isPackageSourceFile(name string) bool {

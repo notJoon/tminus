@@ -1,83 +1,85 @@
 package lower
 
 import (
-	"go/ast"
-	"go/parser"
 	"go/types"
+	"strings"
 )
 
-// Keep field indexes in Go source order, including fields reached through promotion.
-type fieldUses map[*types.Struct]map[int]bool
+// Structs with identical Go types share their source-to-projected field indexes.
+type fieldUses struct {
+	byType  map[*types.Struct][]int
+	byShape map[string][]*types.Struct
+}
 
-func (u fieldUses) mark(t types.Type, path []int) types.Type {
+func (u *fieldUses) projection(st *types.Struct, marking bool) []int {
+	if p, ok := u.byType[st]; ok {
+		return p
+	}
+	// Field names are stable across aliases. Identical distinguishes tags and field types.
+	var shape strings.Builder
+	for f := range st.Fields() {
+		shape.WriteString(f.Id())
+		shape.WriteByte(0)
+	}
+	key := shape.String()
+	for _, other := range u.byShape[key] {
+		if types.Identical(st, other) {
+			u.byType[st] = u.byType[other]
+			return u.byType[st]
+		}
+	}
+	p := make([]int, st.NumFields())
+	for i := range p {
+		p[i] = -1
+	}
+	if marking {
+		u.byShape[key] = append(u.byShape[key], st)
+	}
+	u.byType[st] = p
+	return p
+}
+
+func (u *fieldUses) finish() {
+	for _, structs := range u.byShape {
+		for _, st := range structs {
+			next := 0
+			for i, v := range u.byType[st] {
+				if v >= 0 {
+					u.byType[st][i] = next
+					next++
+				}
+			}
+		}
+	}
+}
+
+func fieldStruct(t types.Type) *types.Struct {
+	if ptr, ok := t.Underlying().(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	st, _ := t.Underlying().(*types.Struct)
+	return st
+}
+
+func walkFields(t types.Type, path []int, visit func(*types.Struct, int)) types.Type {
 	for _, i := range path {
-		if ptr, ok := t.Underlying().(*types.Pointer); ok {
-			t = ptr.Elem()
+		st := fieldStruct(t)
+		if visit != nil {
+			visit(st, i)
 		}
-		st, ok := t.Underlying().(*types.Struct)
-		if !ok {
-			return nil
-		}
-		if u[st] == nil {
-			u[st] = map[int]bool{}
-		}
-		u[st][i] = true
 		t = st.Field(i).Type()
 	}
 	return t
 }
 
-// Raw whole-struct observations expose all leaves in declaration order.
-func (u fieldUses) whole(t types.Type) {
+func (u *fieldUses) mark(t types.Type, path []int) types.Type {
+	return walkFields(t, path, func(st *types.Struct, i int) { u.projection(st, true)[i] = 0 })
+}
+
+func (u *fieldUses) whole(t types.Type) {
 	if st, ok := t.Underlying().(*types.Struct); ok {
 		for i := range st.NumFields() {
 			u.whole(u.mark(st, []int{i}))
 		}
 	}
-}
-
-func (u fieldUses) used(st *types.Struct, i int) bool {
-	for other, fields := range u {
-		if fields[i] && types.Identical(st, other) {
-			return true
-		}
-	}
-	return false
-}
-
-func (u fieldUses) specPath(decls map[string]types.Type, path string) {
-	e, err := parser.ParseExpr(path)
-	if err != nil {
-		return
-	}
-	var resolve func(ast.Expr) types.Type
-	resolve = func(e ast.Expr) types.Type {
-		switch n := e.(type) {
-		case *ast.Ident:
-			return decls[n.Name]
-		case *ast.IndexExpr:
-			if t := resolve(n.X); t != nil {
-				if a, ok := t.Underlying().(*types.Array); ok {
-					return a.Elem()
-				}
-			}
-		case *ast.SelectorExpr:
-			t := resolve(n.X)
-			if t == nil {
-				return nil
-			}
-			if ptr, ok := t.Underlying().(*types.Pointer); ok {
-				t = ptr.Elem()
-			}
-			if st, ok := t.Underlying().(*types.Struct); ok {
-				for i := range st.NumFields() {
-					if st.Field(i).Name() == n.Sel.Name {
-						return u.mark(t, []int{i})
-					}
-				}
-			}
-		}
-		return nil
-	}
-	resolve(e)
 }

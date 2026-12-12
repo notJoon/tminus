@@ -117,23 +117,41 @@ func (fc *funcChecker) checkIntrinsic(s ir.Call) error {
 		return fmt.Errorf("invalid intrinsic signature for %q", s.Callee.Name)
 	}
 	word := ir.IntType{Bits: sig.Width}
-	for _, arg := range s.Args {
+	result := ir.IntType{Bits: sig.Width, Signed: sig.SignedResult}
+	return fc.checkCallOperands(s, func(_ int, ty ir.TypeID) error {
+		if fc.prog.Types[ty] != word {
+			return fmt.Errorf("%s argument type mismatch", s.Callee.Name)
+		}
+		return nil
+	}, func(ty ir.TypeID) error {
+		if fc.prog.Types[ty] != result {
+			return fmt.Errorf("%s result type mismatch", s.Callee.Name)
+		}
+		return nil
+	})
+}
+
+func (fc *funcChecker) checkCallOperands(s ir.Call, argType func(int, ir.TypeID) error, resultType func(ir.TypeID) error) error {
+	for i, arg := range s.Args {
 		ty, err := fc.operandType(arg)
 		if err != nil {
 			return err
 		}
-		if fc.prog.Types[ty] != word {
-			return fmt.Errorf("%s argument type mismatch", s.Callee.Name)
+		if argType != nil {
+			if err := argType(i, ty); err != nil {
+				return err
+			}
 		}
 	}
-	result := ir.IntType{Bits: sig.Width, Signed: sig.SignedResult}
 	for _, dst := range s.Dsts {
 		ty, err := fc.defineValue(dst)
 		if err != nil {
 			return err
 		}
-		if fc.prog.Types[ty] != result {
-			return fmt.Errorf("%s result type mismatch", s.Callee.Name)
+		if resultType != nil {
+			if err := resultType(ty); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

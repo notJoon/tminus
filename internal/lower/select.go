@@ -14,8 +14,14 @@ import (
 	"github.com/notJoon/tminus/internal/frontend"
 )
 
+type specSelection struct {
+	paths   map[string]resolvedPath
+	symbols map[string]bool
+}
+
 // Selection lists source declarations and their required initializers in execution order.
 type Selection struct {
+	specs     []specSelection
 	fields    fieldUses
 	bodies    map[types.Object]bool
 	Decls     []types.Object
@@ -25,7 +31,11 @@ type Selection struct {
 
 // Select follows each spec's dependencies before merging its declarations into the suite.
 func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, error) {
-	result := Selection{fields: fieldUses{}, bodies: map[types.Object]bool{}, nodes: make(map[types.Object]ast.Node)}
+	result := Selection{
+		fields: fieldUses{byType: map[*types.Struct][]int{}, byShape: map[string][]*types.Struct{}},
+		bodies: map[types.Object]bool{},
+		nodes:  make(map[types.Object]ast.Node),
+	}
 	var initFuncs []types.Object
 	for _, file := range pkg.Files {
 		for _, decl := range file.Decls {
@@ -59,9 +69,19 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 		}
 	}
 	all := make(map[types.Object]bool)
+	var externs map[string]bool
 	// Track seen declarations per spec so a skip_init spec does not suppress
 	// package init functions for a later spec that touches the same global.
 	for _, spec := range suite.Specs {
+		selected := specSelection{paths: map[string]resolvedPath{}, symbols: symbols(spec.Preconditions, spec.Postconditions)}
+		result.specs = append(result.specs, selected)
+		marked := map[*types.Func]bool{}
+		markContract := func(f *types.Func, name string) {
+			if predicates := spec.Contracts[name]; len(predicates) > 0 && !marked[f] {
+				markContractFields(&result.fields, f, symbols(predicates))
+				marked[f] = true
+			}
+		}
 		opaque := map[types.Object]bool{}
 		for _, name := range spec.Opaque {
 			f := resolveCall(pkg, name)
@@ -73,12 +93,26 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 			}
 			opaque[f] = true
 		}
+		for name := range spec.Contracts {
+			if externs == nil {
+				externs = map[string]bool{}
+				for _, obj := range pkg.Info.Uses {
+					if f, ok := obj.(*types.Func); ok && f.Pkg() != pkg.Pkg {
+						externs[f.FullName()] = true
+					}
+				}
+			}
+			if !knownContract(pkg, name, externs) {
+				return Selection{}, fmt.Errorf("spec %s: unknown contract function %q", spec.ID, name)
+			}
+		}
 		var byGlobal map[types.Object][]types.Object
 		seen := make(map[types.Object]bool)
 		var visit func(types.Object)
+		var inspectErr error
 		var inspect func(ast.Node)
 		inspect = func(node ast.Node) {
-			if node == nil {
+			if node == nil || inspectErr != nil {
 				return
 			}
 			ast.Inspect(node, func(n ast.Node) bool {
@@ -110,11 +144,12 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 						if f.Pkg() == pkg.Pkg {
 							name = localFuncName(f)
 						}
-						if len(spec.Contracts[name]) > 0 {
-							markContractFields(result.fields, f, spec.Contracts[name])
-						}
+						markContract(f, name)
 					}
 					if builtinName(pkg.Info, n.Fun) == "panic" {
+						if inspectErr == nil {
+							inspectErr = checkPanicArgument(pkg, n.Args[0])
+						}
 						return false
 					}
 				case *ast.Ident:
@@ -183,7 +218,7 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 			}
 			decls[d.Name] = t
 			for _, label := range labels {
-				if references(&spec, label+"_"+d.Name) {
+				if selected.symbols[label+"_"+d.Name] {
 					result.fields.whole(t)
 				}
 			}
@@ -191,12 +226,30 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 				visit(t)
 			}
 		}
-		for _, p := range spec.Observe {
-			result.fields.specPath(decls, p)
+		resolve := func(path, field string) error {
+			if _, ok := selected.paths[path]; ok {
+				return nil
+			}
+			p, err := resolvePath(pkg, decls, &result.fields, path)
+			if err != nil {
+				return fmt.Errorf("spec %s %s: %w", spec.ID, field, err)
+			}
+			selected.paths[path] = p
+			return nil
+		}
+		for i, p := range spec.Observe {
+			if err := resolve(p, fmt.Sprintf("observe[%d]", i)); err != nil {
+				return Selection{}, err
+			}
 		}
 		for i, step := range spec.Steps {
 			if step.SetField != "" {
-				result.fields.specPath(decls, step.SetField)
+				if err := validateSupportedStep(spec.ID, i, &step); err != nil {
+					return Selection{}, err
+				}
+				if err := resolve(step.SetField, fmt.Sprintf("steps[%d].set_field", i)); err != nil {
+					return Selection{}, err
+				}
 			}
 			if step.Call == "" {
 				continue
@@ -207,15 +260,16 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 				return Selection{}, fmt.Errorf("spec %s steps[%d]: unknown function %q", spec.ID, i, step.Call)
 			}
 			sig := f.Type().(*types.Signature)
-			if len(spec.Contracts[step.Call]) > 0 {
-				markContractFields(result.fields, f, spec.Contracts[step.Call])
-			}
+			markContract(f, step.Call)
 			for i, name := range step.Returns {
-				if i < sig.Results().Len() && references(&spec, "post_"+name) {
+				if i < sig.Results().Len() && selected.symbols["post_"+name] {
 					result.fields.whole(sig.Results().At(i).Type())
 				}
 			}
 			visit(f)
+		}
+		if inspectErr != nil {
+			return Selection{}, inspectErr
 		}
 		for obj := range seen {
 			all[obj] = true
@@ -230,7 +284,37 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 			result.InitOrder = append(result.InitOrder, init)
 		}
 	}
+	result.fields.finish()
 	return result, nil
+}
+
+func checkPanicArgument(pkg *frontend.TypedPackage, arg ast.Expr) error {
+	var err error
+	ast.Inspect(arg, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || err != nil {
+			return err == nil
+		}
+		if pkg.Info.Types[call.Fun].IsType() || builtinName(pkg.Info, call.Fun) != "" {
+			return true
+		}
+		fun := ast.Unparen(call.Fun)
+		switch x := fun.(type) {
+		case *ast.IndexExpr:
+			fun = x.X
+		case *ast.IndexListExpr:
+			fun = x.X
+		}
+		f, _ := calleeFunc(pkg.Info, fun)
+		switch {
+		case f == nil:
+			err = fmt.Errorf("%s: panic argument has an unresolved call target", pkg.Fset.Position(call.Pos()))
+		case f.Pkg() == pkg.Pkg:
+			err = fmt.Errorf("%s: panic argument calls target-package function %s", pkg.Fset.Position(call.Pos()), localFuncName(f))
+		}
+		return err == nil
+	})
+	return err
 }
 
 // resolveCall finds the package function "F" or method "T.M" named by a spec step.
@@ -248,6 +332,22 @@ func resolveCall(pkg *frontend.TypedPackage, call string) *types.Func {
 		return f.Origin()
 	}
 	return nil
+}
+
+func knownContract(pkg *frontend.TypedPackage, name string, externs map[string]bool) bool {
+	if f := resolveCall(pkg, name); f != nil && localFuncName(f) == name {
+		return true
+	}
+	// Imported functions and methods are keyed by go/types.Func.FullName.
+	for _, imp := range pkg.Pkg.Imports() {
+		if member, ok := strings.CutPrefix(name, imp.Path()+"."); ok {
+			f, _ := imp.Scope().Lookup(member).(*types.Func)
+			if f != nil && f.Exported() {
+				return true
+			}
+		}
+	}
+	return externs[name]
 }
 
 // declType resolves a spec decl type in package scope and returns the type names it uses.
@@ -285,10 +385,10 @@ func localFuncName(f *types.Func) string {
 	return f.Name()
 }
 
-func markContractFields(fields fieldUses, f *types.Func, predicates []string) {
+func markContractFields(fields *fieldUses, f *types.Func, names map[string]bool) {
 	sig := f.Type().(*types.Signature)
 	mark := func(v *types.Var, name string) {
-		if containsSymbol(predicates, name) {
+		if names[name] {
 			fields.whole(v.Type())
 		}
 	}

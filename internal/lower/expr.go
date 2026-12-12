@@ -306,14 +306,9 @@ func (fb *funcBuilder) selectionPath(n ast.Node, base ir.Place, t types.Type, pa
 			t = ptr.Elem()
 		}
 		st := t.Underlying().(*types.Struct)
-		projected := 0
-		for j := 0; j < index; j++ {
-			if fb.l.fields.used(st, j) {
-				projected++
-			}
-		}
-		if !fb.l.fields.used(st, index) {
-			return nil, nil, fmt.Errorf("%s: missing selected field %s", fb.l.pos(n), st.Field(index).Name())
+		projected := fb.l.fields.projection(st, false)[index]
+		if projected < 0 {
+			return nil, nil, fmt.Errorf("missing selected field %s", st.Field(index).Name())
 		}
 		base = ir.FieldOf{Base: base, Field: projected}
 		t = st.Field(index).Type()
@@ -340,15 +335,7 @@ func (fb *funcBuilder) place(e ast.Expr) (loweredPlace, error) {
 }
 
 func (fb *funcBuilder) placeTraps(n ast.Node, place loweredPlace) {
-	p := place.Place
-	for {
-		f, ok := p.(ir.FieldOf)
-		if !ok {
-			break
-		}
-		p = f.Base
-	}
-	switch dst := p.(type) {
+	switch dst := ir.Root(place.Place).(type) {
 	case ir.Deref:
 		fb.nilTrap(n, dst.Ptr)
 	case ir.Index:
@@ -441,7 +428,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	}
 
 	if builtinName(info, c.Fun) == "panic" {
-		// Skip the panic payload, including any obligations from evaluating it.
+		// Selection checks calls in the payload. Emit the trap without evaluating it.
 		fb.emit(ir.Trap{Origin: fb.at(c), Kind: ir.TrapPanic, Cond: ir.Const{Type: fb.l.intern(ir.BoolType{}), Bool: true}})
 		return nil, nil
 	}

@@ -10,6 +10,7 @@ explicit panic then produces a counterexample. `"any"` checks postconditions
 on both return and explicit panic. `"panics"` also requires the Boolean
 `post_panicked`. Other traps, including bounds and division by zero, keep
 their usual safety obligations.
+Panic arguments are not evaluated. The lowerer rejects target-package calls inside them.
 
 A panic preserves earlier writes and skips subsequent steps. A call that
 panics and calls skipped afterwards bind their results to their Go zero
@@ -93,9 +94,8 @@ the local module in `testdata/boundaries`:
   functions that reference the selected globals through static calls. Global
   storage and executing package init functions remain unsupported.
 
-The runner prints `unsat under assumptions` when symbolic execution used
-a call boundary. JSON keeps the solver's `verdict` and sets
-`conditional_unsat` on those unsat results. The `assumptions` array identifies
-each boundary or contract by `kind`, `target` and `location`, with the SMT
+The runner prints `{verdict} under assumptions` when symbolic execution used
+a call boundary. JSON keeps the solver's `verdict` and sets `conditional` to
+true whenever the assumptions array is nonempty. The `assumptions` array identifies each boundary or contract by `kind`, `target` and `location`, with the SMT
 `predicate` for contracts. Locations refer to the source call or harness
 step. This records sites used to build the query, including guarded branches.
