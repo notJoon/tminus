@@ -13,20 +13,23 @@ type SuiteSpec struct {
 }
 
 type VerificationSpec struct {
-	Observe        []string       `json:"observe,omitempty"`
-	Outcome        string         `json:"outcome,omitempty"`
-	ID             string         `json:"id"`
-	Description    string         `json:"description"`
-	Expect         string         `json:"expect,omitempty"`           // "unsat" (default) or "sat"
-	MaxLoopUnroll  int            `json:"max_loop_unroll,omitempty"`  // default 34
-	FuncLoopUnroll map[string]int `json:"func_loop_unroll,omitempty"` // keyed by "F" or "T.M"
-	CheckSafety    *bool          `json:"check_safety,omitempty"`     // default true
-	SkipInit       bool           `json:"skip_init,omitempty"`        // skips init() funcs, globals still initialize
-	SMTDefs        []string       `json:"smt_defs,omitempty"`         // `(define-fun ...)` or `(define-sort ...)`
-	Decls          []DeclSpec     `json:"decls"`
-	Preconditions  []string       `json:"preconditions,omitempty"`
-	Steps          []CallStep     `json:"steps"` // slice order is execution order
-	Postconditions []string       `json:"postconditions"`
+	Opaque         []string            `json:"opaque,omitempty"`
+	Contracts      map[string][]string `json:"contracts,omitempty"`
+	RecursionDepth *int                `json:"recursion_depth,omitempty"`
+	Observe        []string            `json:"observe,omitempty"`
+	Outcome        string              `json:"outcome,omitempty"`
+	ID             string              `json:"id"`
+	Description    string              `json:"description"`
+	Expect         string              `json:"expect,omitempty"`           // "unsat" (default) or "sat"
+	MaxLoopUnroll  int                 `json:"max_loop_unroll,omitempty"`  // default 34
+	FuncLoopUnroll map[string]int      `json:"func_loop_unroll,omitempty"` // keyed by "F" or "T.M"
+	CheckSafety    *bool               `json:"check_safety,omitempty"`     // default true
+	SkipInit       bool                `json:"skip_init,omitempty"`        // skips init() funcs, globals still initialize
+	SMTDefs        []string            `json:"smt_defs,omitempty"`         // `(define-fun ...)` or `(define-sort ...)`
+	Decls          []DeclSpec          `json:"decls"`
+	Preconditions  []string            `json:"preconditions,omitempty"`
+	Steps          []CallStep          `json:"steps"` // slice order is execution order
+	Postconditions []string            `json:"postconditions"`
 }
 
 type DeclSpec struct {

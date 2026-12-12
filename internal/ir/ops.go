@@ -55,6 +55,7 @@ const (
 type CalleeKind string
 
 const (
+	CalleeExtern    CalleeKind = "extern"
 	CalleeFunc      CalleeKind = "func"      // static call, methods included
 	CalleeIface     CalleeKind = "iface"     // dynamic dispatch on Args[0]
 	CalleeBuiltin   CalleeKind = "builtin"   // make, append, copy, delete

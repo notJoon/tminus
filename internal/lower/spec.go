@@ -122,6 +122,7 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string)
 		defs = append(defs, ir.RawDef{Text: text, Spec: ir.SpecPath{Spec: spec.ID, Field: fmt.Sprintf("smt_defs[%d]", i)}})
 	}
 	l.prog.Specs = append(l.prog.Specs, ir.Spec{
+		Opaque: spec.Opaque, Contracts: spec.Contracts, RecursionDepth: spec.RecursionDepth,
 		AllowPanic:  spec.Outcome == "panics" || spec.Outcome == "any",
 		SMTDefs:     defs,
 		ID:          spec.ID,
@@ -354,20 +355,23 @@ func (sb *specBuilder) lowerConds(kind string, conds []string, binds []ir.Bind, 
 	}
 }
 
-func (sb *specBuilder) references(name string) bool {
-	for _, conds := range [][]string{sb.spec.Preconditions, sb.spec.Postconditions} {
-		for _, expr := range conds {
-			words := strings.FieldsFunc(expr, func(r rune) bool { return unicode.IsSpace(r) || r == '(' || r == ')' || r == '|' })
-			if slices.Contains(words, name) {
-				return true
-			}
+func references(spec *frontend.VerificationSpec, name string) bool {
+	return containsSymbol(spec.Preconditions, name) || containsSymbol(spec.Postconditions, name)
+}
+
+func containsSymbol(exprs []string, name string) bool {
+	for _, expr := range exprs {
+		words := strings.FieldsFunc(expr, func(r rune) bool { return unicode.IsSpace(r) || r == '(' || r == ')' || r == '|' })
+		if slices.Contains(words, name) {
+			return true
 		}
 	}
+
 	return false
 }
 
 func (sb *specBuilder) bindValue(field, name string, ty ir.TypeID, v ir.Value) error {
-	if _, aggregate := sb.l.baseType(ty).(ir.StructType); aggregate && !sb.references(name) {
+	if _, aggregate := sb.l.baseType(ty).(ir.StructType); aggregate && !references(sb.spec, name) {
 		return nil
 	}
 	ptr, ok := sb.l.prog.Types[ty].(ir.PointerType)
@@ -381,7 +385,7 @@ func (sb *specBuilder) bindValue(field, name string, ty ir.TypeID, v ir.Value) e
 		return nil
 	}
 	// Older pointer-to-array specs use only the suffixed bindings.
-	if sb.references(name) {
+	if references(sb.spec, name) {
 		sb.binds = append(sb.binds, ir.Bind{Name: name, Val: v})
 	}
 	elems := sb.loadAt(sb.specOrigin(field), ptr.Elem, ir.Deref{Ptr: v})

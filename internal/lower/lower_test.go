@@ -240,7 +240,6 @@ func TestUnsupportedControlFlowHasPosition(t *testing.T) {
 		{"fallthrough", "switch x{case 0:fallthrough;default:}", "fallthrough"},
 		{"break", "switch x{case 0:break}", "break statement"},
 		{"type_switch", "switch any(x).(type){case int:}", "*ast.TypeSwitchStmt"},
-		{"recursion", "return F(x)", "recursive call"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

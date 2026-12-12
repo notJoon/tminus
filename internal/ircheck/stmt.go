@@ -387,6 +387,22 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 			}
 			return nil
 		}
+		if s.Callee.Kind == ir.CalleeExtern {
+			if s.Callee.Name == "" {
+				return errors.New("missing extern name")
+			}
+			for _, arg := range s.Args {
+				if _, err := fc.operandType(arg); err != nil {
+					return err
+				}
+			}
+			for _, dst := range s.Dsts {
+				if _, err := fc.defineValue(dst); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
 		if s.Callee.Kind == ir.CalleeIntrinsic {
 			return fc.checkIntrinsic(s)
 		}

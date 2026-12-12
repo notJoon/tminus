@@ -63,16 +63,19 @@ type Origin struct {
 
 // Spec is one verification spec. Its harness is a synthetic func with Assume and Assert.
 type Spec struct {
-	AllowPanic   bool           `json:"allow_panic,omitempty"`
-	ID           string         `json:"id"` // VerificationSpec.ID
-	Description  string         `json:"description"`
-	Harness      FuncID         `json:"harness"`
-	Expect       string         `json:"expect"` // "sat" or "unsat"
-	CheckSafety  bool           `json:"check_safety"`
-	SkipInit     bool           `json:"skip_init"`
-	LoopFuel     int            `json:"loop_fuel"`
-	FuncLoopFuel map[FuncID]int `json:"func_loop_fuel"`
-	SMTDefs      []RawDef       `json:"smt_defs"` // suite defs, then spec defs
+	Opaque         []string            `json:"opaque,omitempty"`
+	Contracts      map[string][]string `json:"contracts,omitempty"`
+	RecursionDepth *int                `json:"recursion_depth,omitempty"`
+	AllowPanic     bool                `json:"allow_panic,omitempty"`
+	ID             string              `json:"id"` // VerificationSpec.ID
+	Description    string              `json:"description"`
+	Harness        FuncID              `json:"harness"`
+	Expect         string              `json:"expect"` // "sat" or "unsat"
+	CheckSafety    bool                `json:"check_safety"`
+	SkipInit       bool                `json:"skip_init"`
+	LoopFuel       int                 `json:"loop_fuel"`
+	FuncLoopFuel   map[FuncID]int      `json:"func_loop_fuel"`
+	SMTDefs        []RawDef            `json:"smt_defs"` // suite defs, then spec defs
 }
 
 // RawDef is a raw SMT `define-fun` or `define-sort` from a spec.

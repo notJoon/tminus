@@ -305,8 +305,18 @@ func (fb *funcBuilder) selectionPath(n ast.Node, base ir.Place, t types.Type, pa
 			}
 			t = ptr.Elem()
 		}
-		base = ir.FieldOf{Base: base, Field: index}
-		t = t.Underlying().(*types.Struct).Field(index).Type()
+		st := t.Underlying().(*types.Struct)
+		projected := 0
+		for j := 0; j < index; j++ {
+			if fb.l.fields.used(st, j) {
+				projected++
+			}
+		}
+		if !fb.l.fields.used(st, index) {
+			return nil, nil, fmt.Errorf("%s: missing selected field %s", fb.l.pos(n), st.Field(index).Name())
+		}
+		base = ir.FieldOf{Base: base, Field: projected}
+		t = st.Field(index).Type()
 	}
 	return base, t, nil
 }
@@ -461,13 +471,13 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	var callee ir.Callee
 	if id, ok := fb.l.funcIDs[f.Origin()]; ok {
 		callee = ir.Callee{Kind: ir.CalleeFunc, Func: id}
-		caller := ir.FuncID(len(fb.l.prog.Funcs))
-		fb.l.edges[caller] = append(fb.l.edges[caller], callEdge{id, c})
 	} else if f.Pkg() != nil && f.Pkg().Path() == "math/bits" {
 		callee = ir.Callee{Kind: ir.CalleeIntrinsic, Name: "bits." + f.Name()}
 		if _, ok := ir.BitsSignature(callee.Name); !ok {
-			return nil, fmt.Errorf("%s: unsupported intrinsic %s", fb.l.pos(c), callee.Name)
+			callee = ir.Callee{Kind: ir.CalleeExtern, Name: f.FullName()}
 		}
+	} else if f.Pkg() != nil && f.Pkg() != fb.l.pkg.Pkg {
+		callee = ir.Callee{Kind: ir.CalleeExtern, Name: f.FullName()}
 	} else {
 		return nil, fmt.Errorf("%s: unsupported call to %s", fb.l.pos(c), f.FullName())
 	}

@@ -13,6 +13,7 @@ import (
 	"go/types"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -139,7 +140,18 @@ func load(dir string, files []string, root string) (*TypedPackage, error) {
 		Uses:       make(map[*ast.Ident]types.Object),
 		Selections: make(map[*ast.SelectorExpr]*types.Selection),
 	}
-	conf := types.Config{Importer: standardImporter{importer.ForCompiler(fset, "source", nil)}}
+	conf := types.Config{Importer: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+		cmd := exec.Command("go", "list", "-mod=readonly", "-export", "-f", "{{.Export}}", "--", path)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("go list %s: %w: %s", path, err, strings.TrimSpace(stderr.String()))
+		}
+		return os.Open(strings.TrimSpace(string(out)))
+	})}
 	pkg, err := conf.Check(parsed[0].Name.Name, fset, parsed, info)
 	if err != nil {
 		return nil, fmt.Errorf("type-check %s: %w", dir, err)
@@ -163,15 +175,6 @@ func isPackageSourceFile(name string) bool {
 		return !strings.HasSuffix(name, "_test.gno") && !strings.HasSuffix(name, "_filetest.gno")
 	}
 	return false
-}
-
-type standardImporter struct{ types.Importer }
-
-func (s standardImporter) Import(path string) (*types.Package, error) {
-	if p, err := build.Default.Import(path, "", build.FindOnly); err != nil || !p.Goroot {
-		return nil, fmt.Errorf("non-standard import %q", path)
-	}
-	return s.Importer.Import(path)
 }
 
 // moduleRoot returns the nearest directory at or above dir that holds go.mod.

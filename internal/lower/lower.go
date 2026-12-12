@@ -37,7 +37,7 @@ func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*CoreDraft, e
 // LowerSelected translates the declarations selected for a validated suite.
 func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, selection Selection) (*CoreDraft, error) {
 	l := &lowerer{
-		edges:   make(map[ir.FuncID][]callEdge),
+		fields:  selection.fields,
 		pkg:     pkg,
 		fileIDs: make(map[*token.File]ir.FileID, len(pkg.Files)),
 		funcIDs: make(map[*types.Func]ir.FuncID),
@@ -66,7 +66,7 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 	for _, obj := range selection.Decls {
 		switch d := obj.(type) {
 		case *types.Func:
-			if err := l.lowerFuncDecl(selection.nodes[obj].(*ast.FuncDecl)); err != nil {
+			if err := l.lowerFuncDecl(selection.nodes[obj].(*ast.FuncDecl), selection.bodies[obj]); err != nil {
 				return nil, err
 			}
 		case *types.TypeName:
@@ -78,9 +78,6 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 		}
 	}
 
-	if err := l.checkRecursion(); err != nil {
-		return nil, err
-	}
 	for i := range suite.Specs {
 		if err := l.lowerSpec(&suite.Specs[i], suite.SMTDefs); err != nil {
 			return nil, err
@@ -90,13 +87,8 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 	return &CoreDraft{Program: l.prog}, nil
 }
 
-type callEdge struct {
-	to ir.FuncID
-	at *ast.CallExpr
-}
-
 type lowerer struct {
-	edges   map[ir.FuncID][]callEdge
+	fields  fieldUses
 	pkg     *frontend.TypedPackage
 	prog    ir.Program
 	fileIDs map[*token.File]ir.FileID
@@ -188,8 +180,11 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 				return id, nil
 			}
 		}
-		fields := make([]ir.Field, t.NumFields())
+		fields := []ir.Field{}
 		for i := range t.NumFields() {
+			if !l.fields.used(t, i) {
+				continue
+			}
 			f := t.Field(i)
 			switch f.Type().Underlying().(type) {
 			case *types.Basic, *types.Array, *types.Struct, *types.Pointer:
@@ -200,7 +195,7 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 			if err != nil {
 				return 0, err
 			}
-			fields[i] = ir.Field{Name: f.Name(), Type: id}
+			fields = append(fields, ir.Field{Name: f.Name(), Type: id})
 		}
 		id := ir.TypeID(len(l.prog.Types))
 		l.prog.Types = append(l.prog.Types, ir.StructType{Fields: fields})
@@ -251,12 +246,12 @@ func (l *lowerer) hashFuncDecl(decl *ast.FuncDecl) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl) error {
+func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 	name := decl.Name.Name
 	if name == "init" {
 		return fmt.Errorf("%s: package init functions are not supported yet", l.pos(decl))
 	}
-	if decl.Body == nil {
+	if body && decl.Body == nil {
 		return fmt.Errorf("%s: func %s: bodyless functions are not supported", l.pos(decl), name)
 	}
 
@@ -273,7 +268,9 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl) error {
 	}
 
 	fb := l.newFuncBuilder(name, l.spanOf(decl))
-	fb.markAddresses(decl.Body)
+	if body {
+		fb.markAddresses(decl.Body)
+	}
 
 	fields := decl.Type.Params.List
 	if recv := sig.Recv(); recv != nil {
@@ -335,6 +332,10 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl) error {
 		fb.fn.Results = append(fb.fn.Results, tyID)
 	}
 
+	if !body {
+		l.prog.Funcs = append(l.prog.Funcs, fb.fn)
+		return nil
+	}
 	hash, err := l.hashFuncDecl(decl)
 	if err != nil {
 		return err
@@ -348,34 +349,6 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl) error {
 	}
 
 	l.prog.Funcs = append(l.prog.Funcs, fb.fn)
-	return nil
-}
-
-func (l *lowerer) checkRecursion() error {
-	state := make([]uint8, len(l.prog.Funcs))
-	var visit func(ir.FuncID) error
-	visit = func(id ir.FuncID) error {
-		state[id] = 1
-		for _, e := range l.edges[id] {
-			switch state[e.to] {
-			case 1:
-				return fmt.Errorf("%s: recursive call to %s", l.pos(e.at), l.prog.Funcs[e.to].Name)
-			case 0:
-				if err := visit(e.to); err != nil {
-					return err
-				}
-			}
-		}
-		state[id] = 2
-		return nil
-	}
-	for i := range state {
-		if state[i] == 0 {
-			if err := visit(ir.FuncID(i)); err != nil {
-				return err
-			}
-		}
-	}
 	return nil
 }
 

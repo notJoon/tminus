@@ -231,6 +231,16 @@ func ValidateSuiteIDs(suite *SuiteSpec) error {
 }
 
 func validateSpec(vs *VerificationSpec) error {
+	if vs.RecursionDepth != nil && *vs.RecursionDepth < 0 {
+		return fmt.Errorf("spec %s: negative recursion_depth", vs.ID)
+	}
+	for name, exprs := range vs.Contracts {
+		for i, e := range exprs {
+			if err := validateSMTExpr(e); err != nil {
+				return fmt.Errorf("spec %s contracts[%s][%d]: %w", vs.ID, name, i, err)
+			}
+		}
+	}
 	switch vs.Outcome {
 	case "", "returns", "any", "panics":
 	default:
