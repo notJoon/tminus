@@ -15,8 +15,11 @@ pub enum Val {
     Struct(Vec<Val>),
     /// Object ID term, 0 is nil.
     Ptr(TermId),
-    /// Object ID term of the boxed dynamic value, 0 is nil.
-    Iface(TermId),
+    /// Zero tag denotes nil. The payload identifies an immutable box.
+    Iface {
+        tag: TermId,
+        payload: TermId,
+    },
     Map(MapId),
     /// Opaque `[]byte`. `known_len` is semantic, `len` needs it after `make([]byte, n)`.
     AbsBytes {

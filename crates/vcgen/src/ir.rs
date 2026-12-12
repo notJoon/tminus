@@ -133,6 +133,8 @@ pub enum Type {
         elem: TypeId,
     },
     Interface {
+        #[serde(default)]
+        known_matches: Vec<TypeId>,
         #[serde(deserialize_with = "null_as_empty")]
         methods: Vec<IfaceMethod>,
         #[serde(deserialize_with = "null_as_empty")]

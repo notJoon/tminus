@@ -47,6 +47,7 @@ fn generate_on_stack(
     let mut exec = Executor {
         program,
         storage: Storage::default(),
+        boxes: Vec::new(),
         spec,
         harness: spec.harness,
         terms,
@@ -89,7 +90,13 @@ enum CallLocation<'a> {
     Statement(FuncId, ir::StmtId),
 }
 
+struct InterfaceBox {
+    origin: Option<Origin>,
+    values: HashMap<TypeId, Val>,
+}
+
 struct Executor<'a> {
+    boxes: Vec<InterfaceBox>,
     program: &'a Program,
     spec: &'a ir::Spec,
     storage: Storage,
@@ -142,6 +149,13 @@ impl<'a> Executor<'a> {
             Type::Pointer { .. }
         ) {
             return Ok(Val::Ptr(self.math_int(0)));
+        }
+        if matches!(underlying(self.program, ty_id)?, Type::Interface { .. }) {
+            let zero = self.math_int(0);
+            return Ok(Val::Iface {
+                tag: zero,
+                payload: zero,
+            });
         }
         if matches!(underlying(self.program, ty_id)?, Type::Slice { .. }) {
             let zero = self.math_int(0);
@@ -429,6 +443,60 @@ impl<'a> Executor<'a> {
                 set_value(frame, *dst, Val::Scalar(self.explicit_panic))
             }
             Stmt::Eval {
+                dst,
+                op: op @ (Op::TypeIs | Op::TypeAssert),
+                args,
+                ty,
+                ..
+            } => {
+                let [receiver] = args.as_slice() else {
+                    return Err(VcError::InvalidIr("type assertion arity".into()));
+                };
+                let Val::Iface { tag, payload } = self.eval_operand(frame, receiver)? else {
+                    return Err(VcError::InvalidIr("expected interface".into()));
+                };
+                let matches = self.tag_matches(tag, *ty)?;
+                let value = if *op == Op::TypeIs {
+                    Val::Scalar(matches)
+                } else {
+                    let zero = self.zero_val(*ty)?;
+                    if matches == self.false_term {
+                        zero
+                    } else {
+                        let value = if matches!(zero, Val::Iface { .. }) {
+                            Val::Iface { tag, payload }
+                        } else {
+                            self.unbox(payload, *ty)?
+                        };
+                        self.mux(matches, &value, &zero)?
+                    }
+                };
+                set_value(frame, *dst, value)
+            }
+            Stmt::Eval {
+                dst,
+                op: Op::Convert,
+                args,
+                ty,
+                ..
+            } if matches!(underlying(self.program, *ty)?, Type::Interface { .. }) => {
+                let value = self.eval_operand(frame, &args[0])?;
+                let value = if matches!(value, Val::Iface { .. }) {
+                    value
+                } else {
+                    let source = self.operand_type(frame, &args[0])?;
+                    self.boxes.push(InterfaceBox {
+                        origin: None,
+                        values: HashMap::from([(source, value)]),
+                    });
+                    Val::Iface {
+                        tag: self.math_int(source.0 + 1),
+                        payload: self.math_int(self.boxes.len()),
+                    }
+                };
+                set_value(frame, *dst, value)
+            }
+            Stmt::Eval {
                 dst, op, args, ty, ..
             } => {
                 let res_ty = convert_type(self.program, *ty)?;
@@ -485,6 +553,9 @@ impl<'a> Executor<'a> {
                     return Ok(());
                 }
                 let boundary = match callee.kind {
+                    CalleeKind::Iface if callee.func.0 == 0 => {
+                        Some(("interface_summary", callee.name.as_str()))
+                    }
                     CalleeKind::Extern => Some(("extern", callee.name.as_str())),
                     CalleeKind::Func => {
                         let target = at(&self.program.funcs, callee.func.0, "FuncId")?;
@@ -503,7 +574,7 @@ impl<'a> Executor<'a> {
                 if let Some(boundary) = boundary {
                     return self.abstract_call(frame, args, dsts, boundary, origin, active);
                 }
-                if callee.kind != CalleeKind::Func {
+                if !matches!(callee.kind, CalleeKind::Func | CalleeKind::Iface) {
                     return Err(VcError::Unsupported(format!(
                         "callee kind {:?}",
                         callee.kind
@@ -1019,6 +1090,10 @@ impl<'a> Executor<'a> {
     }
     fn mux(&mut self, c: TermId, y: &Val, n: &Val) -> Result<Val, VcError> {
         Ok(match (y, n) {
+            (Val::Iface { tag: a, payload: b }, Val::Iface { tag: x, payload: y }) => Val::Iface {
+                tag: self.ite(c, *a, *x),
+                payload: self.ite(c, *b, *y),
+            },
             (Val::Scalar(y), Val::Scalar(n)) => Val::Scalar(self.ite(c, *y, *n)),
             (Val::Ptr(y), Val::Ptr(n)) => Val::Ptr(self.ite(c, *y, *n)),
             (Val::Struct(y), Val::Struct(n)) if y.len() == n.len() => Val::Struct(
@@ -1034,9 +1109,127 @@ impl<'a> Executor<'a> {
         })
     }
 
+    fn tag_matches(&mut self, tag: TermId, ty: TypeId) -> Result<TermId, VcError> {
+        if let Type::Interface {
+            implementors,
+            methods,
+            known_matches,
+        } = underlying(self.program, ty)?
+        {
+            if methods.is_empty() && implementors.is_empty() {
+                let zero = self.math_int(0);
+                let nil = self.fold_op(TermOp::Eq, Ty::Bool, vec![tag, zero]);
+                return Ok(self.not(nil));
+            }
+            let mut matched = self.false_term;
+            let candidates = if implementors.is_empty() {
+                // Other packages can supply additional concrete types to an open world.
+                let limit = self.math_int(self.program.types.len());
+                let unknown = self.fold_op(TermOp::Lt, Ty::Bool, vec![limit, tag]);
+                let table = self.intern(
+                    TermOp::Var(format!("$implements_{}", ty.0)),
+                    Ty::Array {
+                        index: Box::new(Ty::MathInt),
+                        elem: Box::new(Ty::Bool),
+                    },
+                    vec![],
+                );
+                let yes = self.array_op(TermOp::Select, &[table, tag])?;
+                matched = self.and(unknown, yes);
+                known_matches
+            } else {
+                implementors
+            };
+            for t in candidates {
+                let yes = self.tag_matches(tag, *t)?;
+                matched = self.or(matched, yes)
+            }
+            return Ok(matched);
+        }
+        let literal = self.math_int(ty.0 + 1);
+        Ok(self.fold_op(TermOp::Eq, Ty::Bool, vec![tag, literal]))
+    }
+
+    fn unbox(&mut self, payload: TermId, ty: TypeId) -> Result<Val, VcError> {
+        let mut result = self.zero_val(ty)?;
+        for i in 0..self.boxes.len() {
+            let id = self.math_int(i + 1);
+            let selected = self.fold_op(TermOp::Eq, Ty::Bool, vec![payload, id]);
+            if selected == self.false_term {
+                continue;
+            }
+            let value = if let Some(value) = self.boxes[i].values.get(&ty) {
+                value.clone()
+            } else if let Some(origin) = self.boxes[i].origin.clone() {
+                let value = if let Type::Pointer { elem } = underlying(self.program, ty)? {
+                    let data = self.choose(*elem, origin.clone(), false)?;
+                    self.storage.objects.push(Object {
+                        ty: *elem,
+                        data: ObjectData::Owned(data),
+                    });
+                    let mut ptr = self.math_int(0);
+                    for j in 0..self.storage.objects.len() {
+                        if self.storage.objects[j].ty == *elem {
+                            let select = self.choice(Ty::Bool);
+                            let obj = self.math_int(j + 1);
+                            ptr = self.ite(select, obj, ptr);
+                        }
+                    }
+                    Val::Ptr(ptr)
+                } else {
+                    self.choose(ty, origin, false)?
+                };
+                self.boxes[i].values.insert(ty, value.clone());
+                value
+            } else {
+                continue;
+            };
+            result = self.mux(selected, &value, &result)?;
+        }
+        Ok(result)
+    }
+
+    fn choice(&mut self, ty: Ty) -> TermId {
+        let sym = format!("$choose_{}", self.choose_count);
+        self.choose_count += 1;
+        self.intern(TermOp::Var(sym), ty, vec![])
+    }
+
     fn choose(&mut self, id: TypeId, origin: Origin, havoc: bool) -> Result<Val, VcError> {
         let source_ty = underlying(self.program, id)?;
         match source_ty {
+            Type::Interface { implementors, .. } => {
+                let tag = if implementors.is_empty() {
+                    let tag = self.choice(Ty::MathInt);
+                    let zero = self.math_int(0);
+                    let nil = self.fold_op(TermOp::Eq, Ty::Bool, vec![tag, zero]);
+                    let valid = self.tag_matches(tag, id)?;
+                    let allowed = self.or(nil, valid);
+                    let nonnegative = self.intern(TermOp::Le, Ty::Bool, vec![zero, tag]);
+                    let domain = self.and(nonnegative, allowed);
+                    self.assumptions.push(Assumption {
+                        term: domain,
+                        origin: origin.clone(),
+                    });
+                    tag
+                } else {
+                    let mut tag = self.math_int(0);
+                    for t in implementors {
+                        let selected = self.choice(Ty::Bool);
+                        let literal = self.math_int(t.0 + 1);
+                        tag = self.ite(selected, literal, tag);
+                    }
+                    tag
+                };
+                self.boxes.push(InterfaceBox {
+                    origin: Some(origin),
+                    values: HashMap::new(),
+                });
+                return Ok(Val::Iface {
+                    tag,
+                    payload: self.math_int(self.boxes.len()),
+                });
+            }
             Type::Struct { fields } => {
                 return Ok(Val::Struct(
                     fields
@@ -1055,9 +1248,7 @@ impl<'a> Executor<'a> {
         // TODO: let the encoder name free symbols from TermOp::Var ids so vcgen and
         // smtenc stop sharing a string namespace by convention.
         // Leading '$' avoids collisions with Go identifiers and pre_*/post_* raw bindings.
-        let sym = format!("$choose_{}", self.choose_count);
-        self.choose_count += 1;
-        let var_tid = self.intern(TermOp::Var(sym), dst_ty.clone(), vec![]);
+        let var_tid = self.choice(dst_ty);
 
         let val = if let Type::Array { len, elem } = source_ty {
             let elem_ty = convert_type(self.program, *elem)?;
@@ -1532,8 +1723,8 @@ impl<'a> Executor<'a> {
                 }),
             Operand::Const { ty, .. }
                 if matches!(
-                    at(&self.program.types, ty.0, "TypeId")?,
-                    Type::Pointer { .. } | Type::Slice { .. }
+                    underlying(self.program, *ty)?,
+                    Type::Pointer { .. } | Type::Slice { .. } | Type::Interface { .. }
                 ) =>
             {
                 self.zero_val(*ty)
@@ -1577,6 +1768,21 @@ impl<'a> Executor<'a> {
 
     fn binding(&mut self, frame: &Frame, op: &Operand) -> Result<TermId, VcError> {
         let ty = self.operand_type(frame, op)?;
+        if let Type::Interface { implementors, .. } = underlying(self.program, ty)? {
+            let Val::Iface { tag, .. } = self.eval_operand(frame, op)? else {
+                return Err(VcError::InvalidIr("expected interface binding".into()));
+            };
+            if implementors.is_empty() {
+                return Ok(tag);
+            }
+            let mut result = self.math_int(0);
+            for (i, t) in implementors.iter().enumerate() {
+                let matched = self.tag_matches(tag, *t)?;
+                let ordinal = self.math_int(i + 1);
+                result = self.ite(matched, ordinal, result)
+            }
+            return Ok(result);
+        }
         if !matches!(underlying(self.program, ty)?, Type::Struct { .. }) {
             return self.eval_scalar(frame, op);
         }
@@ -1632,7 +1838,7 @@ impl<'a> Executor<'a> {
 
     fn eval_scalar(&mut self, frame: &Frame, op: &Operand) -> Result<TermId, VcError> {
         match self.eval_operand(frame, op)? {
-            Val::Scalar(id) | Val::Ptr(id) | Val::Array(id) => Ok(id),
+            Val::Scalar(id) | Val::Ptr(id) | Val::Array(id) | Val::Iface { tag: id, .. } => Ok(id),
             other => Err(VcError::Unsupported(format!(
                 "non-scalar operand {other:?}"
             ))),

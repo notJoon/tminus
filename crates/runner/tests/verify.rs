@@ -100,17 +100,16 @@ fn tminus_verify_cli_outputs_and_rejections() {
     );
 }
 
-#[test]
-fn reports_assumptions_only_at_executed_call_sites() {
+fn suite_report(suite: &str) -> (String, Vec<serde_json::Value>) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let scratch = std::env::temp_dir().join(format!("tminus-boundaries-{}", std::process::id()));
+    let scratch = std::env::temp_dir().join(format!("tminus-{suite}-{}", std::process::id()));
     fs::create_dir_all(&scratch).unwrap();
     let lowered = Command::new("go")
         .args([
             "run",
             "./cmd/tminus-lower",
             "-spec",
-            "testdata/boundaries/boundaries.spec.json",
+            &format!("testdata/{suite}/{suite}.spec.json"),
         ])
         .current_dir(root)
         .output()
@@ -132,6 +131,14 @@ fn reports_assumptions_only_at_executed_call_sites() {
         "{text}\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(scratch.join("report.json")).unwrap()).unwrap();
+    fs::remove_dir_all(scratch).unwrap();
+    (text.into_owned(), rows)
+}
+#[test]
+fn reports_assumptions_only_at_executed_call_sites() {
+    let (text, rows) = suite_report("boundaries");
     for (id, verdict) in [("External_free", "sat"), ("External_contract", "unsat")] {
         let mut lines = text
             .lines()
@@ -148,9 +155,6 @@ fn reports_assumptions_only_at_executed_call_sites() {
                 .starts_with("  extern example.org/dep.Identity at ")
         );
     }
-    let rows: Vec<serde_json::Value> =
-        serde_json::from_slice(&fs::read(scratch.join("report.json")).unwrap()).unwrap();
-    fs::remove_dir_all(scratch).unwrap();
     let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
     let free = row("External_free");
     assert_eq!(free["verdict"], "sat");
@@ -191,4 +195,29 @@ fn reports_assumptions_only_at_executed_call_sites() {
         assert_eq!(sites[1]["kind"], "contract");
         assert!(sites[1]["predicate"].is_string());
     }
+}
+
+#[test]
+fn reports_interface_summaries_and_recursion() {
+    let (_, rows) = suite_report("interfaces");
+    for (id, kind, target) in [
+        ("SummaryFree", "interface_summary", "Unknown.Fetch"),
+        ("OverCap_wrong", "interface_summary", "Score.Score"),
+        ("Walk_cut", "recursion_cutoff", "Leaf.Walk"),
+    ] {
+        let row = rows.iter().find(|r| r["id"] == id).unwrap();
+        assert_eq!(row["conditional"], true);
+        let sites = row["assumptions"].as_array().unwrap();
+        assert!(
+            sites
+                .iter()
+                .any(|s| s["kind"] == kind && s["target"] == target),
+            "{sites:?}"
+        );
+    }
+    let closed = rows
+        .iter()
+        .find(|r| r["id"] == "Dispatch1_correct")
+        .unwrap();
+    assert_eq!(closed["conditional"], false);
 }
