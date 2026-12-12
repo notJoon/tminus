@@ -64,6 +64,13 @@ pub struct Origin {
 
 #[derive(Debug, Deserialize)]
 pub struct Spec {
+    #[serde(default)]
+    pub opaque: Vec<String>,
+    #[serde(default)]
+    pub contracts: BTreeMap<String, Vec<String>>,
+    pub recursion_depth: Option<usize>,
+    #[serde(default)]
+    pub allow_panic: bool,
     pub id: String,
     pub description: String,
     pub harness: FuncId,
@@ -334,6 +341,16 @@ pub enum Place {
     Deref { ptr: Operand },
 }
 
+impl Place {
+    pub fn root(&self) -> &Self {
+        let mut root = self;
+        while let Self::FieldOf { base, .. } = root {
+            root = base;
+        }
+        root
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Operand {
@@ -353,6 +370,7 @@ pub enum Operand {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
+    Panicked,
     Add,
     Sub,
     Mul,
@@ -430,6 +448,7 @@ pub struct Callee {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CalleeKind {
+    Extern,
     Func,
     Iface,
     Builtin,

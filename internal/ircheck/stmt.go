@@ -249,9 +249,12 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		if err := checkSpan(fc.prog, s.Span); err != nil {
 			return err
 		}
-		if _, ok := s.Src.(ir.Local); !ok {
-			return errors.New("address requires local")
+		switch ir.Root(s.Src).(type) {
+		case ir.Local, ir.Deref:
+		default:
+			return errors.New("address requires local or struct field")
 		}
+
 		ty, err := fc.placeType(s.Src)
 		if err != nil {
 			return err
@@ -356,25 +359,25 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 				return errors.New("invalid copy arity")
 			}
 			var elem ir.TypeID
-			for i, arg := range s.Args {
-				ty, err := fc.operandType(arg)
-				if err != nil {
-					return err
-				}
+			return fc.checkCallOperands(s, func(i int, ty ir.TypeID) error {
 				sl, ok := fc.underlying(ty).(ir.SliceType)
 				if !ok || i > 0 && !sameType(fc.prog, elem, sl.Elem) {
 					return errors.New("copy requires matching slices")
 				}
 				elem = sl.Elem
+				return nil
+			}, func(ty ir.TypeID) error {
+				if fc.underlying(ty) != (ir.IntType{Bits: 64, Signed: true}) {
+					return errors.New("copy requires int result")
+				}
+				return nil
+			})
+		}
+		if s.Callee.Kind == ir.CalleeExtern {
+			if s.Callee.Name == "" {
+				return errors.New("missing extern name")
 			}
-			ty, err := fc.defineValue(s.Dsts[0])
-			if err != nil {
-				return err
-			}
-			if fc.underlying(ty) != (ir.IntType{Bits: 64, Signed: true}) {
-				return errors.New("copy requires int result")
-			}
-			return nil
+			return fc.checkCallOperands(s, nil, nil)
 		}
 		if s.Callee.Kind == ir.CalleeIntrinsic {
 			return fc.checkIntrinsic(s)
@@ -434,7 +437,8 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		}
 		_, array := base.(ir.ArrayType)
 		_, integer := base.(ir.IntType)
-		if !array && !integer && !boolean {
+		_, structure := base.(ir.StructType)
+		if !array && !integer && !boolean && !structure {
 			return fmt.Errorf("unsupported choose destination TypeID %d", dstTy)
 		}
 		if s.MaxCap != 0 {

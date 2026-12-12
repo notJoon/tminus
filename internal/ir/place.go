@@ -11,6 +11,17 @@ type Place interface {
 	json.Marshaler
 }
 
+// Root strips field selections from p.
+func Root(p Place) Place {
+	for {
+		f, ok := p.(FieldOf)
+		if !ok {
+			return p
+		}
+		p = f.Base
+	}
+}
+
 type Local struct {
 	Local LocalID `json:"local"`
 }

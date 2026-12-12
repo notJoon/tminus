@@ -1,0 +1,29 @@
+{
+  "suite_name": "boundaries",
+  "package_dir": ".",
+  "specs": [
+    {"id":"External_free","steps":[{"call":"External","args":["7"],"returns":["v"]}],"postconditions":["(= post_v 7)"],"expect":"sat"},
+    {"id":"External_contract","steps":[{"call":"External","args":["7"],"returns":["v"]}],"postconditions":["(= post_v 7)"],"expect":"unsat","contracts":{"example.org/dep.Identity":["(= result0 arg0)"]}},
+    {"id":"External_wrong","steps":[{"call":"External","args":["7"],"returns":["v"]}],"postconditions":["(= post_v 6)"],"expect":"sat","contracts":{"example.org/dep.Identity":["(= result0 arg0)"]}},
+    {"id":"Opaque_free","steps":[{"call":"Wrapper","args":["7"],"returns":["v"]}],"postconditions":["(= post_v 7)"],"expect":"sat","opaque":["Hidden"]},
+    {"id":"Opaque_contract","steps":[{"call":"Wrapper","args":["7"],"returns":["v"]}],"postconditions":["(= post_v 7)"],"expect":"unsat","opaque":["Hidden"],"contracts":{"Hidden":["(= result0 arg0)"]}},
+    {"id":"Inside","recursion_depth":2,"steps":[{"call":"CountDown","args":["2"],"returns":["v"]}],"postconditions":["(= post_v 3)"],"expect":"unsat"},
+    {"id":"Inside_wrong","recursion_depth":2,"steps":[{"call":"CountDown","args":["2"],"returns":["v"]}],"postconditions":["(= post_v 5)"],"expect":"sat"},
+    {"id":"Cut","recursion_depth":1,"steps":[{"call":"CountDown","args":["2"],"returns":["v"]}],"postconditions":["(= post_v 3)"],"expect":"sat"},
+    {"id":"Cut_contract","recursion_depth":1,"steps":[{"call":"CountDown","args":["2"],"returns":["v"]}],"postconditions":["(= post_v 3)"],"expect":"unsat","contracts":{"CountDown":["(= result0 3)"]}},
+    {"id":"Field_unsat","observe":["r.Value"],"decls":[{"name":"r","type":"Record"}],"steps":[{"call":"Record.Read","receiver":"r","returns":["v"]}],"expect":"unsat","postconditions":["(= post_v pre_r.Value)"]},
+    {"id":"Field_sat","observe":["r.Value"],"decls":[{"name":"r","type":"Record"}],"steps":[{"call":"Record.Read","receiver":"r","returns":["v"]}],"expect":"sat","postconditions":["(not (= post_v pre_r.Value))"]},
+    {"id":"Repeated_contract","steps":[{"call":"External","args":["2"],"returns":["a"]},{"call":"External","args":["3"],"returns":["b"]}],"contracts":{"example.org/dep.Identity":["(= arg0 result0)"]},"postconditions":["(and (= post_a 2) (= post_b 3))"]},
+    {"id":"Fresh_results","opaque":["Hidden"],"steps":[{"call":"Hidden","args":["2"],"returns":["a"]},{"call":"Hidden","args":["2"],"returns":["b"]}],"postconditions":["(= post_a post_b)"],"expect":"sat"},
+    {"id":"Skipped_opaque","outcome":"panics","opaque":["Hidden"],"steps":[{"call":"Stop"},{"call":"Hidden","args":["2"],"returns":["a"]}],"postconditions":["(= post_a 0)"]},
+    {"id":"Guard_contract","opaque":["Hidden"],"contracts":{"Hidden":["false"]},"decls":[{"name":"x","type":"bool"}],"steps":[{"call":"Sometimes","args":["x"],"returns":["a"]}],"postconditions":["(= post_a 1)"],"expect":"sat"},
+    {"id":"Concrete_inline","steps":[{"call":"Concrete","args":["1"],"returns":["v"]}],"postconditions":["(= post_v 2)"]},
+    {"id":"Concrete_opaque","opaque":["Concrete"],"steps":[{"call":"Concrete","args":["1"],"returns":["v"]}],"postconditions":["(= post_v 2)"],"expect":"sat"},
+    {"id":"Frame_unchanged","opaque":["Mutate"],"observe":["p.Value"],"decls":[{"name":"p","type":"*Record"}],"steps":[{"call":"Mutate","args":["p"]}],"postconditions":["(= pre_p.Value post_p.Value)"],"expect":"unsat"},
+    {"id":"Frame_wrong","opaque":["Mutate"],"observe":["p.Value"],"decls":[{"name":"p","type":"*Record"}],"steps":[{"call":"Mutate","args":["p"]}],"postconditions":["(not (= pre_p.Value post_p.Value))"],"expect":"sat"},
+    {"id":"Mutual_inside","steps":[{"call":"Even","args":["4"],"returns":["v"]}],"postconditions":["post_v"],"expect":"unsat"},
+    {"id":"Mutual_cut","steps":[{"call":"Even","args":["6"],"returns":["v"]}],"postconditions":["post_v"],"expect":"sat"},
+    {"id":"Opaque_method","opaque":["Record.Read"],"contracts":{"Record.Read":["(= result0 8)"]},"decls":[{"name":"r","type":"Record"}],"steps":[{"call":"Record.Read","receiver":"r","returns":["v"]}],"postconditions":["(= post_v 8)"]},
+    {"id":"Deep_inside","recursion_depth":40,"steps":[{"call":"CountDown","args":["40"],"returns":["v"]}],"postconditions":["(= post_v 3)"]}
+  ]
+}

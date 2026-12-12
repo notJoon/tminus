@@ -13,7 +13,10 @@ import (
 	"go/types"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -87,6 +90,15 @@ func load(dir string, files []string, root string) (*TypedPackage, error) {
 		for _, e := range entries {
 			name := e.Name()
 			if !e.IsDir() && isPackageSourceFile(name) {
+				if filepath.Ext(name) == ".go" {
+					match, err := build.Default.MatchFile(dir, name)
+					if err != nil {
+						return nil, err
+					}
+					if !match {
+						continue
+					}
+				}
 				names = append(names, name)
 			}
 		}
@@ -130,7 +142,17 @@ func load(dir string, files []string, root string) (*TypedPackage, error) {
 		Uses:       make(map[*ast.Ident]types.Object),
 		Selections: make(map[*ast.SelectorExpr]*types.Selection),
 	}
-	conf := types.Config{Importer: standardImporter{importer.ForCompiler(fset, "source", nil)}}
+	exports, err := importExports(dir, parsed)
+	if err != nil {
+		return nil, err
+	}
+	conf := types.Config{Importer: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+		entry := exports[path]
+		if entry.Error != nil {
+			return nil, errors.New(entry.Error.Err)
+		}
+		return os.Open(entry.Export)
+	})}
 	pkg, err := conf.Check(parsed[0].Name.Name, fset, parsed, info)
 	if err != nil {
 		return nil, fmt.Errorf("type-check %s: %w", dir, err)
@@ -146,6 +168,52 @@ func load(dir string, files []string, root string) (*TypedPackage, error) {
 	}, nil
 }
 
+type exportInfo struct {
+	ImportPath string
+	Export     string
+	Error      *struct{ Err string }
+}
+
+func importExports(dir string, files []*ast.File) (map[string]exportInfo, error) {
+	var paths []string
+	for _, file := range files {
+		for _, imp := range file.Imports {
+			path, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				return nil, err
+			}
+			if path != "unsafe" && path != "C" {
+				paths = append(paths, path)
+			}
+		}
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	slices.Sort(paths)
+	paths = slices.Compact(paths)
+	args := append([]string{"list", "-mod=readonly", "-e", "-export", "-json=ImportPath,Export,Error", "--"}, paths...)
+	cmd := exec.Command("go", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("go list %s: %w: %s", strings.Join(paths, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	exports := map[string]exportInfo{}
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for dec.More() {
+		var entry exportInfo
+		if err := dec.Decode(&entry); err != nil {
+			return nil, err
+		}
+		exports[entry.ImportPath] = entry
+	}
+	return exports, nil
+}
+
 func isPackageSourceFile(name string) bool {
 	switch filepath.Ext(name) {
 	case ".go":
@@ -154,15 +222,6 @@ func isPackageSourceFile(name string) bool {
 		return !strings.HasSuffix(name, "_test.gno") && !strings.HasSuffix(name, "_filetest.gno")
 	}
 	return false
-}
-
-type standardImporter struct{ types.Importer }
-
-func (s standardImporter) Import(path string) (*types.Package, error) {
-	if p, err := build.Default.Import(path, "", build.FindOnly); err != nil || !p.Goroot {
-		return nil, fmt.Errorf("non-standard import %q", path)
-	}
-	return s.Importer.Import(path)
 }
 
 // moduleRoot returns the nearest directory at or above dir that holds go.mod.

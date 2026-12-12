@@ -9,7 +9,7 @@ import (
 // evalArity lists every Eval op the checker accepts. Ops missing here are
 // rejected as unsupported.
 var evalArity = map[ir.Op]int{
-	ir.OpSlice: 3, ir.OpAdd: 2, ir.OpSub: 2, ir.OpMul: 2, ir.OpQuo: 2, ir.OpRem: 2, ir.OpNeg: 1,
+	ir.OpPanicked: 0, ir.OpSlice: 3, ir.OpAdd: 2, ir.OpSub: 2, ir.OpMul: 2, ir.OpQuo: 2, ir.OpRem: 2, ir.OpNeg: 1,
 	ir.OpEq: 2, ir.OpNe: 2, ir.OpLt: 2, ir.OpLe: 2, ir.OpGt: 2, ir.OpGe: 2,
 	ir.OpConvert: 1, ir.OpShl: 2, ir.OpShr: 2, ir.OpAnd: 2, ir.OpOr: 2, ir.OpXor: 2, ir.OpAndNot: 2, ir.OpCom: 1, ir.OpNot: 1,
 }
@@ -27,6 +27,10 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 	isBool := func(t ir.TypeID) bool { _, ok := fc.underlying(t).(ir.BoolType); return ok }
 
 	switch op {
+	case ir.OpPanicked:
+		if !fc.harness || !isBool(dst) {
+			return fmt.Errorf("panicked requires a harness and bool result")
+		}
 	case ir.OpSlice:
 		ptr, ok := fc.underlying(args[0]).(ir.PointerType)
 		if !ok {
@@ -113,23 +117,41 @@ func (fc *funcChecker) checkIntrinsic(s ir.Call) error {
 		return fmt.Errorf("invalid intrinsic signature for %q", s.Callee.Name)
 	}
 	word := ir.IntType{Bits: sig.Width}
-	for _, arg := range s.Args {
+	result := ir.IntType{Bits: sig.Width, Signed: sig.SignedResult}
+	return fc.checkCallOperands(s, func(_ int, ty ir.TypeID) error {
+		if fc.prog.Types[ty] != word {
+			return fmt.Errorf("%s argument type mismatch", s.Callee.Name)
+		}
+		return nil
+	}, func(ty ir.TypeID) error {
+		if fc.prog.Types[ty] != result {
+			return fmt.Errorf("%s result type mismatch", s.Callee.Name)
+		}
+		return nil
+	})
+}
+
+func (fc *funcChecker) checkCallOperands(s ir.Call, argType func(int, ir.TypeID) error, resultType func(ir.TypeID) error) error {
+	for i, arg := range s.Args {
 		ty, err := fc.operandType(arg)
 		if err != nil {
 			return err
 		}
-		if fc.prog.Types[ty] != word {
-			return fmt.Errorf("%s argument type mismatch", s.Callee.Name)
+		if argType != nil {
+			if err := argType(i, ty); err != nil {
+				return err
+			}
 		}
 	}
-	result := ir.IntType{Bits: sig.Width, Signed: sig.SignedResult}
 	for _, dst := range s.Dsts {
 		ty, err := fc.defineValue(dst)
 		if err != nil {
 			return err
 		}
-		if fc.prog.Types[ty] != result {
-			return fmt.Errorf("%s result type mismatch", s.Callee.Name)
+		if resultType != nil {
+			if err := resultType(ty); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

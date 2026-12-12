@@ -10,6 +10,7 @@ import (
 	"go/format"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 
 	"github.com/notJoon/tminus/internal/frontend"
@@ -37,7 +38,7 @@ func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*CoreDraft, e
 // LowerSelected translates the declarations selected for a validated suite.
 func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, selection Selection) (*CoreDraft, error) {
 	l := &lowerer{
-		edges:   make(map[ir.FuncID][]callEdge),
+		fields:  selection.fields,
 		pkg:     pkg,
 		fileIDs: make(map[*token.File]ir.FileID, len(pkg.Files)),
 		funcIDs: make(map[*types.Func]ir.FuncID),
@@ -45,6 +46,8 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 		named:   make(map[*types.TypeName]ir.TypeID),
 		typeIDs: make(map[ir.Type]ir.TypeID),
 	}
+	// Lowering can encounter fresh, structurally identical Go types. Cache them locally.
+	l.fields.byType = maps.Clone(selection.fields.byType)
 	l.prog.Version = ir.Version
 	l.prog.Funcs = append(l.prog.Funcs, ir.Func{Name: "global_init"})
 
@@ -66,7 +69,7 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 	for _, obj := range selection.Decls {
 		switch d := obj.(type) {
 		case *types.Func:
-			if err := l.lowerFuncDecl(selection.nodes[obj].(*ast.FuncDecl)); err != nil {
+			if err := l.lowerFuncDecl(selection.nodes[obj].(*ast.FuncDecl), selection.bodies[obj]); err != nil {
 				return nil, err
 			}
 		case *types.TypeName:
@@ -78,11 +81,8 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 		}
 	}
 
-	if err := l.checkRecursion(); err != nil {
-		return nil, err
-	}
 	for i := range suite.Specs {
-		if err := l.lowerSpec(&suite.Specs[i], suite.SMTDefs); err != nil {
+		if err := l.lowerSpec(&suite.Specs[i], suite.SMTDefs, selection.specs[i]); err != nil {
 			return nil, err
 		}
 	}
@@ -90,13 +90,8 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 	return &CoreDraft{Program: l.prog}, nil
 }
 
-type callEdge struct {
-	to ir.FuncID
-	at *ast.CallExpr
-}
-
 type lowerer struct {
-	edges   map[ir.FuncID][]callEdge
+	fields  fieldUses
 	pkg     *frontend.TypedPackage
 	prog    ir.Program
 	fileIDs map[*token.File]ir.FileID
@@ -154,20 +149,33 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 	switch t := types.Unalias(types.Default(t)).(type) {
 	case *types.Named:
 		if id, ok := l.named[t.Obj()]; ok {
+			if id < 0 {
+				// Reserve a forward reference only for recursive declarations.
+				id = ir.TypeID(len(l.prog.Types))
+				l.prog.Types = append(l.prog.Types, nil)
+				l.named[t.Obj()] = id
+			}
 			return id, nil
 		}
 		switch t.Underlying().(type) {
-		case *types.Array, *types.Slice, *types.Struct, *types.Basic:
+		case *types.Array, *types.Slice, *types.Basic, *types.Struct:
 		default:
 			return 0, fmt.Errorf("unsupported named type %s", t)
 		}
+		l.named[t.Obj()] = -1
 		base, err := l.lowerType(t.Underlying())
 		if err != nil {
 			return 0, err
 		}
-		id := ir.TypeID(len(l.prog.Types))
-		l.prog.Types = append(l.prog.Types, ir.NamedType{Name: t.Obj().Name(), Underlying: base})
-		l.named[t.Obj()] = id
+		named := ir.NamedType{Name: t.Obj().Name(), Underlying: base}
+		id := l.named[t.Obj()]
+		if id < 0 {
+			id = ir.TypeID(len(l.prog.Types))
+			l.prog.Types = append(l.prog.Types, named)
+			l.named[t.Obj()] = id
+		} else {
+			l.prog.Types[id] = named
+		}
 		return id, nil
 	case *types.Struct:
 		for other, id := range l.structs {
@@ -175,24 +183,30 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 				return id, nil
 			}
 		}
-		fields := make([]ir.Field, t.NumFields())
+		projection := l.fields.projection(t, false)
+		fields := []ir.Field{}
 		for i := range t.NumFields() {
+			if projection[i] < 0 {
+				continue
+			}
 			f := t.Field(i)
-			if _, ok := types.Unalias(f.Type()).(*types.Basic); !ok {
+			switch f.Type().Underlying().(type) {
+			case *types.Basic, *types.Array, *types.Struct, *types.Pointer:
+			default:
 				return 0, fmt.Errorf("unsupported struct field %s", f)
 			}
 			id, err := l.lowerType(f.Type())
 			if err != nil {
 				return 0, err
 			}
-			fields[i] = ir.Field{Name: f.Name(), Type: id}
+			fields = append(fields, ir.Field{Name: f.Name(), Type: id})
 		}
 		id := ir.TypeID(len(l.prog.Types))
 		l.prog.Types = append(l.prog.Types, ir.StructType{Fields: fields})
 		l.structs[t] = id
 		return id, nil
 	case *types.Array:
-		if _, ok := types.Unalias(t.Elem()).(*types.Basic); !ok {
+		if _, ok := t.Elem().Underlying().(*types.Basic); !ok {
 			return 0, fmt.Errorf("unsupported array element type %s", t.Elem())
 		}
 		elem, err := l.lowerType(t.Elem())
@@ -201,7 +215,7 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 		}
 		return l.intern(ir.ArrayType{Len: t.Len(), Elem: elem}), nil
 	case *types.Slice:
-		if _, ok := types.Unalias(t.Elem()).(*types.Basic); !ok {
+		if _, ok := t.Elem().Underlying().(*types.Basic); !ok {
 			return 0, fmt.Errorf("unsupported slice element type %s", t.Elem())
 		}
 		elem, err := l.lowerType(t.Elem())
@@ -236,12 +250,12 @@ func (l *lowerer) hashFuncDecl(decl *ast.FuncDecl) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl) error {
+func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 	name := decl.Name.Name
 	if name == "init" {
 		return fmt.Errorf("%s: package init functions are not supported yet", l.pos(decl))
 	}
-	if decl.Body == nil {
+	if body && decl.Body == nil {
 		return fmt.Errorf("%s: func %s: bodyless functions are not supported", l.pos(decl), name)
 	}
 
@@ -258,7 +272,9 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl) error {
 	}
 
 	fb := l.newFuncBuilder(name, l.spanOf(decl))
-	fb.markAddresses(decl.Body)
+	if body {
+		fb.markAddresses(decl.Body)
+	}
 
 	fields := decl.Type.Params.List
 	if recv := sig.Recv(); recv != nil {
@@ -320,6 +336,10 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl) error {
 		fb.fn.Results = append(fb.fn.Results, tyID)
 	}
 
+	if !body {
+		l.prog.Funcs = append(l.prog.Funcs, fb.fn)
+		return nil
+	}
 	hash, err := l.hashFuncDecl(decl)
 	if err != nil {
 		return err
@@ -333,34 +353,6 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl) error {
 	}
 
 	l.prog.Funcs = append(l.prog.Funcs, fb.fn)
-	return nil
-}
-
-func (l *lowerer) checkRecursion() error {
-	state := make([]uint8, len(l.prog.Funcs))
-	var visit func(ir.FuncID) error
-	visit = func(id ir.FuncID) error {
-		state[id] = 1
-		for _, e := range l.edges[id] {
-			switch state[e.to] {
-			case 1:
-				return fmt.Errorf("%s: recursive call to %s", l.pos(e.at), l.prog.Funcs[e.to].Name)
-			case 0:
-				if err := visit(e.to); err != nil {
-					return err
-				}
-			}
-		}
-		state[id] = 2
-		return nil
-	}
-	for i := range state {
-		if state[i] == 0 {
-			if err := visit(ir.FuncID(i)); err != nil {
-				return err
-			}
-		}
-	}
 	return nil
 }
 
@@ -434,8 +426,16 @@ func (fb *funcBuilder) load(n ast.Node, ty ir.TypeID, src ir.Place) ir.Operand {
 }
 
 func (fb *funcBuilder) trap(n ast.Node, k ir.TrapKind, op ir.Op, a, b ir.Operand) {
-	c := fb.emitEval(n, op, fb.l.intern(ir.BoolType{}), a, b)
-	fb.emit(ir.Trap{Origin: fb.at(n), Kind: k, Cond: c})
+	fb.trapAt(fb.at(n), k, op, a, b)
+}
+
+func (fb *funcBuilder) trapAt(o ir.Origin, k ir.TrapKind, op ir.Op, a, b ir.Operand) {
+	ty := fb.l.intern(ir.BoolType{})
+	dst := fb.allocValue(ty)
+	fb.emit(ir.Eval{Origin: o, Dst: dst, Op: op, Type: ty, Args: []ir.Operand{a, b}})
+	trap := fb.origin(o.Span)
+	trap.Spec = o.Spec
+	fb.emit(ir.Trap{Origin: trap, Kind: k, Cond: ir.Value{ID: dst}})
 }
 
 // nilTrap panics with nil_deref when the pointer p is nil.

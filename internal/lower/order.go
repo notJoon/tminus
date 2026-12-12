@@ -18,7 +18,8 @@ func recvMode(info *types.Info, sel *ast.SelectorExpr) (addr, deref bool) {
 		return false, false
 	}
 	_, want := s.Obj().Type().(*types.Signature).Recv().Type().Underlying().(*types.Pointer)
-	_, got := info.TypeOf(sel.X).Underlying().(*types.Pointer)
+	base := walkFields(s.Recv(), s.Index()[:len(s.Index())-1], nil)
+	_, got := base.Underlying().(*types.Pointer)
 	return want && !got, got && !want
 }
 
@@ -44,6 +45,13 @@ func (fb *funcBuilder) markAddresses(body *ast.BlockStmt) {
 			}
 		}
 		if e != nil {
+			for {
+				sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
+				if !ok {
+					break
+				}
+				e = sel.X
+			}
 			if id, ok := ast.Unparen(e).(*ast.Ident); ok {
 				fb.addressed[info.Uses[id]] = true
 			}
@@ -95,10 +103,10 @@ func (fb *funcBuilder) effects(e ast.Expr) exprEffects {
 			if sel := info.Selections[x]; sel != nil {
 				if sel.Kind() == types.MethodVal {
 					addr, deref := recvMode(info, x)
-					if _, local := ast.Unparen(x.X).(*ast.Ident); local && addr {
+					if _, local := ast.Unparen(x.X).(*ast.Ident); local && addr && !sel.Indirect() {
 						return false
 					}
-					fx.read = fx.read || deref
+					fx.read = fx.read || deref || len(sel.Index()) > 1 && sel.Indirect()
 				} else {
 					fx.read = fx.read || sel.Indirect()
 				}

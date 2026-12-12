@@ -3,6 +3,7 @@ package lower
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 	"math/big"
@@ -24,6 +25,12 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 	case *ast.IfStmt:
 		if err := fb.lowerStmt(s.Init); err != nil {
 			return err
+		}
+		if v := fb.l.pkg.Info.Types[s.Cond].Value; v != nil {
+			if constant.BoolVal(v) {
+				return fb.lowerStmt(s.Body)
+			}
+			return fb.lowerStmt(s.Else)
 		}
 		cond, err := fb.evalExpr(s.Cond)
 		if err != nil {

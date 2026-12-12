@@ -1,3 +1,101 @@
 # tminus
 
 A state that can exist but can never be reached.
+
+## Verification specs
+
+Each entry in `specs` has ordered `steps` and SMT-LIB `postconditions`.
+`outcome` defaults to `"returns"`. With safety checking enabled, a reachable
+explicit panic then produces a counterexample. `"any"` checks postconditions
+on both return and explicit panic. `"panics"` also requires the Boolean
+`post_panicked`. Other traps, including bounds and division by zero, keep
+their usual safety obligations.
+Panic arguments are not evaluated. The lowerer rejects target-package calls inside them.
+
+A panic preserves earlier writes and skips subsequent steps. A call that
+panics and calls skipped afterwards bind their results to their Go zero
+values. Earlier completed calls keep their results. A snapshot after a
+skipped step sees the state at the panic.
+
+- `"observe": ["m.Inner.X", "m.Bytes[1]", "m.Next"]` captures explicit
+  field paths rooted at declarations. Array indices must be in-range integer
+  constants. Field names keep their dots, and an index becomes a dot followed
+  by its decimal value, as in `post_m.Bytes.1`.
+- `"snapshot": "linked"` on a step captures the same declarations and paths
+  as `pre` and `post`, immediately after the step. For example,
+  `(= linked_m.Next post_m.Next)` compares two pointer object IDs (SMT Int,
+  with zero for nil). Labels must be unique. Scalars bind directly and arrays
+  support SMT `select`. Whole struct snapshots compare by value. They encode
+  leaves in declaration and array-index order as an SMT integer array
+  (Booleans use 0 and 1). Use field paths to refer to individual fields.
+- A pointer declaration allocates a fresh object. Struct declarations and
+  allocated structs have symbolic scalar and array fields and initially nil
+  pointer fields. Observation through nil reads the pointee's zero value.
+- `{"set_field":"m.Inner.X","field_value":"3"}` writes a nested field.
+  The value can be a declared variable of matching type or an in-range
+  decimal integer. Writing through nil creates a safety obligation.
+
+### Call boundaries
+
+The frontend type-checks the target package with Go export data from
+`go list -mod=readonly -export`, run in the target directory. Local module
+replacements and dependencies already in the module cache work offline. Run
+the lowerer with the Go toolchain used by the target module on PATH.
+
+Each spec can define its own call boundaries. For example, this entry uses
+the local module in `testdata/boundaries`:
+
+```json
+{
+  "id": "Identity_boundaries",
+  "opaque": ["Hidden"],
+  "contracts": {
+    "Hidden": ["(= result0 arg0)"],
+    "example.org/dep.Identity": ["(= result0 arg0)"]
+  },
+  "recursion_depth": 2,
+  "steps": [
+    {"call": "Wrapper", "args": ["7"], "returns": ["a"]},
+    {"call": "External", "args": ["7"], "returns": ["b"]}
+  ],
+  "postconditions": ["(= post_a post_b)"]
+}
+```
+
+- `opaque` lists package functions as `F` and methods as `T.M` using the
+  declaring receiver type. The lowerer selects a body only when some spec
+  reaches it concretely. Calls into imported packages are extern calls,
+  except for intrinsics with existing models such as supported `math/bits`
+  operations.
+- An abstract call assumes normal return and an unchanged heap, including
+  objects reachable through pointer arguments. Each result gets a fresh
+  choice at every invocation. Integers respect their Go range. Booleans,
+  scalar-element arrays and projected structs use the existing choice model.
+  Symbolic pointer results and slice headers require heap models beyond this
+  boundary and produce an unsupported-feature error when needed.
+- `contracts` maps a callee name to a list of Boolean SMT-LIB expressions.
+  Imported functions use their full import path followed by `.F`. Imported
+  methods use Go's full method name, e.g. `(*example.org/dep.T).M`.
+  A contract applies each time that target is abstracted, including at a
+  recursion cutoff. Its expressions are assumed on the calling path.
+  `arg0`, `arg1`, … and `result0`, `result1`, … are local to that call.
+  For methods the receiver is `arg0`. Values have the same SMT representation
+  as harness bindings. An omitted contract leaves the results unconstrained
+  within their types.
+- `recursion_depth` is the number of additional active invocations allowed
+  per function on one call path. The default is 2. Zero executes the initial
+  invocation and abstracts the first re-entry. This also bounds mutual
+  recursion. The executor retains its inlining limit for distinct functions.
+  Deep recursive paths use additional native stack segments as needed.
+- Selection retains fields accessed by source expressions, promoted receivers,
+  `observe` and `set_field`. Whole-struct SMT bindings require all their value
+  fields. The IR stores the selected fields in source order and remaps field
+  indexes. Selection follows relevant global initializers and package init
+  functions that reference the selected globals through static calls. Global
+  storage and executing package init functions remain unsupported.
+
+The runner prints `{verdict} under assumptions` when symbolic execution used
+a call boundary. JSON keeps the solver's `verdict` and sets `conditional` to
+true whenever the assumptions array is nonempty. The `assumptions` array identifies each boundary or contract by `kind`, `target` and `location`, with the SMT
+`predicate` for contracts. Locations refer to the source call or harness
+step. This records sites used to build the query, including guarded branches.

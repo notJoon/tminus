@@ -1,0 +1,303 @@
+{
+  "suite_name": "structs",
+  "package_dir": ".",
+  "specs": [
+    {
+      "id": "Scalar_correct",
+      "decls": [{"name": "x", "type": "Op"}],
+      "steps": [{"call": "Scalar", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(= post_v pre_x)"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Scalar_wrong",
+      "decls": [{"name": "x", "type": "Op"}],
+      "steps": [{"call": "Scalar", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(not (= post_v pre_x))"],
+      "expect": "sat"
+    },
+    {
+      "id": "Embedded_correct",
+      "decls": [{"name": "x", "type": "Op"}],
+      "steps": [{"call": "Embedded", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(= post_v pre_x)"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Embedded_wrong",
+      "decls": [{"name": "x", "type": "Op"}],
+      "steps": [{"call": "Embedded", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(not (= post_v pre_x))"],
+      "expect": "sat"
+    },
+    {
+      "id": "MayPanic_correct",
+      "decls": [{"name": "x", "type": "Op"}],
+      "preconditions": ["(> pre_x 0)"],
+      "steps": [{"call": "MayPanic", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(= post_v pre_x)"],
+      "expect": "unsat"
+    },
+    {
+      "id": "MayPanic_wrong",
+      "decls": [{"name": "x", "type": "Op"}],
+      "preconditions": ["(> pre_x 0)"],
+      "steps": [{"call": "MayPanic", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(not (= post_v pre_x))"],
+      "expect": "sat"
+    },
+    {
+      "id": "Constant_correct",
+      "decls": [{"name": "x", "type": "Op"}],
+      "steps": [{"call": "Constant", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(= post_v pre_x)"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Constant_wrong",
+      "decls": [{"name": "x", "type": "Op"}],
+      "steps": [{"call": "Constant", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(not (= post_v pre_x))"],
+      "expect": "sat"
+    },
+    {
+      "id": "Mode_correct",
+      "decls": [{"name": "x", "type": "Op"}],
+      "steps": [{"call": "Mode", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(= post_v pre_x)"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Mode_wrong",
+      "decls": [{"name": "x", "type": "Op"}],
+      "steps": [{"call": "Mode", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(not (= post_v pre_x))"],
+      "expect": "sat"
+    },
+    {
+      "id": "PanicOutcome_correct",
+      "outcome": "panics",
+      "steps": [{"call": "MayPanic", "args": ["0"]}],
+      "postconditions": ["post_panicked"],
+      "expect": "unsat"
+    },
+    {
+      "id": "PanicOutcome_wrong",
+      "outcome": "panics",
+      "steps": [{"call": "MayPanic", "args": ["0"]}],
+      "postconditions": ["(not post_panicked)"],
+      "expect": "sat"
+    },
+    {
+      "id": "Observe_correct",
+      "observe": ["m.A", "m.B", "m.Inner.Bytes", "m.Inner.Bytes[0+1]"],
+      "decls": [{"name": "m", "type": "*Links"}, {"name": "a", "type": "*Op"}],
+      "steps": [{"call": "Link", "args": ["m", "a", "a"]}],
+      "postconditions": ["(and (= post_m.A post_m.B) (= (select pre_m.Inner.Bytes 1) post_m.Inner.Bytes.1))"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Observe_wrong",
+      "observe": ["m.A", "m.B", "m.Inner.Bytes", "m.Inner.Bytes[0+1]"],
+      "decls": [{"name": "m", "type": "*Links"}, {"name": "a", "type": "*Op"}],
+      "steps": [{"call": "Link", "args": ["m", "a", "a"]}],
+      "postconditions": ["(not (and (= post_m.A post_m.B) (= (select pre_m.Inner.Bytes 1) post_m.Inner.Bytes.1)))"],
+      "expect": "sat"
+    },
+    {
+      "id": "Snapshot_correct",
+      "observe": ["m.A", "m.B"],
+      "decls": [{"name": "m", "type": "*Links"}, {"name": "a", "type": "*Op"}, {"name": "b", "type": "*Op"}],
+      "steps": [{"call": "Link", "args": ["m", "a", "a"], "snapshot": "linked"}, {"call": "Link", "args": ["m", "a", "b"]}],
+      "postconditions": ["(and (= linked_m.A linked_a) (= linked_m.A linked_m.B) (distinct post_m.A post_m.B))"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Snapshot_wrong",
+      "observe": ["m.A", "m.B"],
+      "decls": [{"name": "m", "type": "*Links"}, {"name": "a", "type": "*Op"}, {"name": "b", "type": "*Op"}],
+      "steps": [{"call": "Link", "args": ["m", "a", "a"], "snapshot": "linked"}, {"call": "Link", "args": ["m", "a", "b"]}],
+      "postconditions": ["(not (and (= linked_m.A linked_a) (= linked_m.A linked_m.B) (distinct post_m.A post_m.B)))"],
+      "expect": "sat"
+    },
+    {
+      "id": "SetField_correct",
+      "observe": ["m.Inner.Bytes[1]", "m.A"],
+      "decls": [{"name": "m", "type": "*Links"}, {"name": "a", "type": "*Op"}, {"name": "x", "type": "Op"}],
+      "steps": [{"set_field": "m.Inner.Bytes[1]", "field_value": "3", "snapshot": "written"}, {"set_field": "m.Inner.Bytes[1]", "field_value": "x"}, {"set_field": "m.A", "field_value": "a"}],
+      "postconditions": ["(and (= written_m.Inner.Bytes.1 3) (= post_m.Inner.Bytes.1 pre_x) (= post_m.A pre_a))"],
+      "expect": "unsat"
+    },
+    {
+      "id": "SetField_wrong",
+      "observe": ["m.Inner.Bytes[1]", "m.A"],
+      "decls": [{"name": "m", "type": "*Links"}, {"name": "a", "type": "*Op"}, {"name": "x", "type": "Op"}],
+      "steps": [{"set_field": "m.Inner.Bytes[1]", "field_value": "3", "snapshot": "written"}, {"set_field": "m.Inner.Bytes[1]", "field_value": "x"}, {"set_field": "m.A", "field_value": "a"}],
+      "postconditions": ["(not (and (= written_m.Inner.Bytes.1 3) (= post_m.Inner.Bytes.1 pre_x) (= post_m.A pre_a)))"],
+      "expect": "sat"
+    },
+    {
+      "id": "PromotedWrite_correct",
+      "decls": [{"name": "x", "type": "Op"}],
+      "steps": [{"call": "PromotedWrite", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(= post_v pre_x)"],
+      "expect": "unsat"
+    },
+    {
+      "id": "PromotedWrite_wrong",
+      "decls": [{"name": "x", "type": "Op"}],
+      "steps": [{"call": "PromotedWrite", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(not (= post_v pre_x))"],
+      "expect": "sat"
+    },
+    {
+      "id": "Slice_correct",
+      "decls": [{"name": "x", "type": "Op"}],
+      "steps": [{"call": "Slice", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(= post_v pre_x)"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Slice_wrong",
+      "decls": [{"name": "x", "type": "Op"}],
+      "steps": [{"call": "Slice", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(not (= post_v pre_x))"],
+      "expect": "sat"
+    },
+    {
+      "id": "Empty_correct",
+      "decls": [{"name": "b", "type": "Bytes"}],
+      "steps": [{"call": "Empty", "args": ["b"], "returns": ["v"]}],
+      "postconditions": ["(= post_v (and (= (select pre_b 0) 0) (= (select pre_b 1) 0)))"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Empty_wrong",
+      "decls": [{"name": "b", "type": "Bytes"}],
+      "steps": [{"call": "Empty", "args": ["b"], "returns": ["v"]}],
+      "postconditions": ["(not (= post_v (and (= (select pre_b 0) 0) (= (select pre_b 1) 0))))"],
+      "expect": "sat"
+    },
+    {
+      "id": "Frozen_correct",
+      "outcome": "any",
+      "observe": ["m.Inner.X"],
+      "decls": [{"name": "m", "type": "*Links"}],
+      "steps": [{"call": "Stop", "args": ["m"], "returns": ["result"], "snapshot": "after"}, {"set_field": "m.Inner.X", "field_value": "8"}, {"call": "MayPanic", "args": ["8"], "returns": ["skipped"]}],
+      "postconditions": ["(and post_panicked (= post_result 0) (= post_skipped 0) (= after_m.Inner.X 5) (= post_m.Inner.X 5))"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Frozen_wrong",
+      "outcome": "any",
+      "observe": ["m.Inner.X"],
+      "decls": [{"name": "m", "type": "*Links"}],
+      "steps": [{"call": "Stop", "args": ["m"], "returns": ["result"], "snapshot": "after"}, {"set_field": "m.Inner.X", "field_value": "8"}, {"call": "MayPanic", "args": ["8"], "returns": ["skipped"]}],
+      "postconditions": ["(not (and post_panicked (= post_result 0) (= post_skipped 0) (= after_m.Inner.X 5) (= post_m.Inner.X 5)))"],
+      "expect": "sat"
+    },
+    {
+      "id": "ExpectedPanic_wrong",
+      "outcome": "panics",
+      "steps": [{"call": "MayPanic", "args": ["1"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "UnexpectedPanic_wrong",
+      "outcome": "returns",
+      "steps": [{"call": "MayPanic", "args": ["0"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "UnsafeAny_wrong",
+      "outcome": "any",
+      "steps": [{"call": "Divide", "args": ["0"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "UnsafePanics_wrong",
+      "outcome": "panics",
+      "steps": [{"call": "Divide", "args": ["0"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "PointerEmbedded_correct",
+      "decls": [{"name": "x", "type": "Op"}],
+      "steps": [{"call": "PointerEmbedded", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(= post_v pre_x)"],
+      "expect": "unsat"
+    },
+    {
+      "id": "PointerEmbedded_wrong",
+      "decls": [{"name": "x", "type": "Op"}],
+      "steps": [{"call": "PointerEmbedded", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(not (= post_v pre_x))"],
+      "expect": "sat"
+    },
+    {
+      "id": "ConditionalOutcome_correct",
+      "outcome": "any",
+      "decls": [{"name": "x", "type": "Op"}],
+      "steps": [{"call": "MayPanic", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(and (= post_panicked (= pre_x 0)) (= post_v pre_x))"],
+      "expect": "unsat"
+    },
+    {
+      "id": "ConditionalOutcome_wrong",
+      "outcome": "any",
+      "decls": [{"name": "x", "type": "Op"}],
+      "steps": [{"call": "MayPanic", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(not (and (= post_panicked (= pre_x 0)) (= post_v pre_x)))"],
+      "expect": "sat"
+    },
+    {
+      "id": "ValueSnapshot_correct",
+      "decls": [{"name": "m", "type": "Inner"}, {"name": "a", "type": "*Bytes"}],
+      "steps": [{"call": "Mode", "args": ["0"], "snapshot": "saved"}, {"set_field": "m.X", "field_value": "3"}],
+      "preconditions": ["(distinct pre_m.X 3)"],
+      "observe": ["m.X"],
+      "postconditions": ["(and (= saved_m pre_m) (distinct post_m saved_m) (= saved_a pre_a_ptr))"],
+      "expect": "unsat"
+    },
+    {
+      "id": "ValueSnapshot_wrong",
+      "decls": [{"name": "m", "type": "Inner"}, {"name": "a", "type": "*Bytes"}],
+      "steps": [{"call": "Mode", "args": ["0"], "snapshot": "saved"}, {"set_field": "m.X", "field_value": "3"}],
+      "preconditions": ["(distinct pre_m.X 3)"],
+      "observe": ["m.X"],
+      "postconditions": ["(not (and (= saved_m pre_m) (distinct post_m saved_m) (= saved_a pre_a_ptr)))"],
+      "expect": "sat"
+    },
+    {
+      "id": "ReturnedReceiver_correct",
+      "decls": [{"name": "x", "type": "Op"}],
+      "steps": [{"call": "ReturnedReceiver", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(= post_v pre_x)"],
+      "expect": "unsat"
+    },
+    {
+      "id": "ReturnedReceiver_wrong",
+      "decls": [{"name": "x", "type": "Op"}],
+      "steps": [{"call": "ReturnedReceiver", "args": ["x"], "returns": ["v"]}],
+      "postconditions": ["(not (= post_v pre_x))"],
+      "expect": "sat"
+    },
+    {
+      "id": "OutOfBounds_wrong",
+      "outcome": "any",
+      "steps": [{"call": "At", "args": ["2"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "PanicOnly_correct",
+      "outcome": "panics",
+      "steps": [{"call": "MayPanic", "args": ["0"]}],
+      "expect": "unsat"
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-use runner::report::{BuildError, ReportedObligation, SpecResult};
+use runner::report::{BuildError, ReportedAssumption, ReportedObligation, SpecResult};
 use std::collections::HashSet;
 use std::env;
 use std::fs;
@@ -102,6 +102,18 @@ fn verify() -> Result<bool, Box<dyn std::error::Error>> {
                 "fail"
             }
         );
+        if row.conditional {
+            println!("  {} under assumptions", row.verdict);
+        }
+        for a in &row.assumptions {
+            println!(
+                "  {} {} at {} {}",
+                a.kind,
+                a.target,
+                a.location,
+                a.predicate.as_deref().unwrap_or("")
+            );
+        }
         for ob_line in lines {
             println!("  {ob_line}");
         }
@@ -119,6 +131,8 @@ fn verify_spec(
     let expect = expect_label(spec.expect);
     let mut result = SpecResult {
         id: spec.id.clone(),
+        assumptions: vec![],
+        conditional: false,
         expect: expect.into(),
         verdict: "error".into(),
         elapsed_ms: 0,
@@ -134,7 +148,16 @@ fn verify_spec(
                 message: e.to_string(),
             })
         }
-        Ok(vc) => {
+        Ok(mut vc) => {
+            for site in vc.call_assumptions.drain(..) {
+                result.assumptions.push(ReportedAssumption {
+                    kind: site.kind.into(),
+                    target: site.target,
+                    predicate: site.predicate,
+                    location: format_origin_location(&program.files, &site.origin),
+                });
+            }
+            result.conditional = !result.assumptions.is_empty();
             let cfg = EncoderConfig {
                 use_bounds: false,
                 check_safety: spec.check_safety,

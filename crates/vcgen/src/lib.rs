@@ -24,12 +24,21 @@ id!(ObligationId, AssumptionId, RawId);
 /// Output of VC generation for one spec.
 #[derive(Debug)]
 pub struct VerificationConditions {
+    pub call_assumptions: Vec<CallAssumption>,
     pub spec: String,
     pub smt_defs: Vec<String>,
     pub terms: TermTable,
     pub raws: Vec<RawSmt>,
     pub assumptions: Vec<Assumption>,
     pub obligations: Vec<Obligation>,
+}
+
+#[derive(Debug)]
+pub struct CallAssumption {
+    pub kind: &'static str,
+    pub target: String,
+    pub origin: Origin,
+    pub predicate: Option<String>,
 }
 
 /// Holds on every path of the harness, e.g. preconditions and decl domains.
@@ -70,6 +79,7 @@ pub struct Origin {
 /// A raw SMT escape. Raw terms take the bound terms as args in `binds` order.
 #[derive(Debug)]
 pub struct RawSmt {
+    pub local_bindings: bool,
     pub text: String,
     pub binds: Vec<String>,
     pub origin: Origin,

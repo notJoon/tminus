@@ -5,6 +5,7 @@ import (
 	"math/big"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
@@ -17,6 +18,7 @@ type declSlot struct {
 
 type specBuilder struct {
 	*funcBuilder
+	specSelection
 	spec    *frontend.VerificationSpec
 	decls   map[string]declSlot
 	returns map[string]bool
@@ -31,11 +33,11 @@ func (sb *specBuilder) specOrigin(field string) ir.Origin {
 	return o
 }
 
-func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string) error {
+func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string, selected specSelection) error {
 	if len(spec.FuncLoopUnroll) > 0 {
 		return fmt.Errorf("spec %s: func_loop_unroll is not supported yet", spec.ID)
 	}
-	if len(spec.Postconditions) == 0 {
+	if len(spec.Postconditions) == 0 && spec.Outcome != "panics" {
 		return fmt.Errorf("spec %s: postconditions must not be empty", spec.ID)
 	}
 
@@ -61,15 +63,16 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string)
 	}
 
 	sb := &specBuilder{
-		funcBuilder: l.newFuncBuilder(spec.ID, nil),
-		spec:        spec,
-		decls:       make(map[string]declSlot, len(spec.Decls)),
-		returns:     make(map[string]bool),
+		specSelection: selected,
+		funcBuilder:   l.newFuncBuilder(spec.ID, nil),
+		spec:          spec,
+		decls:         make(map[string]declSlot, len(spec.Decls)),
+		returns:       make(map[string]bool),
 		// Serialize as [] rather than null, matching the golden JSON.
 		binds: []ir.Bind{},
 	}
 
-	if err := sb.lowerDecls(); err != nil {
+	if err := sb.initDecls(); err != nil {
 		return err
 	}
 	// Capped so later post_ appends never write into the precondition binds.
@@ -80,11 +83,34 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string)
 		if err := sb.lowerStep(i, &spec.Steps[i]); err != nil {
 			return err
 		}
+		if label := spec.Steps[i].Snapshot; label != "" {
+			if err := sb.snapshot(label); err != nil {
+				return err
+			}
+		}
 	}
-	if err := sb.bindPostDecls(); err != nil {
+	if err := sb.snapshot("post"); err != nil {
 		return err
 	}
-	sb.lowerConds("postconditions", spec.Postconditions, sb.binds,
+
+	posts := spec.Postconditions
+	if spec.Outcome == "panics" {
+		posts = append(slices.Clip(posts), "post_panicked")
+	}
+	if slices.ContainsFunc(posts, func(s string) bool { return strings.Contains(s, "post_panicked") }) {
+		ty := l.intern(ir.BoolType{})
+		dst := sb.allocValue(ty)
+		sb.emit(ir.Eval{Origin: sb.specOrigin("outcome"), Op: ir.OpPanicked, Dst: dst, Type: ty, Args: []ir.Operand{}})
+		sb.binds = append(sb.binds, ir.Bind{Name: "post_panicked", Val: ir.Value{ID: dst}})
+	}
+	names := make(map[string]bool)
+	for _, b := range sb.binds {
+		if names[b.Name] {
+			return fmt.Errorf("spec %s: duplicate snapshot symbol %q", spec.ID, b.Name)
+		}
+		names[b.Name] = true
+	}
+	sb.lowerConds("postconditions", posts, sb.binds,
 		func(o ir.Origin, c ir.Operand) ir.Stmt { return ir.Assert{Origin: o, Cond: c} })
 
 	harnessID := ir.FuncID(len(l.prog.Funcs))
@@ -98,6 +124,8 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string)
 		defs = append(defs, ir.RawDef{Text: text, Spec: ir.SpecPath{Spec: spec.ID, Field: fmt.Sprintf("smt_defs[%d]", i)}})
 	}
 	l.prog.Specs = append(l.prog.Specs, ir.Spec{
+		Opaque: spec.Opaque, Contracts: spec.Contracts, RecursionDepth: spec.RecursionDepth,
+		AllowPanic:  spec.Outcome == "panics" || spec.Outcome == "any",
 		SMTDefs:     defs,
 		ID:          spec.ID,
 		Description: spec.Description,
@@ -110,46 +138,45 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string)
 	return nil
 }
 
-func (sb *specBuilder) lowerDecls() error {
-	for i := range sb.spec.Decls {
-		d := &sb.spec.Decls[i]
-		if d.Name == "_" {
-			return fmt.Errorf("spec %s decls[%d].name: '_' is not a valid decl name", sb.spec.ID, i)
-		}
-		tyID, err := sb.l.lowerDeclType(sb.spec.ID, i, d)
-		if err != nil {
-			return err
-		}
-		field := fmt.Sprintf("decls[%d]", i)
-		valueTy := tyID
-		ptr, isPtr := sb.l.prog.Types[tyID].(ir.PointerType)
-		if isPtr {
-			valueTy = ptr.Elem
-		}
-		chosen := sb.allocValue(valueTy)
-		locID := sb.addSpecLocal(d.Name, tyID)
-		sb.emit(ir.Choose{Origin: sb.specOrigin(field), Dst: chosen})
-		value := ir.Value{ID: chosen}
-		if isPtr {
-			p := sb.allocValue(tyID)
-			sb.emit(
-				ir.New{Origin: sb.specOrigin(field), Dst: p, Type: valueTy},
-				ir.Assign{Origin: sb.specOrigin(field), Dst: ir.Deref{Ptr: ir.Value{ID: p}}, Src: value},
-			)
-			value = ir.Value{ID: p}
-		}
-		sb.emit(ir.Assign{Origin: sb.specOrigin(field), Dst: ir.Local{Local: locID}, Src: value})
-		sb.decls[d.Name] = declSlot{local: locID, ty: tyID}
-		if err := sb.bindValue(field, "pre_"+d.Name, tyID, value); err != nil {
-			return err
-		}
+func (sb *specBuilder) initDecl(field, name string, tyID ir.TypeID) ir.Value {
+	valueTy := tyID
+	ptr, isPtr := sb.l.prog.Types[tyID].(ir.PointerType)
+	if isPtr {
+		valueTy = ptr.Elem
 	}
-	return nil
+	chosen := sb.allocValue(valueTy)
+	locID := sb.addSpecLocal(name, tyID)
+	sb.emit(ir.Choose{Origin: sb.specOrigin(field), Dst: chosen})
+	value := ir.Value{ID: chosen}
+	if isPtr {
+		p := sb.allocValue(tyID)
+		sb.emit(
+			ir.New{Origin: sb.specOrigin(field), Dst: p, Type: valueTy},
+			ir.Assign{Origin: sb.specOrigin(field), Dst: ir.Deref{Ptr: ir.Value{ID: p}}, Src: value},
+		)
+		value = ir.Value{ID: p}
+	}
+	sb.emit(ir.Assign{Origin: sb.specOrigin(field), Dst: ir.Local{Local: locID}, Src: value})
+	sb.decls[name] = declSlot{local: locID, ty: tyID}
+	return value
 }
 
 func (sb *specBuilder) lowerStep(i int, step *frontend.CallStep) error {
 	if err := validateSupportedStep(sb.spec.ID, i, step); err != nil {
 		return err
+	}
+	if step.SetField != "" {
+		field := fmt.Sprintf("steps[%d].set_field", i)
+		p, err := sb.fieldPath(field, step.SetField, true)
+		if err != nil {
+			return fmt.Errorf("spec %s %s: %w", sb.spec.ID, field, err)
+		}
+		v, err := sb.stepOperand(field, field, step.FieldValue, p.ty)
+		if err != nil {
+			return err
+		}
+		sb.emit(ir.Assign{Origin: sb.specOrigin(field), Dst: p.place, Src: v})
+		return nil
 	}
 	calleeID, ok := sb.l.funcIDs[resolveCall(sb.l.pkg, step.Call)]
 	if !ok {
@@ -190,7 +217,7 @@ func (sb *specBuilder) lowerStep(i int, step *frontend.CallStep) error {
 	}
 	for aIdx, raw := range step.Args {
 		wantTy := calleeFn.Locals[calleeFn.Params[paramOffset+aIdx]].Type
-		op, err := sb.lowerStepArg(i, aIdx, field, raw, wantTy)
+		op, err := sb.stepOperand(field, fmt.Sprintf("%s.args[%d]", field, aIdx), raw, wantTy)
 		if err != nil {
 			return err
 		}
@@ -223,31 +250,31 @@ func (sb *specBuilder) lowerStep(i int, step *frontend.CallStep) error {
 	return nil
 }
 
-func (sb *specBuilder) lowerStepArg(stepIdx, argIdx int, field, raw string, wantTy ir.TypeID) (ir.Operand, error) {
+func (sb *specBuilder) stepOperand(field, source, raw string, wantTy ir.TypeID) (ir.Operand, error) {
 	if slot, ok := sb.decls[raw]; ok {
 		if slot.ty != wantTy {
-			return nil, fmt.Errorf("spec %s steps[%d].args[%d]: type mismatch for %q",
-				sb.spec.ID, stepIdx, argIdx, raw)
+			return nil, fmt.Errorf("spec %s %s: type mismatch for %q",
+				sb.spec.ID, source, raw)
 		}
 		return sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local}), nil
 	}
 	n, ok := parseDecimalInt(raw)
 	if !ok {
-		return nil, fmt.Errorf("spec %s steps[%d].args[%d]: %q is not a declared variable or integer literal",
-			sb.spec.ID, stepIdx, argIdx, raw)
+		return nil, fmt.Errorf("spec %s %s: %q is not a declared variable or integer literal",
+			sb.spec.ID, source, raw)
 	}
 	intTy, ok := sb.l.baseType(wantTy).(ir.IntType)
 	if !ok {
-		return nil, fmt.Errorf("spec %s steps[%d].args[%d]: integer literal %q requires integer parameter",
-			sb.spec.ID, stepIdx, argIdx, raw)
+		return nil, fmt.Errorf("spec %s %s: integer literal %q requires integer parameter",
+			sb.spec.ID, source, raw)
 	}
 	if !intInRange(n, intTy) {
 		kind := "unsigned"
 		if intTy.Signed {
 			kind = "signed"
 		}
-		return nil, fmt.Errorf("spec %s steps[%d].args[%d]: integer literal %q out of %d-bit %s range",
-			sb.spec.ID, stepIdx, argIdx, raw, intTy.Bits, kind)
+		return nil, fmt.Errorf("spec %s %s: integer literal %q out of %d-bit %s range",
+			sb.spec.ID, source, raw, intTy.Bits, kind)
 	}
 	return ir.Const{Type: wantTy, Int: n}, nil
 }
@@ -273,22 +300,56 @@ func intInRange(n *big.Int, ty ir.IntType) bool {
 	return n.Cmp(half) < 0 && n.Cmp(new(big.Int).Neg(half)) >= 0
 }
 
-func (sb *specBuilder) bindPostDecls() error {
+func (sb *specBuilder) bindObserved(label string) error {
+	for i, path := range sb.spec.Observe {
+		field := fmt.Sprintf("observe[%d]", i)
+		p, err := sb.fieldPath(field, path, false)
+		if err != nil {
+			return fmt.Errorf("spec %s %s: %w", sb.spec.ID, field, err)
+		}
+		switch sb.l.baseType(p.ty).(type) {
+		case ir.IntType, ir.BoolType, ir.PointerType, ir.ArrayType:
+		default:
+			return fmt.Errorf("spec %s %s: unsupported observed field type", sb.spec.ID, field)
+		}
+		sb.binds = append(sb.binds, ir.Bind{Name: label + "_" + p.name, Val: sb.loadAt(sb.specOrigin(field), p.ty, p.place)})
+	}
+	return nil
+}
+
+func (sb *specBuilder) initDecls() error {
 	for i, d := range sb.spec.Decls {
-		slot := sb.decls[d.Name]
-		prefix := "post_" + d.Name
-		// Preserve scalar harnesses when the postcondition only names step results.
-		if _, ok := sb.l.prog.Types[slot.ty].(ir.PointerType); !ok &&
-			(sb.returns[d.Name] || !slices.ContainsFunc(sb.spec.Postconditions, func(text string) bool { return strings.Contains(text, prefix) })) {
-			continue
+		if d.Name == "_" {
+			return fmt.Errorf("spec %s decls[%d].name: '_' is not a valid decl name", sb.spec.ID, i)
+		}
+		ty, err := sb.l.lowerDeclType(sb.spec.ID, i, &d)
+		if err != nil {
+			return err
 		}
 		field := fmt.Sprintf("decls[%d]", i)
-		val := sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local})
-		if err := sb.bindValue(field, prefix, slot.ty, val); err != nil {
+		val := sb.initDecl(field, d.Name, ty)
+		if err := sb.bindValue(field, "pre_"+d.Name, ty, val); err != nil {
 			return err
 		}
 	}
-	return nil
+	return sb.bindObserved("pre")
+}
+
+func (sb *specBuilder) snapshot(label string) error {
+	for i, d := range sb.spec.Decls {
+		field := fmt.Sprintf("decls[%d]", i)
+		name := label + "_" + d.Name
+		slot := sb.decls[d.Name]
+		// Keep legacy harnesses compact when only step results are referenced.
+		if _, ptr := sb.l.prog.Types[slot.ty].(ir.PointerType); label == "post" && !ptr && (sb.returns[d.Name] || !slices.ContainsFunc(sb.spec.Postconditions, func(text string) bool { return strings.Contains(text, name) })) {
+			continue
+		}
+		val := sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local})
+		if err := sb.bindValue(field, name, sb.decls[d.Name].ty, val); err != nil {
+			return err
+		}
+	}
+	return sb.bindObserved(label)
 }
 
 // lowerConds lowers raw spec conditions to Raw followed by the statement wrap builds.
@@ -302,7 +363,23 @@ func (sb *specBuilder) lowerConds(kind string, conds []string, binds []ir.Bind, 
 	}
 }
 
+// Keep token boundaries in sync with predicate_symbols in crates/vcgen/src/exec.rs.
+func symbols(groups ...[]string) map[string]bool {
+	names := map[string]bool{}
+	for _, exprs := range groups {
+		for _, expr := range exprs {
+			for _, word := range strings.FieldsFunc(expr, func(r rune) bool { return unicode.IsSpace(r) || r == '(' || r == ')' || r == '|' }) {
+				names[word] = true
+			}
+		}
+	}
+	return names
+}
+
 func (sb *specBuilder) bindValue(field, name string, ty ir.TypeID, v ir.Value) error {
+	if _, aggregate := sb.l.baseType(ty).(ir.StructType); aggregate && !sb.symbols[name] {
+		return nil
+	}
 	ptr, ok := sb.l.prog.Types[ty].(ir.PointerType)
 	if !ok {
 		sb.binds = append(sb.binds, ir.Bind{Name: name, Val: v})
@@ -310,7 +387,12 @@ func (sb *specBuilder) bindValue(field, name string, ty ir.TypeID, v ir.Value) e
 	}
 	arr, ok := sb.l.baseType(ptr.Elem).(ir.ArrayType)
 	if !ok {
-		return fmt.Errorf("spec %s %s: unsupported pointer binding", sb.spec.ID, field)
+		sb.binds = append(sb.binds, ir.Bind{Name: name, Val: v})
+		return nil
+	}
+	// Older pointer-to-array specs use only the suffixed bindings.
+	if sb.symbols[name] {
+		sb.binds = append(sb.binds, ir.Bind{Name: name, Val: v})
 	}
 	elems := sb.loadAt(sb.specOrigin(field), ptr.Elem, ir.Deref{Ptr: v})
 	intTy := sb.int64Type()
@@ -348,11 +430,21 @@ func validateSupportedStep(specID string, idx int, st *frontend.CallStep) error 
 		return fmt.Errorf("spec %s steps[%d]: set_array_slot is not supported yet", specID, idx)
 	case st.GetArraySlot != "":
 		return fmt.Errorf("spec %s steps[%d]: get_array_slot is not supported yet", specID, idx)
-	case st.SetField != "" || st.FieldValue != "":
-		return fmt.Errorf("spec %s steps[%d]: set_field is not supported yet", specID, idx)
+	}
+	if st.SetField != "" || st.FieldValue != "" {
+		switch {
+		case st.SetField == "":
+			return fmt.Errorf("spec %s steps[%d]: field_value requires set_field", specID, idx)
+		case st.FieldValue == "":
+			return fmt.Errorf("spec %s steps[%d]: set_field requires field_value", specID, idx)
+		case st.Call != "" || st.Receiver != "" || len(st.Args)+len(st.Returns) > 0:
+			return fmt.Errorf("spec %s steps[%d]: set_field cannot include call operands", specID, idx)
+		}
+	}
+	switch {
 	case st.SlotIndex != "" || st.SlotValue != "":
 		return fmt.Errorf("spec %s steps[%d]: slot_index/slot_value is not supported yet", specID, idx)
-	case st.Call == "":
+	case st.Call == "" && st.SetField == "":
 		return fmt.Errorf("spec %s steps[%d]: missing call target", specID, idx)
 	default:
 		return nil

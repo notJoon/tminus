@@ -3,6 +3,8 @@ package ir
 type Op string
 
 const (
+	OpPanicked Op = "panicked"
+
 	OpAdd    Op = "add"
 	OpSub    Op = "sub"
 	OpMul    Op = "mul"
@@ -53,6 +55,7 @@ const (
 type CalleeKind string
 
 const (
+	CalleeExtern    CalleeKind = "extern"
 	CalleeFunc      CalleeKind = "func"      // static call, methods included
 	CalleeIface     CalleeKind = "iface"     // dynamic dispatch on Args[0]
 	CalleeBuiltin   CalleeKind = "builtin"   // make, append, copy, delete
