@@ -100,10 +100,31 @@ impl<'a> EncodeState<'a> {
     }
 
     fn encode_term(&mut self, id: TermId) -> Result<String, EncodeError> {
-        if let Some(cached) = self.enc.memo.get(&(id, Repr::Natural)) {
-            return Ok(cached.clone());
+        // Unrolled loops can produce dependency chains deeper than the native stack.
+        let mut pending = vec![(id, false)];
+        while let Some((next, ready)) = pending.pop() {
+            if self.enc.memo.contains_key(&(next, Repr::Natural)) {
+                continue;
+            }
+            if ready {
+                self.encode_node(next)?;
+            } else {
+                let term = self.term_at(next)?;
+                pending.push((next, true));
+                for &arg in term.args.iter().rev() {
+                    if arg.0 >= next.0 {
+                        return Err(EncodeError::InvalidVc(
+                            "term dependency is not earlier than its use".into(),
+                        ));
+                    }
+                    pending.push((arg, false));
+                }
+            }
         }
+        Ok(self.enc.memo[&(id, Repr::Natural)].clone())
+    }
 
+    fn encode_node(&mut self, id: TermId) -> Result<(), EncodeError> {
         let term = self.term_at(id)?;
         let expr = match &term.op {
             TermOp::Int(n) => encode_int_literal(n, &term.ty)?,
@@ -166,10 +187,13 @@ impl<'a> EncodeState<'a> {
             }
             TermOp::Rem => {
                 let [a, b] = self.encode_fixed(&term.args)?;
-                if !matches!(term.ty, Ty::Int { signed: false, .. }) {
-                    return Err(EncodeError::Unsupported("signed remainder".into()));
+                if matches!(term.ty, Ty::Int { signed: true, .. }) {
+                    format!(
+                        "(let ((a {a}) (b {b})) (let ((r (mod (abs a) (abs b)))) (ite (< a 0) (- r) r)))"
+                    )
+                } else {
+                    format!("(mod {a} {b})")
                 }
-                format!("(mod {a} {b})")
             }
             TermOp::BitAnd
             | TermOp::BitOr
@@ -236,8 +260,8 @@ impl<'a> EncodeState<'a> {
         } else {
             expr
         };
-        self.enc.memo.insert((id, Repr::Natural), expr.clone());
-        Ok(expr)
+        self.enc.memo.insert((id, Repr::Natural), expr);
+        Ok(())
     }
 
     fn encode_var(&mut self, name: &str, ty: &Ty) -> Result<String, EncodeError> {
@@ -569,28 +593,30 @@ mod tests {
     }
 
     #[test]
-    fn nested_quotients_encode_each_operand_once() {
-        let mut terms = TermTable::new();
-        let vars = ["arg_x", "arg_y", "arg_z", "arg_w"]
-            .map(|name| intern(&mut terms, TermOp::Var(name.into()), I64, vec![]));
-        let quotient = vars[1..].iter().fold(vars[0], |lhs, &rhs| {
-            intern(&mut terms, TermOp::Quo, I64, vec![lhs, rhs])
-        });
-        let zero = int(&mut terms, 0);
-        let pred = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![quotient, zero]);
-        let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
-        let vc = VerificationConditions {
-            smt_defs: vec![],
-            spec: "nested".into(),
-            terms,
-            raws: vec![],
-            assumptions: vec![],
-            obligations: vec![post(guard, pred)],
-        };
-        let query = encode(&vc, CFG).unwrap();
-        let assertion = query.body.lines().last().unwrap();
-        for name in ["arg_x", "arg_y", "arg_z", "arg_w"] {
-            assert_eq!(assertion.matches(name).count(), 1, "{name}");
+    fn nested_quotients_and_remainders_encode_each_operand_once() {
+        for op in [TermOp::Quo, TermOp::Rem] {
+            let mut terms = TermTable::new();
+            let vars = ["arg_x", "arg_y", "arg_z", "arg_w"]
+                .map(|name| intern(&mut terms, TermOp::Var(name.into()), I64, vec![]));
+            let result = vars[1..].iter().fold(vars[0], |lhs, &rhs| {
+                intern(&mut terms, op.clone(), I64, vec![lhs, rhs])
+            });
+            let zero = int(&mut terms, 0);
+            let pred = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![result, zero]);
+            let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+            let vc = VerificationConditions {
+                smt_defs: vec![],
+                spec: "nested".into(),
+                terms,
+                raws: vec![],
+                assumptions: vec![],
+                obligations: vec![post(guard, pred)],
+            };
+            let query = encode(&vc, CFG).unwrap();
+            let assertion = query.body.lines().last().unwrap();
+            for name in ["arg_x", "arg_y", "arg_z", "arg_w"] {
+                assert_eq!(assertion.matches(name).count(), 1, "{name}");
+            }
         }
     }
 

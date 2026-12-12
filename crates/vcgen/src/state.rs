@@ -1,9 +1,9 @@
 //! Symbolic execution state of the VC generator.
 
-use crate::ir::{FuncId, TypeId};
+use crate::ir::{FuncId, TypeId, ValueId};
 use crate::term::TermId;
 
-id!(BufId, MapId, HasherId);
+id!(MapId, HasherId);
 
 /// Symbolic value. Arrays and structs copy on assignment, everything else
 /// shares storage by ID.
@@ -28,9 +28,8 @@ pub enum Val {
 
 #[derive(Clone, Debug)]
 pub struct SliceHeader {
-    /// One entry `(true, buf)` normally. After a join of different backings,
-    /// every candidate with its selection condition.
-    pub backing: Vec<(TermId, BufId)>,
+    /// Object index and selection condition for each possible backing array.
+    pub backing: Vec<(usize, TermId)>,
     pub off: TermId,
     pub len: TermId,
     pub cap: TermId,
@@ -44,6 +43,7 @@ pub struct Frame {
     pub locals: Vec<Val>,
     pub addresses: std::collections::HashMap<crate::ir::LocalId, usize>,
     pub values: Vec<Option<Val>>,
+    pub(crate) defined_values: Vec<ValueId>,
     pub path: TermId,
     pub returned: TermId,
     pub panicked: TermId,
@@ -52,6 +52,14 @@ pub struct Frame {
     /// Path condition of pending forward jumps, by LabelId.
     pub jumped: Vec<Option<TermId>>,
     pub results: Vec<Val>,
+}
+
+impl Frame {
+    pub(crate) fn clear_values_since(&mut self, mark: usize) {
+        for id in self.defined_values.drain(mark..) {
+            self.values[id.0 as usize] = None;
+        }
+    }
 }
 
 /// Heap tables. IDs are only appended, so sibling branches never reuse one.

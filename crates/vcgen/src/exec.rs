@@ -3,7 +3,7 @@
 use num_bigint::BigInt;
 
 use crate::ir::{self, CalleeKind, Func, FuncId, Op, Operand, Place, Program, Stmt, Type, TypeId};
-use crate::state::{Frame, Object, Storage, Val};
+use crate::state::{Frame, Object, SliceHeader, Storage, Val};
 use crate::term::{self, TermId, TermOp, TermTable, Ty, int_range};
 use crate::{
     Assumption, Obligation, ObligationKind, Origin, RawId, RawSmt, VcError, VerificationConditions,
@@ -29,6 +29,7 @@ pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationCondit
     let mut exec = Executor {
         program,
         storage: Storage::default(),
+        spec,
         harness: spec.harness,
         terms,
         raws: Vec::new(),
@@ -60,6 +61,7 @@ pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationCondit
 
 struct Executor<'a> {
     program: &'a Program,
+    spec: &'a ir::Spec,
     storage: Storage,
     /// Assume, Raw and Assert statements are only valid in this function.
     harness: FuncId,
@@ -76,6 +78,14 @@ struct Executor<'a> {
 impl<'a> Executor<'a> {
     fn intern(&mut self, op: TermOp, ty: Ty, args: Vec<TermId>) -> TermId {
         term::intern(&mut self.terms, op, ty, args)
+    }
+
+    fn math_int(&mut self, n: impl Into<BigInt>) -> TermId {
+        self.intern(TermOp::Int(n.into()), Ty::MathInt, vec![])
+    }
+
+    fn bool_term(&self, b: bool) -> TermId {
+        if b { self.true_term } else { self.false_term }
     }
 
     /// Combines `term` with the path condition by `op`, or returns it on the trivial path.
@@ -97,11 +107,7 @@ impl<'a> Executor<'a> {
             at(&self.program.types, ty_id.0, "TypeId")?,
             Type::Pointer { .. }
         ) {
-            return Ok(Val::Ptr(self.intern(
-                TermOp::Int(BigInt::ZERO),
-                Ty::MathInt,
-                vec![],
-            )));
+            return Ok(Val::Ptr(self.math_int(0)));
         }
         if let Type::Struct { fields } = underlying(self.program, ty_id)? {
             return Ok(Val::Struct(
@@ -207,6 +213,7 @@ impl<'a> Executor<'a> {
             func: func_id,
             locals,
             values: vec![None; func.values.len()],
+            defined_values: Vec::new(),
             path,
             returned: self.false_term,
             panicked: self.false_term,
@@ -292,7 +299,7 @@ impl<'a> Executor<'a> {
                 let index = frame.addresses.get(local).ok_or_else(|| {
                     VcError::InvalidIr(format!("missing address for local {}", local.0))
                 })?;
-                let id = self.intern(TermOp::Int((index + 1).into()), Ty::MathInt, vec![]);
+                let id = self.math_int(index + 1);
                 set_value(frame, *dst, Val::Ptr(id))
             }
             Stmt::New { dst, ty, .. } => {
@@ -310,6 +317,54 @@ impl<'a> Executor<'a> {
                 set_value(frame, *dst, val)
             }
 
+            Stmt::Eval {
+                dst,
+                op: Op::Slice,
+                args,
+                ..
+            } => {
+                let [ptr, lo, hi] = args.as_slice() else {
+                    return Err(VcError::InvalidIr("array slice arity".into()));
+                };
+                let (id, ty) = self.pointer(frame, ptr)?;
+                let Type::Array { len: cap, .. } = underlying(self.program, ty)? else {
+                    return Err(VcError::InvalidIr("array slice base".into()));
+                };
+                let off = self.eval_scalar(frame, lo)?;
+                let hi = self.eval_scalar(frame, hi)?;
+                let start = self.slice_bound(off)?;
+                let end = self.slice_bound(hi)?;
+                if start > end || end > *cap {
+                    return Err(VcError::InvalidIr(
+                        "invalid constant array slice bounds".into(),
+                    ));
+                }
+                let cap = *cap - start;
+                let slice = SliceHeader {
+                    backing: self.object_candidates(id, ty)?,
+                    off,
+                    len: self.math_int(end - start),
+                    cap: self.math_int(cap),
+                    is_nil: self.false_term,
+                };
+                set_value(frame, *dst, Val::Slice(slice))
+            }
+            Stmt::Call {
+                callee, args, dsts, ..
+            } if callee.kind == CalleeKind::Builtin && callee.name == "copy" => {
+                let ([d, s], [result]) = (args.as_slice(), dsts.as_slice()) else {
+                    return Err(VcError::InvalidIr("copy arity".into()));
+                };
+                let (Val::Slice(dst), Val::Slice(src)) =
+                    (self.eval_operand(frame, d)?, self.eval_operand(frame, s)?)
+                else {
+                    return Err(VcError::InvalidIr("copy requires slices".into()));
+                };
+                let count = self.copy_arrays(&dst, &src, active)?;
+                let ty = convert_type(self.program, *at(&func.values, result.0, "ValueId")?)?;
+                let n = self.intern(TermOp::Int(count.into()), ty, vec![]);
+                set_value(frame, *result, Val::Scalar(n))
+            }
             Stmt::Eval {
                 dst, op, args, ty, ..
             } => {
@@ -410,7 +465,7 @@ impl<'a> Executor<'a> {
                 let val = if let Type::Array { len, elem } = source_ty {
                     let elem_ty = convert_type(self.program, *elem)?;
                     for i in 0..*len {
-                        let index = self.intern(TermOp::Int(i.into()), Ty::MathInt, vec![]);
+                        let index = self.math_int(i);
                         let value =
                             self.intern(TermOp::Select, elem_ty.clone(), vec![var_tid, index]);
                         self.assume_domain(value, origin.clone())?;
@@ -549,6 +604,8 @@ impl<'a> Executor<'a> {
                 }
                 frame.panicked = self.ite(c, yes.panicked, frame.panicked);
                 frame.returned = self.ite(c, yes.returned, frame.returned);
+                frame.broke = self.ite(c, yes.broke, frame.broke);
+                frame.continued = self.ite(c, yes.continued, frame.continued);
                 for (y, n) in yes.jumped.into_iter().zip(&mut frame.jumped) {
                     if y.is_some() || n.is_some() {
                         *n = Some(self.ite(
@@ -558,6 +615,63 @@ impl<'a> Executor<'a> {
                         ));
                     }
                 }
+                Ok(())
+            }
+            Stmt::Loop {
+                head,
+                cond,
+                body,
+                post,
+                origin,
+            } => {
+                let fuel = *self
+                    .spec
+                    .func_loop_fuel
+                    .get(&frame.func)
+                    .unwrap_or(&self.spec.loop_fuel);
+                let path = frame.path;
+                let mark = frame.defined_values.len();
+                let (outer_break, outer_continue) = (frame.broke, frame.continued);
+                frame.path = active;
+                for iteration in 0..=fuel {
+                    if self.active(frame) == self.false_term {
+                        break;
+                    }
+
+                    self.exec_block(func, frame, head)?;
+                    let live = self.active(frame);
+                    if live == self.false_term {
+                        break;
+                    }
+                    let c = self.eval_scalar(frame, cond)?;
+                    frame.path = self.and(live, c);
+                    if iteration == fuel {
+                        let predicate = self.not(c);
+                        self.obligations.push(Obligation {
+                            kind: ObligationKind::LoopExhaustion,
+                            guard: live,
+                            predicate,
+                            origin: to_origin(frame.func, origin),
+                        });
+                        break;
+                    }
+                    self.exec_block(func, frame, body)?;
+                    frame.continued = outer_continue;
+                    self.exec_block(func, frame, post)?;
+                    frame.clear_values_since(mark);
+                }
+                frame.broke = outer_break;
+                frame.continued = outer_continue;
+                frame.path = path;
+                frame.clear_values_since(mark);
+                Ok(())
+            }
+            Stmt::Break { .. } => {
+                frame.broke = self.or(frame.broke, active);
+                Ok(())
+            }
+            Stmt::Continue { .. } => {
+                frame.continued = self.or(frame.continued, active);
                 Ok(())
             }
             Stmt::Jump { target, .. } => {
@@ -573,8 +687,77 @@ impl<'a> Executor<'a> {
         }
     }
 
+    fn slice_bound(&self, id: TermId) -> Result<u64, VcError> {
+        match &self.terms[id.0 as usize].op {
+            TermOp::Int(n) => {
+                u64::try_from(n).map_err(|_| VcError::InvalidIr("invalid slice bound".into()))
+            }
+            _ => Err(VcError::Unsupported("nonconstant slice bound".into())),
+        }
+    }
+
+    fn array_op(&mut self, op: TermOp, args: &[TermId]) -> Result<TermId, VcError> {
+        let array = self.term_ty(args[0]);
+        let ty = if op == TermOp::Select {
+            let Ty::Array { elem, .. } = array else {
+                return Err(VcError::InvalidIr("expected array term".into()));
+            };
+            elem.as_ref()
+        } else {
+            array
+        };
+        if let Some(i) = self.terms.get_index_of(&(&op, ty, args)) {
+            return Ok(TermId(i as u32));
+        }
+        Ok(self.intern(op, ty.clone(), args.to_vec()))
+    }
+
+    fn backing_array(&self, i: usize) -> Result<TermId, VcError> {
+        match self.storage.objects[i].value {
+            Val::Array(arr) => Ok(arr),
+            _ => Err(VcError::InvalidIr("slice backing must be array".into())),
+        }
+    }
+
+    fn copy_arrays(
+        &mut self,
+        dst: &SliceHeader,
+        src: &SliceHeader,
+        active: TermId,
+    ) -> Result<u64, VcError> {
+        let n = self.slice_bound(src.len)?.min(self.slice_bound(dst.len)?);
+        let from = self.slice_bound(src.off)?;
+        let to = self.slice_bound(dst.off)?;
+        // Snapshot every source before writing an overlapping destination.
+        let mut snapshot = None;
+        for &(i, c) in &src.backing {
+            let arr = self.backing_array(i)?;
+            snapshot = Some(snapshot.map_or(arr, |other| self.ite(c, arr, other)));
+        }
+        if let Some(src) = snapshot {
+            let mut elements = Vec::new();
+            for j in 0..n {
+                let x = self.math_int(from + j);
+                let y = self.math_int(to + j);
+                elements.push((y, self.array_op(TermOp::Select, &[src, x])?));
+            }
+            for &(i, c) in &dst.backing {
+                let old = self.backing_array(i)?;
+                let mut arr = old;
+                for &(index, value) in &elements {
+                    arr = self.array_op(TermOp::Store, &[arr, index, value])?;
+                }
+                let guard = self.and(c, active);
+                self.storage.objects[i].value = Val::Array(self.ite(guard, arr, old));
+            }
+        }
+        Ok(n)
+    }
+
     fn active(&mut self, frame: &Frame) -> TermId {
         let mut stopped = self.or(frame.returned, frame.panicked);
+        stopped = self.or(stopped, frame.broke);
+        stopped = self.or(stopped, frame.continued);
         for jump in frame.jumped.iter().flatten() {
             stopped = self.or(stopped, *jump);
         }
@@ -600,7 +783,7 @@ impl<'a> Executor<'a> {
         if b == self.true_term {
             return a;
         }
-        self.intern(TermOp::And, Ty::Bool, vec![a, b])
+        self.fold_op(TermOp::And, Ty::Bool, vec![a, b])
     }
     fn or(&mut self, a: TermId, b: TermId) -> TermId {
         if a == self.true_term || b == self.true_term {
@@ -701,7 +884,7 @@ impl<'a> Executor<'a> {
         let mut candidates = Vec::new();
         for i in 0..self.storage.objects.len() {
             if self.storage.objects[i].ty == ty {
-                let obj = self.intern(TermOp::Int((i + 1).into()), Ty::MathInt, vec![]);
+                let obj = self.math_int(i + 1);
                 let selected = self.intern(TermOp::Eq, Ty::Bool, vec![id, obj]);
                 candidates.push((i, selected));
             }
@@ -738,14 +921,7 @@ impl<'a> Executor<'a> {
                     return Err(VcError::InvalidIr("index requires array".into()));
                 };
                 let idx = self.eval_scalar(frame, index)?;
-                let Ty::Array { elem, .. } = self.term_ty(arr) else {
-                    return Err(VcError::InvalidIr("expected array term".into()));
-                };
-                Ok(Val::Scalar(self.intern(
-                    TermOp::Select,
-                    *elem.clone(),
-                    vec![arr, idx],
-                )))
+                Ok(Val::Scalar(self.array_op(TermOp::Select, &[arr, idx])?))
             }
             other => Err(VcError::Unsupported(format!("load source {other:?}"))),
         }
@@ -782,11 +958,7 @@ impl<'a> Executor<'a> {
                     return Err(VcError::Unsupported("non-scalar array element".into()));
                 };
                 let idx = self.eval_scalar(frame, index)?;
-                let updated = self.intern(
-                    TermOp::Store,
-                    self.term_ty(arr).clone(),
-                    vec![arr, idx, value],
-                );
+                let updated = self.array_op(TermOp::Store, &[arr, idx, value])?;
                 self.write_place(frame, base, Val::Array(updated))?;
             }
             other => return Err(VcError::Unsupported(format!("assignment target {other:?}"))),
@@ -827,7 +999,7 @@ impl<'a> Executor<'a> {
             signed: false,
         };
         let (modulus, _) = int_range(width).expect("intrinsic width is nonzero");
-        let modulus = self.intern(TermOp::Int(modulus), Ty::MathInt, vec![]);
+        let modulus = self.math_int(modulus);
         let zero = self.intern(TermOp::Int(0.into()), word.clone(), vec![]);
         let one = self.intern(TermOp::Int(1.into()), word.clone(), vec![]);
         match (name, args) {
@@ -886,8 +1058,7 @@ impl<'a> Executor<'a> {
                 let mut len = width;
                 // TODO: Use a dedicated TermOp or bit-vector encoding.
                 for k in (0..64).rev() {
-                    let threshold =
-                        self.intern(TermOp::Int(BigInt::from(1) << k), Ty::MathInt, vec![]);
+                    let threshold = self.math_int(BigInt::from(1) << k);
                     let below = self.intern(TermOp::Lt, Ty::Bool, vec![*x, threshold]);
                     let value = self.intern(TermOp::Int(k.into()), int.clone(), vec![]);
                     len = self.ite(below, value, len);
@@ -903,6 +1074,61 @@ impl<'a> Executor<'a> {
         }
     }
 
+    // Fold concrete expressions and contradictory guards before following a branch or loop.
+    fn fold_op(&mut self, op: TermOp, ty: Ty, args: Vec<TermId>) -> TermId {
+        let value = match args.as_slice() {
+            [x] if op == TermOp::Convert
+                && let TermOp::Int(n) = &self.terms[x.0 as usize].op =>
+            {
+                n.clone()
+            }
+            [x, y] => {
+                let (a, b) = (&self.terms[x.0 as usize], &self.terms[y.0 as usize]);
+                if op == TermOp::And
+                    && (a.op == TermOp::Not && a.args == [*y]
+                        || b.op == TermOp::Not && b.args == [*x])
+                {
+                    return self.false_term;
+                }
+                let (TermOp::Int(a), TermOp::Int(b)) = (&a.op, &b.op) else {
+                    return self.intern(op, ty, args);
+                };
+                match op {
+                    TermOp::Eq => return self.bool_term(a == b),
+                    TermOp::Lt => return self.bool_term(a < b),
+                    TermOp::Le => return self.bool_term(a <= b),
+                    TermOp::Add => a + b,
+                    TermOp::Sub => a - b,
+                    TermOp::Mul => a * b,
+                    TermOp::BitAnd => a & b,
+                    TermOp::Rem if *b != BigInt::ZERO => a % b,
+                    _ => return self.intern(op, ty, args),
+                }
+            }
+            _ => return self.intern(op, ty, args),
+        };
+        if matches!(ty, Ty::Int { bits: 1.., .. } | Ty::MathInt) {
+            self.int_literal(value, ty)
+        } else {
+            self.intern(op, ty, args)
+        }
+    }
+
+    fn int_literal(&mut self, mut value: BigInt, ty: Ty) -> TermId {
+        if let Ty::Int { bits, signed } = ty
+            && let Some((modulus, half)) = int_range(bits)
+        {
+            value %= &modulus;
+            if value < BigInt::ZERO {
+                value += &modulus;
+            }
+            if signed && value >= half {
+                value -= modulus;
+            }
+        }
+        self.intern(TermOp::Int(value), ty, vec![])
+    }
+
     fn eval_op(&mut self, op: Op, res_ty: Ty, mut args: Vec<TermId>) -> Result<TermId, VcError> {
         // Ne, Gt and Ge canonicalize to Not(Eq), and Lt or Le with swapped operands.
         let (top, ty) = match op {
@@ -910,6 +1136,7 @@ impl<'a> Executor<'a> {
             Op::Sub => (TermOp::Sub, res_ty),
             Op::Mul => (TermOp::Mul, res_ty),
             Op::Quo => (TermOp::Quo, res_ty),
+            Op::Rem => (TermOp::Rem, res_ty),
             Op::Convert => {
                 // Widening keeps every value in range, so no wrap is needed.
                 if let (
@@ -919,6 +1146,7 @@ impl<'a> Executor<'a> {
                         signed: to_signed,
                     },
                 ) = (args.as_slice(), &res_ty)
+                    && !matches!(self.terms[arg.0 as usize].op, TermOp::Int(_))
                     && let Ty::Int {
                         bits: from,
                         signed: from_signed,
@@ -940,8 +1168,8 @@ impl<'a> Executor<'a> {
             Op::Neg => (TermOp::Neg, res_ty),
             Op::Eq => (TermOp::Eq, Ty::Bool),
             Op::Ne => {
-                let eq = self.intern(TermOp::Eq, Ty::Bool, args);
-                return Ok(self.intern(TermOp::Not, Ty::Bool, vec![eq]));
+                let eq = self.fold_op(TermOp::Eq, Ty::Bool, args);
+                return Ok(self.not(eq));
             }
             Op::Lt => (TermOp::Lt, Ty::Bool),
             Op::Le => (TermOp::Le, Ty::Bool),
@@ -955,7 +1183,7 @@ impl<'a> Executor<'a> {
             Op::Not => (TermOp::Not, Ty::Bool),
             other => return Err(VcError::Unsupported(format!("eval op {other:?}"))),
         };
-        Ok(self.intern(top, ty, args))
+        Ok(self.fold_op(top, ty, args))
     }
 
     fn eval_operand(&mut self, frame: &Frame, op: &Operand) -> Result<Val, VcError> {
@@ -984,13 +1212,9 @@ impl<'a> Executor<'a> {
                         })?,
                         None => BigInt::ZERO,
                     };
-                    Ok(Val::Scalar(self.intern(TermOp::Int(n), int_ty, vec![])))
+                    Ok(Val::Scalar(self.int_literal(n, int_ty)))
                 }
-                Ty::Bool => Ok(Val::Scalar(if *b {
-                    self.true_term
-                } else {
-                    self.false_term
-                })),
+                Ty::Bool => Ok(Val::Scalar(self.bool_term(*b))),
                 other => Err(VcError::Unsupported(format!("constant of type {other:?}"))),
             },
         }
@@ -1049,6 +1273,7 @@ fn set_value(frame: &mut Frame, dst: ir::ValueId, val: Val) -> Result<(), VcErro
         )));
     }
     *slot = Some(val);
+    frame.defined_values.push(dst);
     Ok(())
 }
 

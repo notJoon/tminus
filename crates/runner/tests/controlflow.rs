@@ -10,7 +10,7 @@ fn controlflow_verdicts() {
 
 #[test]
 fn calls_bits_verdicts() {
-    check_verdicts("callsbits", 59);
+    check_verdicts("callsbits", 69);
 }
 
 fn check_verdicts(suite: &str, count: usize) {

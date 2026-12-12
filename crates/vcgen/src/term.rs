@@ -31,6 +31,13 @@ pub struct Term {
     pub args: Vec<TermId>,
 }
 
+// Hash these fields in Term's declaration order so a borrowed key finds the owned term.
+impl indexmap::Equivalent<Term> for (&TermOp, &Ty, &[TermId]) {
+    fn equivalent(&self, term: &Term) -> bool {
+        self.0 == &term.op && self.1 == &term.ty && self.2 == term.args
+    }
+}
+
 /// Go level types. The encoder picks Int, BitVec or Array sorts.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
