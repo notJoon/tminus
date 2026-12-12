@@ -180,6 +180,11 @@ impl<'a> Executor<'a> {
                 let z = self.intern(TermOp::Int(BigInt::ZERO), ty, vec![]);
                 Ok(Val::Scalar(z))
             }
+            Ty::Sort(name) if name != "Str" => Ok(Val::Scalar(self.intern(
+                TermOp::Var(format!("$nil_{name}")),
+                Ty::Sort(name),
+                vec![],
+            ))),
             ty @ Ty::Sort(_) => Ok(Val::Scalar(self.intern(
                 TermOp::StringLiteral(String::new()),
                 ty,
@@ -640,7 +645,7 @@ impl<'a> Executor<'a> {
                 let dst_ty = convert_type(self.program, *at(&func.values, dst.0, "ValueId")?)?;
                 let bind_terms = binds
                     .iter()
-                    .map(|b| self.binding(frame, &b.val))
+                    .map(|b| self.binding(frame, &b.val, &b.name))
                     .collect::<Result<Vec<_>, _>>()?;
 
                 let raw_id = RawId(self.raws.len() as u32);
@@ -981,7 +986,7 @@ impl<'a> Executor<'a> {
             let symbols = predicate_symbols(predicates);
             let mut bind = |name: String, operand: &Operand| -> Result<(), VcError> {
                 if symbols.contains(name.as_str()) {
-                    terms.push(self.binding(frame, operand)?);
+                    terms.push(self.binding(frame, operand, &name)?);
                     names.push(name);
                 }
                 Ok(())
@@ -1724,7 +1729,10 @@ impl<'a> Executor<'a> {
             Operand::Const { ty, .. }
                 if matches!(
                     underlying(self.program, *ty)?,
-                    Type::Pointer { .. } | Type::Slice { .. } | Type::Interface { .. }
+                    Type::Pointer { .. }
+                        | Type::Slice { .. }
+                        | Type::Interface { .. }
+                        | Type::External { .. }
                 ) =>
             {
                 self.zero_val(*ty)
@@ -1766,7 +1774,7 @@ impl<'a> Executor<'a> {
         }
     }
 
-    fn binding(&mut self, frame: &Frame, op: &Operand) -> Result<TermId, VcError> {
+    fn binding(&mut self, frame: &Frame, op: &Operand, name: &str) -> Result<TermId, VcError> {
         let ty = self.operand_type(frame, op)?;
         if let Type::Interface { implementors, .. } = underlying(self.program, ty)? {
             let Val::Iface { tag, .. } = self.eval_operand(frame, op)? else {
@@ -1789,7 +1797,13 @@ impl<'a> Executor<'a> {
         // Represent a struct snapshot by its leaves in declaration and array-index order.
         let v = self.eval_operand(frame, op)?;
         let mut leaves = Vec::new();
-        self.struct_leaves(ty, &v, &mut leaves)?;
+        self.struct_leaves(ty, &v, &mut leaves)
+            .map_err(|err| match err {
+                VcError::Unsupported(reason) => {
+                    VcError::Unsupported(format!("spec {} binding {name}: {reason}", self.spec.id))
+                }
+                other => other,
+            })?;
         let zero = self.math_int(0);
         let mut arr = self.intern(
             TermOp::ConstArray,
@@ -1824,6 +1838,11 @@ impl<'a> Executor<'a> {
                 let yes = self.math_int(1);
                 let no = self.math_int(0);
                 out.push(self.ite(*b, yes, no))
+            }
+            (Type::External { name }, _) if name == "func" => {
+                return Err(VcError::Unsupported(
+                    "whole struct snapshot with function field: observe the field directly".into(),
+                ));
             }
             (Type::String, _) => {
                 return Err(VcError::Unsupported(
@@ -1926,6 +1945,7 @@ fn convert_type(program: &Program, id: TypeId) -> Result<Ty, VcError> {
             bits: *bits,
             signed: *signed,
         }),
+        Type::External { name } if name == "func" => Ok(Ty::Sort(format!("Func_{}", id.0))),
         Type::String => Ok(Ty::Sort("Str".into())),
         Type::Bool => Ok(Ty::Bool),
         other => Err(VcError::Unsupported(format!("type {other:?}"))),

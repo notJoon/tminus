@@ -1,6 +1,6 @@
 //! Encoding of verification conditions into SMT-LIB2 text.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
 use num_bigint::{BigInt, Sign};
@@ -19,7 +19,7 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
     }
     let mut state = EncodeState {
         uses,
-        string_sort: false,
+        sorts: BTreeSet::new(),
         literals: Vec::new(),
         vc,
         enc: Encoder {
@@ -58,8 +58,8 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
     // Declarations come first because term encoding appends declare-consts and
     // define-funs while the asserts above are built.
     let mut body = String::new();
-    if state.string_sort {
-        body.push_str("(declare-sort Str 0)\n");
+    for sort in &state.sorts {
+        writeln!(body, "(declare-sort {sort} 0)").unwrap();
     }
     for decl in state
         .enc
@@ -94,7 +94,7 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
 struct EncodeState<'a> {
     vc: &'a VerificationConditions,
     enc: Encoder,
-    string_sort: bool,
+    sorts: BTreeSet<String>,
     literals: Vec<String>,
     uses: HashMap<TermId, usize>,
     raw_bindings: HashMap<String, TermId>,
@@ -284,7 +284,7 @@ impl<'a> EncodeState<'a> {
             return Err(EncodeError::InvalidBindingName(name.to_owned()));
         }
         // The term memo encodes each Var once, so it is declared once.
-        self.string_sort |= uses_string_sort(ty);
+        collect_sorts(ty, &mut self.sorts);
         let sort = smt_sort(ty)?;
         self.enc
             .decls
@@ -384,17 +384,22 @@ fn smt_symbol(op: &TermOp) -> &'static str {
     }
 }
 
-fn uses_string_sort(ty: &Ty) -> bool {
+fn collect_sorts(ty: &Ty, sorts: &mut BTreeSet<String>) {
     match ty {
-        Ty::Sort(name) => name == "Str",
-        Ty::Array { index, elem } => uses_string_sort(index) || uses_string_sort(elem),
-        _ => false,
+        Ty::Sort(name) => {
+            sorts.insert(name.clone());
+        }
+        Ty::Array { index, elem } => {
+            collect_sorts(index, sorts);
+            collect_sorts(elem, sorts);
+        }
+        _ => (),
     }
 }
 
 fn smt_sort(ty: &Ty) -> Result<String, EncodeError> {
     match ty {
-        Ty::Sort(name) if name == "Str" => Ok(name.clone()),
+        Ty::Sort(name) if is_valid_smt_ident(name) => Ok(name.clone()),
         Ty::Bool => Ok("Bool".into()),
         Ty::Int { .. } | Ty::MathInt => Ok("Int".into()),
         Ty::Array { index, elem } => {
