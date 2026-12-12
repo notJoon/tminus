@@ -262,6 +262,20 @@ func (fb *funcBuilder) assertedValue(n ast.Node, v ir.Operand, target ir.TypeID)
 	return fb.emitEval(n, ir.OpTypeAssert, target, v)
 }
 
+func (fb *funcBuilder) checkAssertion(n ast.Node, v ir.Operand, target ir.TypeID, concrete types.Type) error {
+	source := fb.operandType(v)
+	iface := fb.l.baseType(source).(ir.InterfaceType)
+	if iface.Open || fb.interfaceWidening(v, target) {
+		return nil
+	}
+	receiver := fb.l.goTypes[source]
+	world, configured := fb.l.worlds.explicit[types.Unalias(receiver).String()]
+	if !slices.Contains(iface.Implementors, target) || configured && !slices.ContainsFunc(world, func(t types.Type) bool { return types.Identical(t, concrete) }) {
+		return fmt.Errorf("%s: assertion type %s outside implementors of %s", fb.l.pos(n), concrete, receiver)
+	}
+	return nil
+}
+
 func (fb *funcBuilder) assertion(e *ast.TypeAssertExpr, comma bool) ([]ir.Operand, error) {
 	v, err := fb.evalExpr(e.X)
 	if err != nil {
@@ -269,6 +283,9 @@ func (fb *funcBuilder) assertion(e *ast.TypeAssertExpr, comma bool) ([]ir.Operan
 	}
 	ty, err := fb.l.lowerType(fb.l.pkg.Info.TypeOf(e.Type))
 	if err != nil {
+		return nil, err
+	}
+	if err := fb.checkAssertion(e, v, ty, fb.l.pkg.Info.TypeOf(e.Type)); err != nil {
 		return nil, err
 	}
 	ok := fb.typeIs(e, v, ty)
@@ -444,6 +461,9 @@ func (fb *funcBuilder) lowerTypeSwitch(s *ast.TypeSwitchStmt) error {
 		}
 		ty, err := fb.l.lowerType(info.TypeOf(e))
 		if err != nil {
+			return nil, err
+		}
+		if err := fb.checkAssertion(e, v, ty, info.TypeOf(e)); err != nil {
 			return nil, err
 		}
 		return fb.typeIs(e, v, ty), nil

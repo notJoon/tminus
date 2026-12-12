@@ -28,3 +28,12 @@ func Compare(x First) (int, bool, int, int) {
 }
 
 func Outside(k Kind) bool { return k == other }
+
+func AssertOutside(k Kind) bool { _, ok := k.(Second); return ok }
+func SwitchOutside(k Kind) bool {
+	switch k.(type) {
+	case Second:
+		return true
+	}
+	return false
+}

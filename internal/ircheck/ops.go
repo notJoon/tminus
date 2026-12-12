@@ -44,7 +44,14 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 		}
 	case ir.OpConvert:
 		if iface, ok := fc.underlying(dst).(ir.InterfaceType); ok {
-			if !iface.Open && !slices.Contains(iface.Implementors, args[0]) {
+			if iface.Open {
+				return nil
+			}
+			if source, ok := fc.underlying(args[0]).(ir.InterfaceType); ok {
+				if source.Open || len(source.Implementors) == 0 || slices.ContainsFunc(source.Implementors, func(t ir.TypeID) bool { return !slices.Contains(iface.Implementors, t) }) {
+					return fmt.Errorf("convert: implementors of interface %d are not a subset of interface %d", args[0], dst)
+				}
+			} else if !slices.Contains(iface.Implementors, args[0]) {
 				return fmt.Errorf("convert: type %d is not an implementor of interface %d", args[0], dst)
 			}
 			return nil

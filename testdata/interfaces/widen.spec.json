@@ -1,0 +1,8 @@
+{
+  "suite_name": "Closed interface widening",
+  "package_dir": ".",
+  "implementors": {"Node":["Low"], "Score":["Low","High"]},
+  "specs": [
+    {"id":"WidenScore","decls":[{"name":"x","type":"Node"}],"steps":[{"call":"AsScore","args":["x"],"returns":["ok"]}],"postconditions":["(= post_ok (not (= pre_x 0)))"],"expect":"unsat"}
+  ]
+}

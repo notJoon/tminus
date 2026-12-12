@@ -118,8 +118,8 @@ the local module in `testdata/boundaries`:
   Inputs include scalar values, array elements, all struct fields, and pointer
   identities together with their pointee snapshots at the call. Changes to a
   separate object therefore leave the application unchanged. This mode requires
-  a finite input layout with integer or Boolean scalar leaves. Recursive
-  types, interfaces, slices, strings and function inputs are rejected. Use `opaque` for fresh results, including calls that depend on
+  a finite input layout with integer, Boolean or string scalar leaves. Recursive
+  types, interfaces, slices and function inputs are rejected. Use `opaque` for fresh results, including calls that depend on
   unmodeled state. A target can occur in only one mode.
 - `contracts` maps a callee name to a list of Boolean SMT-LIB expressions.
   Imported functions use their full import path followed by `.F`. Imported
@@ -136,6 +136,10 @@ the local module in `testdata/boundaries`:
   location and the relevant input, snapshot and abstract call values. The CLI
   prints `name = value`; JSON places the same SMT values (strings) in the
   obligation's `model` object. Repeated executions of a call site are numbered.
+  If witness extraction fails, the verdict stays `sat` and is compared with
+  `expect` as usual. The JSON row carries `error.stage = "witness"` and
+  `error.message`. Standard error prints the spec ID, stage and reason.
+  Model objects and failed-obligation lines require successful extraction.
   `unknown` and `timeout` report model availability from the verdict.
 - `recursion_depth` is the number of additional active invocations allowed
   per function on one call path. The default is 2. Zero executes the initial

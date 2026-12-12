@@ -356,8 +356,12 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 			if len(argTys) != 1 {
 				return errors.New("type test expects one interface")
 			}
-			if _, ok := fc.underlying(argTys[0]).(ir.InterfaceType); !ok {
+			iface, ok := fc.underlying(argTys[0]).(ir.InterfaceType)
+			if !ok {
 				return errors.New("type test expects interface")
+			}
+			if !iface.Open && !slices.Contains(iface.Implementors, s.Type) {
+				return fmt.Errorf("%s: type %d outside implementors of interface %d", s.Op, s.Type, argTys[0])
 			}
 			if s.Op == ir.OpTypeIs {
 				if _, ok := fc.underlying(dstTy).(ir.BoolType); !ok {

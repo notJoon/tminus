@@ -225,3 +225,49 @@ func TestInterfaceCandidatesMustBeConcrete(t *testing.T) {
 		})
 	}
 }
+
+func TestInterfaceTypeTestMembership(t *testing.T) {
+	for _, op := range []ir.Op{ir.OpTypeIs, ir.OpTypeAssert} {
+		for _, tc := range []struct {
+			open   bool
+			target ir.TypeID
+			valid  bool
+		}{{false, 0, false}, {false, 1, true}, {true, 0, true}} {
+			d := validDraft()
+			d.Types = append(d.Types, ir.InterfaceType{Open: tc.open, Implementors: []ir.TypeID{1}})
+			f := &d.Funcs[1]
+			dst := tc.target
+			if op == ir.OpTypeIs {
+				dst = 1
+			}
+			f.Values = append(f.Values, dst)
+			f.Body = append(ir.Block{ir.Eval{Op: op, Dst: 3, Type: tc.target, Args: []ir.Operand{ir.Const{Type: 2}}}}, f.Body...)
+			_, err := ircheck.Check(d)
+			if tc.valid && err != nil || !tc.valid && (err == nil || !strings.Contains(err.Error(), "func Quotient body[0]") || !strings.Contains(err.Error(), "outside implementors")) {
+				t.Errorf("%s %+v: %v", op, tc, err)
+			}
+		}
+	}
+}
+
+func TestInterfaceConvertSubset(t *testing.T) {
+	for _, tc := range []struct {
+		source, target ir.InterfaceType
+		valid          bool
+	}{
+		{ir.InterfaceType{Implementors: []ir.TypeID{1}}, ir.InterfaceType{Implementors: []ir.TypeID{0, 1}}, true},
+		{ir.InterfaceType{Implementors: []ir.TypeID{0, 1}}, ir.InterfaceType{Implementors: []ir.TypeID{1}}, false},
+		{ir.InterfaceType{Open: true}, ir.InterfaceType{Implementors: []ir.TypeID{1}}, false},
+		{ir.InterfaceType{Open: true}, ir.InterfaceType{Open: true}, true},
+	} {
+		d := validDraft()
+		d.Types = append(d.Types, tc.source, tc.target)
+		f := &d.Funcs[1]
+		f.Values = append(f.Values, 3)
+		f.Body = append(ir.Block{ir.Eval{Op: ir.OpConvert, Dst: 3, Type: 3, Args: []ir.Operand{ir.Const{Type: 2}}}}, f.Body...)
+		_, err := ircheck.Check(d)
+		if tc.valid && err != nil || !tc.valid && (err == nil || !strings.Contains(err.Error(), "func Quotient body[0]: convert:")) {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+}

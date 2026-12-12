@@ -516,6 +516,29 @@ func TestSelectedDeclarationDiagnostics(t *testing.T) {
 	}
 }
 
+func TestAssertionWorldMembership(t *testing.T) {
+	pkg, err := frontend.Load("../../testdata/lowering", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ call, pos string }{
+		{"AssertOutside", "comparison.go:32:44"}, {"SwitchOutside", "comparison.go:35:7"},
+	} {
+		spec := frontend.VerificationSpec{ID: tc.call, Decls: []frontend.DeclSpec{{Name: "k", Type: "Kind"}}, Steps: []frontend.CallStep{{Call: tc.call, Args: []string{"k"}}}, Postconditions: []string{"true"}}
+		for _, world := range [][]string{{"First"}, {"Second"}, {}} {
+			_, err := lower.Lower(pkg, &frontend.SuiteSpec{Implementors: map[string][]string{"Kind": world}, Specs: []frontend.VerificationSpec{spec}})
+			if len(world) == 1 && world[0] == "First" {
+				want := tc.pos + ": assertion type lowering.Second outside implementors of lowering.Kind"
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s: got %v, want %q", tc.call, err, want)
+				}
+			} else if err != nil {
+				t.Errorf("%s %v: %v", tc.call, world, err)
+			}
+		}
+	}
+}
+
 func TestSelectedInterfaceMethodKeepsGoIndex(t *testing.T) {
 	suite, err := frontend.LoadSuiteSpec("../../testdata/lowering/lazy.spec.json")
 	if err != nil {
