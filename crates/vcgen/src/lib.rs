@@ -24,6 +24,7 @@ id!(ObligationId, AssumptionId, RawId);
 /// Output of VC generation for one spec.
 #[derive(Debug)]
 pub struct VerificationConditions {
+    pub model_values: Vec<ModelValue>,
     pub call_assumptions: Vec<CallAssumption>,
     pub spec: String,
     pub smt_defs: Vec<String>,
@@ -31,6 +32,28 @@ pub struct VerificationConditions {
     pub raws: Vec<RawSmt>,
     pub assumptions: Vec<Assumption>,
     pub obligations: Vec<Obligation>,
+}
+
+#[derive(Debug)]
+pub struct ModelValue {
+    pub name: String,
+    pub term: TermId,
+    pub active: TermId,
+}
+
+impl Origin {
+    pub fn location(&self, files: &[ir::File]) -> String {
+        if let Some(span) = self.span {
+            let path = files
+                .get(span.file.0 as usize)
+                .map_or("<unknown>", |f| &f.path);
+            format!("{path}:{}:{}", span.line, span.col)
+        } else if let Some(spec) = &self.spec {
+            format!("{}:{}", spec.spec, spec.field)
+        } else {
+            format!("func#{}@stmt#{}", self.func.0, self.stmt.0)
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -83,6 +106,21 @@ pub struct RawSmt {
     pub text: String,
     pub binds: Vec<String>,
     pub origin: Origin,
+}
+
+// Keep token boundaries in sync with symbols in internal/lower/spec.go.
+fn predicate_symbols(predicates: &[String]) -> std::collections::HashSet<&str> {
+    predicates
+        .iter()
+        .flat_map(|p| p.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '|')))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+impl RawSmt {
+    pub fn symbols(&self) -> std::collections::HashSet<&str> {
+        predicate_symbols(std::slice::from_ref(&self.text))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

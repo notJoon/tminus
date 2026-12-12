@@ -11,6 +11,8 @@ pub struct SpecResult {
     pub verdict: String,
     pub elapsed_ms: u128,
     pub check_safety: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_unavailable: Option<String>,
     pub obligations: Vec<ReportedObligation>,
     pub error: Option<BuildError>,
 }
@@ -22,6 +24,10 @@ pub struct ReportedObligation {
     pub line: Option<u32>,
     pub col: Option<u32>,
     pub included: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]

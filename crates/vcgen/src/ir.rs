@@ -67,6 +67,8 @@ pub struct Spec {
     #[serde(default)]
     pub opaque: Vec<String>,
     #[serde(default)]
+    pub opaque_function: Vec<String>,
+    #[serde(default)]
     pub contracts: BTreeMap<String, Vec<String>>,
     pub recursion_depth: Option<usize>,
     #[serde(default)]

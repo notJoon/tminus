@@ -1,6 +1,6 @@
 //! Encoding of verification conditions into SMT-LIB2 text.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 use num_bigint::{BigInt, Sign};
@@ -28,7 +28,9 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
             memo: HashMap::new(),
             decls: Vec::new(),
         },
-        raw_bindings: HashMap::new(),
+        functions: HashSet::new(),
+        contracts: HashMap::new(),
+        raw_bindings: BTreeMap::new(),
         binding_defs: Vec::new(),
     };
 
@@ -53,6 +55,12 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
             ob_exprs.push(format!("(=> {guard} {pred})"));
         }
         included_obligations.push(ObligationId(idx as u32));
+    }
+
+    let mut probes = HashMap::new();
+    let mut witnesses = Vec::new();
+    for (&id, expr) in included_obligations.iter().zip(&ob_exprs) {
+        witnesses.push(state.witness(id, expr, &mut probes)?);
     }
 
     // Declarations come first because term encoding appends declare-consts and
@@ -82,6 +90,14 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
         spec: vc.spec.clone(),
         logic: "ALL".into(),
         body,
+        probes: {
+            let mut ordered = vec![String::new(); probes.len()];
+            for (expr, i) in probes {
+                ordered[i] = expr;
+            }
+            ordered
+        },
+        witnesses,
         obligations: included_obligations,
         assumptions: (0..vc.assumptions.len())
             .map(|i| AssumptionId(i as u32))
@@ -91,17 +107,97 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
     })
 }
 
+fn probe(probes: &mut HashMap<String, usize>, expr: String) -> usize {
+    let index = probes.len();
+    *probes.entry(expr).or_insert(index)
+}
+
 struct EncodeState<'a> {
     vc: &'a VerificationConditions,
     enc: Encoder,
     sorts: BTreeSet<String>,
     literals: Vec<String>,
     uses: HashMap<TermId, usize>,
-    raw_bindings: HashMap<String, TermId>,
+    functions: HashSet<String>,
+    contracts: HashMap<TermId, Vec<TermId>>,
+    raw_bindings: BTreeMap<String, TermId>,
     binding_defs: Vec<String>,
 }
 
 impl<'a> EncodeState<'a> {
+    fn witness(
+        &mut self,
+        id: ObligationId,
+        expr: &str,
+        probes: &mut HashMap<String, usize>,
+    ) -> Result<crate::Witness, EncodeError> {
+        let ob = &self.vc.obligations[id.0 as usize];
+        let mut visited = HashSet::new();
+        let mut names = BTreeSet::new();
+        let mut pending = vec![ob.guard, ob.predicate];
+        while let Some(term) = pending.pop() {
+            if !visited.insert(term) {
+                continue;
+            }
+            if let Some(contracts) = self.contracts.get(&term) {
+                pending.extend(contracts);
+            }
+            let node = self.term_at(term)?;
+            if let TermOp::Raw(raw) = node.op {
+                let raw = &self.vc.raws[raw.0 as usize];
+                let symbols = raw.symbols();
+                for (name, &arg) in raw.binds.iter().zip(&node.args) {
+                    if symbols.contains(name.as_str()) {
+                        pending.push(arg);
+                        if !raw.local_bindings && !name.starts_with("$str_") {
+                            names.insert(name.clone());
+                        }
+                    }
+                }
+            } else {
+                pending.extend(&node.args);
+            }
+        }
+        let mut values = Vec::new();
+        for (name, &term) in &self.raw_bindings {
+            if names.contains(name)
+                || (name.starts_with("pre_")
+                    && visited.contains(&term)
+                    && !matches!(
+                        self.term_at(term)?.op,
+                        TermOp::Int(_) | TermOp::Bool(_) | TermOp::StringLiteral(_)
+                    ))
+            {
+                values.push((
+                    name.clone(),
+                    probe(probes, self.enc.memo[&(term, Repr::Natural)].clone()),
+                    None,
+                ));
+            }
+        }
+        let mut occurrences = HashMap::new();
+        for value in &self.vc.model_values {
+            let count = occurrences.entry(&value.name).or_insert(0);
+            *count += 1;
+            if visited.contains(&value.term) {
+                let name = if *count == 1 {
+                    value.name.clone()
+                } else {
+                    format!("{} (call {})", value.name, count)
+                };
+                values.push((
+                    name,
+                    probe(probes, self.encode_term(value.term)?),
+                    Some(probe(probes, self.encode_term(value.active)?)),
+                ));
+            }
+        }
+        Ok(crate::Witness {
+            holds: probe(probes, expr.to_owned()),
+            values,
+        })
+    }
+
     fn term_at(&self, id: TermId) -> Result<&'a Term, EncodeError> {
         self.vc
             .terms
@@ -258,9 +354,44 @@ impl<'a> EncodeState<'a> {
                 };
                 format!("(- {} {v})", format_bigint(&mask))
             }
-            TermOp::Raw(raw_id) => self.encode_raw(*raw_id, &term.args)?,
-
-            other => return Err(EncodeError::Unsupported(format!("term op {other:?}"))),
+            TermOp::Apply(name) => {
+                if !is_valid_smt_ident(name) {
+                    return Err(EncodeError::InvalidBindingName(name.clone()));
+                }
+                if self.functions.insert(name.clone()) {
+                    let mut domain = Vec::new();
+                    for &a in &term.args {
+                        let ty = &self.term_at(a)?.ty;
+                        collect_sorts(ty, &mut self.sorts);
+                        domain.push(smt_sort(ty)?);
+                    }
+                    collect_sorts(&term.ty, &mut self.sorts);
+                    self.enc.decls.push(format!(
+                        "(declare-fun {name} ({}) {})",
+                        domain.join(" "),
+                        smt_sort(&term.ty)?
+                    ));
+                }
+                let args = self.encode_many(&term.args)?;
+                if args.is_empty() {
+                    name.clone()
+                } else {
+                    format!("({name} {})", args.join(" "))
+                }
+            }
+            TermOp::Raw(raw_id) => {
+                let expr = self.encode_raw(*raw_id, &term.args)?;
+                let raw = &self.vc.raws[raw_id.0 as usize];
+                if raw.local_bindings {
+                    let symbols = raw.symbols();
+                    for (name, arg) in raw.binds.iter().zip(&term.args) {
+                        if name.starts_with("result") && symbols.contains(name.as_str()) {
+                            self.contracts.entry(*arg).or_default().push(id);
+                        }
+                    }
+                }
+                expr
+            }
         };
 
         let expr = if !term.args.is_empty()
@@ -552,6 +683,7 @@ mod tests {
         let r1 = intern(&mut terms, TermOp::Raw(RawId(1)), Ty::Bool, vec![t_two]);
 
         let vc = VerificationConditions {
+            model_values: vec![],
             call_assumptions: vec![],
             smt_defs: vec![],
             spec: "conflict".into(),
@@ -588,6 +720,7 @@ mod tests {
             let eq = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![res, want]);
 
             let vc = VerificationConditions {
+                model_values: vec![],
                 call_assumptions: vec![],
                 smt_defs: vec![],
                 spec: format!("{op:?}_{lhs}_{rhs}"),
@@ -623,6 +756,7 @@ mod tests {
         }
         let pred = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![value, one]);
         let vc = VerificationConditions {
+            model_values: vec![],
             call_assumptions: vec![],
             spec: "shared".into(),
             terms,
@@ -648,6 +782,7 @@ mod tests {
             let pred = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![result, zero]);
             let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
             let vc = VerificationConditions {
+                model_values: vec![],
                 call_assumptions: vec![],
                 smt_defs: vec![],
                 spec: "nested".into(),
@@ -677,6 +812,7 @@ mod tests {
         };
 
         let vc = VerificationConditions {
+            model_values: vec![],
             call_assumptions: vec![],
             smt_defs: vec![],
             spec: "unchecked".into(),

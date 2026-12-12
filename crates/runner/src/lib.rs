@@ -3,7 +3,9 @@
 pub mod report;
 mod scan;
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
+use z3::ast::Ast;
 
 use smtenc::{EncoderConfig, SmtQuery};
 use vcgen::ir::Expect;
@@ -27,6 +29,7 @@ pub enum Verdict {
 #[derive(Debug)]
 pub struct SolverOutcome {
     pub spec: String,
+    pub models: BTreeMap<ObligationId, BTreeMap<String, String>>,
     pub verdict: Verdict,
     pub expected: Expect,
     pub obligations: Vec<ObligationId>,
@@ -107,6 +110,16 @@ pub fn split_cli_script(script: &str) -> Result<CliScript<'_>, ScriptError> {
 ///
 /// The timeout bounds only `check()`, unlike the CLI `-T` process limit, so overall deadlines belong to the caller.
 pub fn check_body(logic: Option<&str>, body: &str, timeout: Duration) -> Verdict {
+    solve(logic, body, timeout, None, |_, _| Ok(()))
+}
+
+fn solve(
+    logic: Option<&str>,
+    body: &str,
+    timeout: Duration,
+    query: Option<&SmtQuery>,
+    on_sat: impl FnOnce(&z3::Model, &[z3::ast::Bool]) -> Result<(), String> + Send + Sync,
+) -> Verdict {
     let body_only = Scanner::new(body).try_for_each(|cmd| match cmd?.head {
         Head::Body(_) => Ok(()),
         head => Err(ScriptError::ForbiddenCommand(head.to_string())),
@@ -134,16 +147,59 @@ pub fn check_body(logic: Option<&str>, body: &str, timeout: Duration) -> Verdict
         };
 
         // The parser applies a logic's sort rules only through `set-logic` in the text.
-        let text = match logic {
+        let mut text = match logic {
             Some(l) => format!("(set-logic {l})\n{body}"),
             None => body.to_owned(),
         };
+        let probes = query.map_or(&[][..], |q| q.probes.as_slice());
+        if let Some(q) = query {
+            use std::fmt::Write;
+            let mut prefix = "$witness.".to_string();
+            while body.contains(&prefix) {
+                prefix.push('$');
+            }
+            let flags: std::collections::HashSet<_> = q
+                .witnesses
+                .iter()
+                .flat_map(|w| {
+                    std::iter::once(w.holds)
+                        .chain(w.values.iter().filter_map(|(_, _, guard)| *guard))
+                })
+                .collect();
+            for (i, expr) in probes.iter().enumerate() {
+                if flags.contains(&i) {
+                    // A quantified predicate need not simplify to a literal under Model::eval.
+                    writeln!(
+                        text,
+                        "(declare-const {prefix}{i} Bool)\n(assert (= {prefix}{i} {expr}))"
+                    )
+                    .unwrap();
+                } else {
+                    // Keep the parsed value expression available in the same solver context.
+                    writeln!(text, "(assert (let ((v {expr})) (= v v)))").unwrap();
+                }
+            }
+        }
         if let Err(err) = solver.load_smtlib2(text) {
             return Verdict::Error(err.to_string());
         }
 
         match solver.check() {
-            z3::SatResult::Sat => Verdict::Sat,
+            z3::SatResult::Sat => {
+                if !probes.is_empty() {
+                    let Some(model) = solver.get_model() else {
+                        return Verdict::Error("Z3 returned sat without a model".into());
+                    };
+                    let assertions = solver.get_assertions();
+                    let Some(start) = assertions.len().checked_sub(probes.len()) else {
+                        return Verdict::Error("Z3 omitted model expressions".into());
+                    };
+                    if let Err(reason) = on_sat(&model, &assertions[start..]) {
+                        return Verdict::Error(reason);
+                    }
+                }
+                Verdict::Sat
+            }
             z3::SatResult::Unsat => Verdict::Unsat,
             z3::SatResult::Unknown => {
                 let reason = solver.get_reason_unknown().unwrap_or_default();
@@ -160,8 +216,48 @@ pub fn check_body(logic: Option<&str>, body: &str, timeout: Duration) -> Verdict
 pub fn run(query: &SmtQuery, expected: Expect, timeout: Duration) -> SolverOutcome {
     let start = Instant::now();
     let logic = Some(query.logic.as_str()).filter(|l| !l.is_empty());
-    let verdict = check_body(logic, &query.body, timeout);
+    let mut models = BTreeMap::new();
+    let verdict = solve(logic, &query.body, timeout, Some(query), |model, probes| {
+        let eval = |i: usize| {
+            probes
+                .get(i)
+                .and_then(|eq| eq.nth_child(0))
+                .and_then(|arg| model.eval(&arg, true))
+                .ok_or_else(|| format!("spec {}: model expression unavailable", query.spec))
+        };
+        let boolean = |i| {
+            eval(i)?.as_bool().and_then(|b| b.as_bool()).ok_or_else(|| {
+                format!(
+                    "spec {}: model did not determine an obligation or call guard",
+                    query.spec
+                )
+            })
+        };
+        for (w, &id) in query.witnesses.iter().zip(&query.obligations) {
+            if boolean(w.holds)? {
+                continue;
+            }
+            let mut values = BTreeMap::new();
+            for (name, i, guard) in &w.values {
+                if let Some(g) = guard
+                    && !boolean(*g)?
+                {
+                    continue;
+                }
+                values.insert(name.clone(), eval(*i)?.to_string());
+            }
+            models.insert(id, values);
+        }
+        if models.is_empty() {
+            return Err(format!(
+                "spec {}: sat model has no failing obligation",
+                query.spec
+            ));
+        }
+        Ok(())
+    });
     SolverOutcome {
+        models,
         spec: query.spec.clone(),
         verdict,
         expected,
@@ -299,6 +395,8 @@ mod tests {
     #[test]
     fn run_applies_query_logic_and_records_metadata() {
         let ok_query = SmtQuery {
+            witnesses: vec![],
+            probes: vec![],
             spec: "swap_ok".into(),
             logic: "ALL".into(),
             body: "(declare-const x Int) (assert (not (= x x)))".into(),
@@ -315,6 +413,8 @@ mod tests {
         assert!(outcome.raw_smt);
 
         let restricted_query = SmtQuery {
+            witnesses: vec![],
+            probes: vec![],
             spec: "bv_only".into(),
             logic: "QF_BV".into(),
             body: "(declare-const x Int) (assert (> x 0))".into(),

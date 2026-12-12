@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use runner::{Verdict, run};
 use smtenc::{EncoderConfig, encode};
 use vcgen::ir::{Expect, File, Program};
-use vcgen::{Obligation, ObligationId, ObligationKind, Origin, generate};
+use vcgen::{Obligation, ObligationId, ObligationKind, generate};
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -117,6 +117,21 @@ fn verify() -> Result<bool, Box<dyn std::error::Error>> {
         for ob_line in lines {
             println!("  {ob_line}");
         }
+        if let Some(reason) = &row.model_unavailable {
+            println!("  model unavailable ({reason})");
+        }
+        for ob in &row.obligations {
+            if let Some(values) = &ob.model {
+                println!(
+                    "  failed {} at {}",
+                    ob.kind,
+                    ob.location.as_deref().unwrap()
+                );
+                for (name, value) in values {
+                    println!("    {name} = {value}");
+                }
+            }
+        }
     }
 
     Ok(results.iter().all(|r| r.expect == r.verdict))
@@ -137,6 +152,7 @@ fn verify_spec(
         verdict: "error".into(),
         elapsed_ms: 0,
         check_safety: spec.check_safety,
+        model_unavailable: None,
         obligations: vec![],
         error: None,
     };
@@ -154,7 +170,7 @@ fn verify_spec(
                     kind: site.kind.into(),
                     target: site.target,
                     predicate: site.predicate,
-                    location: format_origin_location(&program.files, &site.origin),
+                    location: site.origin.location(&program.files),
                 });
             }
             result.conditional = !result.assumptions.is_empty();
@@ -162,6 +178,7 @@ fn verify_spec(
                 use_bounds: false,
                 check_safety: spec.check_safety,
             };
+            let mut models = std::collections::BTreeMap::new();
             let mut included = Vec::new();
             match encode(&vc, cfg) {
                 Err(e) => {
@@ -173,6 +190,10 @@ fn verify_spec(
                 Ok(query) => {
                     let outcome = run(&query, spec.expect, timeout);
                     result.verdict = verdict_label(&outcome.verdict);
+                    if matches!(outcome.verdict, Verdict::Timeout | Verdict::Unknown(_)) {
+                        result.model_unavailable = Some(result.verdict.clone());
+                    }
+                    models = outcome.models;
                     included = outcome.obligations;
                     lines = format_obligations(&program.files, &vc.obligations, &included);
                 }
@@ -186,6 +207,10 @@ fn verify_spec(
                         .map(|f| f.path.clone()),
                     line: span.map(|s| s.line),
                     col: span.map(|s| s.col),
+                    location: models
+                        .contains_key(&ObligationId(i as u32))
+                        .then(|| ob.origin.location(&program.files)),
+                    model: models.remove(&ObligationId(i as u32)),
                     included: included.contains(&ObligationId(i as u32)),
                 });
             }
@@ -209,7 +234,7 @@ fn format_obligations(
             continue;
         }
         let kind = obligation_kind_label(ob.kind);
-        let loc = format_origin_location(files, &ob.origin);
+        let loc = ob.origin.location(files);
         let excluded = if included.contains(&ObligationId(idx as u32)) {
             ""
         } else {
@@ -228,20 +253,6 @@ fn obligation_kind_label(kind: ObligationKind) -> &'static str {
         ObligationKind::CopyBound => "copy_bound",
         ObligationKind::Postcondition => "postcondition",
     }
-}
-
-fn format_origin_location(files: &[File], origin: &Origin) -> String {
-    if let Some(span) = origin.span {
-        let path = files
-            .get(span.file.0 as usize)
-            .map(|f| f.path.as_str())
-            .unwrap_or("<unknown>");
-        return format!("{path}:{}:{}", span.line, span.col);
-    }
-    if let Some(spec) = &origin.spec {
-        return format!("{}:{}", spec.spec, spec.field);
-    }
-    format!("func#{}@stmt#{}", origin.func.0, origin.stmt.0)
 }
 
 fn expect_label(e: Expect) -> &'static str {

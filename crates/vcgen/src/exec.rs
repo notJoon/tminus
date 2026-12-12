@@ -57,6 +57,7 @@ fn generate_on_stack(
         call_counts: HashMap::new(),
         opaque: spec.opaque.iter().map(String::as_str).collect(),
         seen_assumptions: HashSet::new(),
+        model_values: Vec::new(),
         call_assumptions: Vec::new(),
         choose_count: 0,
         explicit_panic: false_term,
@@ -72,9 +73,23 @@ fn generate_on_stack(
         )));
     }
 
+    for name in spec.contracts.keys() {
+        if !exec
+            .call_assumptions
+            .iter()
+            .any(|a| a.target == *name && a.predicate.is_some())
+        {
+            return Err(VcError::InvalidIr(format!(
+                "spec {} contracts[{name}]: no predicate applied at an abstract call",
+                spec.id
+            )));
+        }
+    }
+
     Ok(VerificationConditions {
         spec: spec.id.clone(),
         smt_defs: spec.smt_defs.iter().map(|d| d.text.clone()).collect(),
+        model_values: exec.model_values,
         call_assumptions: exec.call_assumptions,
         terms: exec.terms,
         raws: exec.raws,
@@ -91,6 +106,7 @@ enum CallLocation<'a> {
 }
 
 struct InterfaceBox {
+    model_label: Option<(String, TermId)>,
     origin: Option<Origin>,
     values: HashMap<TypeId, Val>,
 }
@@ -109,6 +125,7 @@ struct Executor<'a> {
     call_counts: HashMap<FuncId, usize>,
     opaque: HashSet<&'a str>,
     seen_assumptions: HashSet<(CallLocation<'a>, &'static str, &'a str, Option<&'a str>)>,
+    model_values: Vec<crate::ModelValue>,
     call_assumptions: Vec<CallAssumption>,
     choose_count: u32,
     explicit_panic: TermId,
@@ -357,8 +374,33 @@ impl<'a> Executor<'a> {
             )));
         }
         match stmt {
-            Stmt::Assign { dst, src, .. } => {
+            Stmt::Assign { dst, src, origin } => {
                 let val = self.eval_operand(frame, src)?;
+                if frame.func == self.harness
+                    && origin
+                        .spec
+                        .as_ref()
+                        .is_some_and(|p| p.field.starts_with("decls["))
+                    && let Place::Local { local } = dst
+                {
+                    let decl = at(&func.locals, local.0, "LocalId")?;
+                    let label = format!("pre_{}", decl.name);
+                    match (&val, underlying(self.program, decl.ty)?) {
+                        (Val::Ptr(ptr), Type::Pointer { elem }) => {
+                            let value = self.deref(*ptr, *elem)?;
+                            let label = if matches!(value, Val::Struct(_)) {
+                                label
+                            } else {
+                                format!("*{label}")
+                            };
+                            self.record_value(&label, "", active, *elem, &value)?;
+                        }
+                        (Val::Struct(_) | Val::Iface { .. }, _) => {
+                            self.record_value(&label, "", active, decl.ty, &val)?
+                        }
+                        _ => {}
+                    }
+                }
                 let old = self.read_place(frame, dst)?;
                 let val = self.mux(active, &val, &old)?;
                 self.write_place(frame, dst, val)
@@ -491,6 +533,7 @@ impl<'a> Executor<'a> {
                 } else {
                     let source = self.operand_type(frame, &args[0])?;
                     self.boxes.push(InterfaceBox {
+                        model_label: None,
                         origin: None,
                         values: HashMap::from([(source, value)]),
                     });
@@ -564,7 +607,9 @@ impl<'a> Executor<'a> {
                     CalleeKind::Extern => Some(("extern", callee.name.as_str())),
                     CalleeKind::Func => {
                         let target = at(&self.program.funcs, callee.func.0, "FuncId")?;
-                        if self.opaque.contains(target.name.as_str()) {
+                        if self.spec.opaque_function.contains(&target.name) {
+                            Some(("opaque_function", target.name.as_str()))
+                        } else if self.opaque.contains(target.name.as_str()) {
                             Some(("opaque", target.name.as_str()))
                         } else if self.call_counts.get(&callee.func).copied().unwrap_or(0)
                             > self.spec.recursion_depth.unwrap_or(2)
@@ -576,8 +621,15 @@ impl<'a> Executor<'a> {
                     }
                     _ => None,
                 };
-                if let Some(boundary) = boundary {
-                    return self.abstract_call(frame, args, dsts, boundary, origin, active);
+                if let Some((kind, name)) = boundary {
+                    return self.abstract_call(
+                        frame,
+                        args,
+                        dsts,
+                        (kind, name, callee.func),
+                        origin,
+                        active,
+                    );
                 }
                 if !matches!(callee.kind, CalleeKind::Func | CalleeKind::Iface) {
                     return Err(VcError::Unsupported(format!(
@@ -956,13 +1008,49 @@ impl<'a> Executor<'a> {
         frame: &mut Frame,
         args: &[Operand],
         dsts: &[ir::ValueId],
-        (kind, name): (&'static str, &'a str),
+        (kind, name, target): (&'static str, &'a str, FuncId),
         origin: &'a ir::Origin,
         active: TermId,
     ) -> Result<(), VcError> {
         let site = to_origin(frame.func, origin);
+        let mut inputs = Vec::new();
+        if kind == "opaque_function" && active != self.false_term {
+            for arg in args {
+                let ty = self.operand_type(frame, arg)?;
+                let val = self.eval_operand(frame, arg)?;
+                self.function_inputs(ty, val, &mut inputs, &mut Vec::new())
+                    .map_err(|e| {
+                        VcError::Unsupported(format!(
+                            "{}: {kind} {name}: {e}",
+                            site.location(&self.program.files)
+                        ))
+                    })?;
+            }
+        }
+        let mut index = 0;
         self.bind_results(frame, dsts, active, |exec, id| {
-            exec.choose(id, site.clone(), true)
+            let value = if kind == "opaque_function" {
+                exec.function_result(id, &site, &format!("$opaque.{}.{index}", target.0), &inputs)
+            } else {
+                exec.choose(id, site.clone(), true)
+            }
+            .map_err(|err| match err {
+                VcError::Unsupported(reason) => VcError::Unsupported(format!(
+                    "{}: {kind} {name}: {reason}",
+                    site.location(&exec.program.files)
+                )),
+                other => other,
+            })?;
+            let label = format!("{kind} {name} result{index}");
+            exec.record_value(
+                &label,
+                &format!(" at {}", site.location(&exec.program.files)),
+                active,
+                id,
+                &value,
+            )?;
+            index += 1;
+            Ok(value)
         })?;
         if active == self.false_term {
             return Ok(());
@@ -983,7 +1071,7 @@ impl<'a> Executor<'a> {
         if let Some(predicates) = self.spec.contracts.get(name) {
             let mut names = Vec::new();
             let mut terms = Vec::new();
-            let symbols = predicate_symbols(predicates);
+            let symbols = crate::predicate_symbols(predicates);
             let mut bind = |name: String, operand: &Operand| -> Result<(), VcError> {
                 if symbols.contains(name.as_str()) {
                     terms.push(self.binding(frame, operand, &name)?);
@@ -1014,6 +1102,127 @@ impl<'a> Executor<'a> {
                 self.record_call_assumption(location, "contract", name, Some(text), &site);
             }
         }
+        Ok(())
+    }
+
+    fn function_inputs(
+        &mut self,
+        ty: TypeId,
+        val: Val,
+        inputs: &mut Vec<TermId>,
+        path: &mut Vec<TypeId>,
+    ) -> Result<(), VcError> {
+        if path.contains(&ty) {
+            return Err(VcError::Unsupported("recursive opaque input".into()));
+        }
+        path.push(ty);
+        match (val, underlying(self.program, ty)?) {
+            (Val::Ptr(ptr), Type::Pointer { elem }) => {
+                inputs.push(ptr);
+                let value = self.deref(ptr, *elem)?;
+                self.function_inputs(*elem, value, inputs, path)?;
+            }
+            (Val::Struct(values), Type::Struct { fields }) => {
+                for (v, f) in values.into_iter().zip(fields) {
+                    self.function_inputs(f.ty, v, inputs, path)?;
+                }
+            }
+            (Val::Array(array), Type::Array { len, .. }) => {
+                for i in 0..*len {
+                    let index = self.math_int(i);
+                    inputs.push(self.array_op(TermOp::Select, &[array, index])?);
+                }
+            }
+            (Val::Scalar(t), _) => inputs.push(t),
+            _ => return Err(VcError::Unsupported("cannot snapshot opaque input".into())),
+        }
+        path.pop();
+        Ok(())
+    }
+
+    fn function_result(
+        &mut self,
+        ty: TypeId,
+        site: &Origin,
+        symbol: &str,
+        inputs: &[TermId],
+    ) -> Result<Val, VcError> {
+        match underlying(self.program, ty)? {
+            Type::Struct { fields } => Ok(Val::Struct(
+                fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, f)| {
+                        self.function_result(f.ty, site, &format!("{symbol}.{i}"), inputs)
+                    })
+                    .collect::<Result<_, _>>()?,
+            )),
+            Type::Bool
+            | Type::Int { .. }
+            | Type::String
+            | Type::Array { .. }
+            | Type::External { .. } => {
+                let term = self.intern(
+                    TermOp::Apply(symbol.into()),
+                    convert_type(self.program, ty)?,
+                    inputs.to_vec(),
+                );
+                self.domain_value(ty, site.clone(), term)
+            }
+            _ => Err(VcError::Unsupported(
+                "opaque function requires a scalar, array or struct result".into(),
+            )),
+        }
+    }
+
+    fn record_value(
+        &mut self,
+        label: &str,
+        suffix: &str,
+        active: TermId,
+        ty: TypeId,
+        val: &Val,
+    ) -> Result<(), VcError> {
+        let mut name = format!("{label}{suffix}");
+        let term = match val {
+            Val::Struct(values) => {
+                if let Type::Struct { fields } = underlying(self.program, ty)? {
+                    for (field, value) in fields.iter().zip(values) {
+                        self.record_value(
+                            &format!("{label}.{}", field.name),
+                            suffix,
+                            active,
+                            field.ty,
+                            value,
+                        )?;
+                    }
+                }
+                return Ok(());
+            }
+            Val::Iface { tag, payload } => {
+                if let TermOp::Int(id) = &self.terms[payload.0 as usize].op
+                    && let Ok(n) = usize::try_from(id)
+                    && let Some(b) = n.checked_sub(1).and_then(|i| self.boxes.get_mut(i))
+                {
+                    b.model_label = Some((name.clone(), active));
+                }
+                // The raw binding of an interface is its spec ordinal, not this Go type tag.
+                name.push_str(" (type tag)");
+                *tag
+            }
+            Val::Scalar(t) | Val::Array(t) | Val::Ptr(t) => *t,
+            _ => return Ok(()),
+        };
+        if suffix.is_empty()
+            && matches!(
+                self.terms[term.0 as usize].op,
+                TermOp::Int(_) | TermOp::Bool(_)
+            )
+        {
+            return Ok(());
+        }
+        self.model_values
+            .push(crate::ModelValue { name, term, active });
         Ok(())
     }
 
@@ -1184,6 +1393,9 @@ impl<'a> Executor<'a> {
                 } else {
                     self.choose(ty, origin, false)?
                 };
+                if let Some((name, active)) = self.boxes[i].model_label.clone() {
+                    self.record_value(&format!("{name} (payload)"), "", active, ty, &value)?;
+                }
                 self.boxes[i].values.insert(ty, value.clone());
                 value
             } else {
@@ -1227,6 +1439,7 @@ impl<'a> Executor<'a> {
                     tag
                 };
                 self.boxes.push(InterfaceBox {
+                    model_label: None,
                     origin: Some(origin),
                     values: HashMap::new(),
                 });
@@ -1255,7 +1468,16 @@ impl<'a> Executor<'a> {
         // Leading '$' avoids collisions with Go identifiers and pre_*/post_* raw bindings.
         let var_tid = self.choice(dst_ty);
 
-        let val = if let Type::Array { len, elem } = source_ty {
+        self.domain_value(id, origin, var_tid)
+    }
+
+    fn domain_value(
+        &mut self,
+        id: TypeId,
+        origin: Origin,
+        var_tid: TermId,
+    ) -> Result<Val, VcError> {
+        let val = if let Type::Array { len, elem } = underlying(self.program, id)? {
             let elem_ty = convert_type(self.program, *elem)?;
             for i in 0..*len {
                 let index = self.math_int(i);
@@ -1409,6 +1631,15 @@ impl<'a> Executor<'a> {
         Ok(v)
     }
 
+    fn deref(&mut self, id: TermId, ty: TypeId) -> Result<Val, VcError> {
+        let mut value = self.zero_val(ty)?;
+        for (i, selected) in self.object_candidates(id, ty)? {
+            let object = self.object_value(i)?.clone();
+            value = self.mux(selected, &object, &value)?;
+        }
+        Ok(value)
+    }
+
     fn read_place(&mut self, frame: &Frame, place: &Place) -> Result<Val, VcError> {
         match place {
             Place::Local { local } => {
@@ -1420,12 +1651,7 @@ impl<'a> Executor<'a> {
             }
             Place::Deref { ptr } => {
                 let (id, ty) = self.pointer(frame, ptr)?;
-                let mut value = self.zero_val(ty)?;
-                for (i, selected) in self.object_candidates(id, ty)? {
-                    let object = self.object_value(i)?.clone();
-                    value = self.mux(selected, &object, &value)?;
-                }
-                Ok(value)
+                self.deref(id, ty)
             }
             Place::FieldOf { base, field } => {
                 let Val::Struct(fields) = self.read_place(frame, base)? else {
@@ -1950,15 +2176,6 @@ fn convert_type(program: &Program, id: TypeId) -> Result<Ty, VcError> {
         Type::Bool => Ok(Ty::Bool),
         other => Err(VcError::Unsupported(format!("type {other:?}"))),
     }
-}
-
-// Keep token boundaries in sync with symbols in internal/lower/spec.go.
-fn predicate_symbols(predicates: &[String]) -> HashSet<&str> {
-    predicates
-        .iter()
-        .flat_map(|p| p.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '|')))
-        .filter(|s| !s.is_empty())
-        .collect()
 }
 
 fn to_origin(func: FuncId, o: &ir::Origin) -> Origin {

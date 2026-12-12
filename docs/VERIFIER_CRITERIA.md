@@ -76,8 +76,8 @@ Every mechanism needs an oracle that is not the mechanism itself.
     reached the query from those that did not, and names specs it skipped.
     A verdict without that scope is not reviewable.
 15. **Counterexamples are interpretable.** A `sat` identifies which obligation
-    failed and where, with enough of the model to see why. *Check:* partially
-    met — see the gaps below.
+    failed and where, with enough of the model to see why. *Check:* the CLI tests pin a wrong quotient, an observed field and an
+    abstract call result in the failing obligation’s model.
 16. **Finds a defect nobody pointed it at.** The tool produces a counterexample
     for a real defect in code it was not told was broken. Confirming a known
     bug is a regression test; finding an unknown one is the capability.
@@ -85,7 +85,7 @@ Every mechanism needs an oracle that is not the mechanism itself.
 
 ## Where the tool stands against this
 
-Met: 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14.
+Met: 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15.
 
 Gaps, each worth its own issue:
 
@@ -95,9 +95,6 @@ Gaps, each worth its own issue:
 - **9, vacuity.** Unsatisfiable preconditions currently yield `unsat`, which
   reads as a proof. The solver can answer this directly by checking the
   assumptions alone before the obligations.
-- **15, interpretable counterexamples.** A `sat` names the failing obligation
-  and its position but carries no model, so diagnosing it means re-running the
-  query by hand.
 - **16, independent discovery.** Every defect found in this project so far came
   from reading code or from differential enumeration, not from the verifier.
   Reaching this needs enough of the language supported that a real decision

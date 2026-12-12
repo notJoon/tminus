@@ -101,25 +101,14 @@ fn tminus_verify_cli_outputs_and_rejections() {
 }
 
 fn suite_report(suite: &str) -> (String, Vec<serde_json::Value>) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let scratch = std::env::temp_dir().join(format!("tminus-{suite}-{}", std::process::id()));
+    let scratch = std::env::temp_dir().join(format!(
+        "tminus-{suite}-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
     fs::create_dir_all(&scratch).unwrap();
-    let lowered = Command::new("go")
-        .args([
-            "run",
-            "./cmd/tminus-lower",
-            "-spec",
-            &format!("testdata/{suite}/{suite}.spec.json"),
-        ])
-        .current_dir(root)
-        .output()
-        .unwrap();
-    assert!(
-        lowered.status.success(),
-        "{}",
-        String::from_utf8_lossy(&lowered.stderr)
-    );
-    fs::write(scratch.join("program.json"), lowered.stdout).unwrap();
+    let lowered = lower_spec(&format!("testdata/{suite}/{suite}.spec.json"));
+    fs::write(scratch.join("program.json"), lowered).unwrap();
     let run = Command::new(env!("CARGO_BIN_EXE_tminus-verify"))
         .args(["--json", "report.json", "program.json"])
         .current_dir(&scratch)
@@ -220,4 +209,83 @@ fn reports_interface_summaries_and_recursion() {
         .find(|r| r["id"] == "Dispatch1_correct")
         .unwrap();
     assert_eq!(closed["conditional"], false);
+}
+
+#[test]
+fn witness_suite_reports_applied_contracts_and_dependent_values() {
+    let (_, rows) = suite_report("witness");
+    let contract = rows.iter().find(|r| r["id"] == "Contract_model").unwrap();
+    let model = &contract["obligations"][0]["model"];
+    assert_eq!(model["pre_x"], "7");
+    assert!(model.get("pre_unused").is_none());
+    let heap = rows.iter().find(|r| r["id"] == "Reachable_heap").unwrap();
+    assert!(
+        heap["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["model"]["pre_p.Value"].is_string())
+    );
+    assert_eq!(rows[0]["verdict"], "sat");
+    assert_eq!(rows[1]["verdict"], "unsat");
+    assert_eq!(
+        rows[1]["assumptions"][1]["target"],
+        "(example.org/dep.Reader).ReadValue"
+    );
+    assert_eq!(rows[1]["assumptions"][1]["predicate"], "(= result0 8)");
+}
+
+#[test]
+fn failing_obligations_report_their_witness() {
+    let (text, rows) = suite_report("quotient");
+    let model = &rows[1]["obligations"][1]["model"];
+    assert_eq!(model["pre_d"], "3");
+    assert_eq!(model["post_r"], "4");
+    assert!(text.contains("pre_d = 3"));
+    assert!(rows[1]["obligations"][0].get("model").is_none());
+    let (_, rows) = suite_report("boundaries");
+    let field = rows.iter().find(|r| r["id"] == "Field_sat").unwrap();
+    let observed = &field["obligations"][0]["model"];
+    assert!(observed["pre_r.Value"].is_string());
+    assert_eq!(observed["pre_r.Value"], observed["post_v"]);
+    let wrong = rows.iter().find(|r| r["id"] == "External_wrong").unwrap();
+    let model = wrong["obligations"][0]["model"].as_object().unwrap();
+    assert_eq!(
+        model["extern example.org/dep.Identity result0 at calls.go:5:35"],
+        "7"
+    );
+}
+
+fn lower_spec(spec: &str) -> Vec<u8> {
+    let lowered = Command::new("go")
+        .args(["run", "./cmd/tminus-lower", "-spec", spec])
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .output()
+        .unwrap();
+    assert!(
+        lowered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lowered.stderr)
+    );
+    lowered.stdout
+}
+
+#[test]
+fn abstract_pointer_error_uses_the_source_call_and_unused_contract_is_an_error() {
+    let mut p: Program =
+        serde_json::from_slice(&lower_spec("testdata/witness/diagnostics.spec.json")).unwrap();
+    p.specs[0].opaque.push("listPointer".into());
+    let err = vcgen::generate(&p, &p.specs[0]).unwrap_err().to_string();
+    assert!(
+        err.contains("lazy.go:46:") && err.contains("listPointer: symbolic pointer result"),
+        "{err}"
+    );
+    p.specs[1]
+        .contracts
+        .insert("listPointer".into(), vec!["true".into()]);
+    let err = vcgen::generate(&p, &p.specs[1]).unwrap_err().to_string();
+    assert!(
+        err.contains("ReadCount_wrong contracts[listPointer]: no predicate applied"),
+        "{err}"
+    );
 }
