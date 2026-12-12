@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+env:
+  # Verdicts depend on the solver, so CI pins the version the project is
+  # developed against rather than taking whatever the runner image ships.
+  Z3_VERSION: 5.1.0
+  Z3_PREFIX: /opt/z3
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # z3-sys finds the library through pkg-config, and the release archive
+      # carries no .pc file, so write one pointing at the extracted tree.
+      - name: Install Z3
+        run: |
+          archive="z3-${Z3_VERSION}-x64-glibc-2.39"
+          gh release download "z3-${Z3_VERSION}" --repo Z3Prover/z3 \
+            --pattern "${archive}.zip" --dir /tmp
+          unzip -q "/tmp/${archive}.zip" -d /tmp
+          sudo mv "/tmp/${archive}" "$Z3_PREFIX"
+          sudo mkdir -p "$Z3_PREFIX/lib/pkgconfig"
+          sudo tee "$Z3_PREFIX/lib/pkgconfig/z3.pc" >/dev/null <<EOF
+          prefix=$Z3_PREFIX
+          libdir=\${prefix}/bin
+          includedir=\${prefix}/include
+
+          Name: z3
+          Description: Z3 theorem prover
+          Version: $Z3_VERSION
+          Libs: -L\${libdir} -lz3
+          Cflags: -I\${includedir}
+          EOF
+          echo "PKG_CONFIG_PATH=$Z3_PREFIX/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$Z3_PREFIX/bin" >> "$GITHUB_ENV"
+          echo "$Z3_PREFIX/bin" >> "$GITHUB_PATH"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Report Z3 version
+        run: z3 --version
+
+      # Toolchain versions and the clippy and rustfmt components come from mise.toml.
+      - uses: jdx/mise-action@v2
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Only tracked sources: gitignored directories hold third-party fixtures.
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l $(git ls-files '*.go'))
+          if [ -n "$unformatted" ]; then
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: cargo fmt
+        run: cargo fmt --all --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # The Rust tests shell out to go, so both toolchains have to be present.
+      - name: go test
+        run: go test ./...
+
+      - name: cargo test
+        run: cargo test --workspace
