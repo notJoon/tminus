@@ -1,8 +1,8 @@
 //! Encoding of verification conditions into SMT-LIB2 text.
 
-use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
+use vcgen::ir::BindRole;
 
 use indexmap::IndexSet;
 use num_bigint::{BigInt, Sign};
@@ -33,7 +33,6 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
         functions: HashSet::new(),
         contracts: HashMap::new(),
         raw_bindings: BTreeMap::new(),
-        raw_symbols: vec![OnceCell::new(); vc.raws.len()],
         binding_defs: Vec::new(),
     };
 
@@ -62,8 +61,8 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
 
     let mut probes = IndexSet::new();
     let mut work = WitnessWork::default();
-    for (name, &term) in &state.raw_bindings {
-        if name.starts_with("pre_")
+    for (name, &(term, role)) in &state.raw_bindings {
+        if matches!(role, BindRole::Pre | BindRole::PreObserve)
             && !matches!(
                 state.term_at(term)?.op,
                 TermOp::Int(_) | TermOp::Bool(_) | TermOp::StringLiteral(_)
@@ -144,8 +143,7 @@ struct EncodeState<'a> {
     uses: HashMap<TermId, usize>,
     functions: HashSet<String>,
     contracts: HashMap<TermId, Vec<TermId>>,
-    raw_bindings: BTreeMap<String, TermId>,
-    raw_symbols: Vec<OnceCell<HashSet<&'a str>>>,
+    raw_bindings: BTreeMap<String, (TermId, BindRole)>,
     binding_defs: Vec<String>,
 }
 
@@ -181,12 +179,14 @@ impl<'a> EncodeState<'a> {
             if let TermOp::Raw(raw) = node.op {
                 let id = raw.0 as usize;
                 let raw = &self.vc.raws[id];
-                let symbols = self.raw_symbols[id].get_or_init(|| raw.symbols());
-                for (name, &arg) in raw.binds.iter().zip(&node.args) {
-                    if symbols.contains(name.as_str()) {
+                for (bind, &arg) in raw.binds.iter().zip(&node.args) {
+                    if bind.referenced {
                         pending.push(arg);
-                        if !raw.local_bindings && !name.starts_with("$str_") {
-                            names.insert(name.clone());
+                        if !matches!(
+                            bind.role,
+                            BindRole::Argument | BindRole::Result | BindRole::Literal
+                        ) {
+                            names.insert(bind.name.clone());
                         }
                     }
                 }
@@ -196,7 +196,7 @@ impl<'a> EncodeState<'a> {
         }
         let mut values = Vec::new();
         for name in names {
-            if let Some(&term) = self.raw_bindings.get(&name) {
+            if let Some(&(term, _)) = self.raw_bindings.get(&name) {
                 values.push(crate::WitnessValue {
                     name,
                     probe: probes
@@ -405,12 +405,9 @@ impl<'a> EncodeState<'a> {
             TermOp::Raw(raw_id) => {
                 let expr = self.encode_raw(*raw_id, &term.args)?;
                 let raw = &self.vc.raws[raw_id.0 as usize];
-                if raw.local_bindings {
-                    let symbols = self.raw_symbols[raw_id.0 as usize].get_or_init(|| raw.symbols());
-                    for (name, arg) in raw.binds.iter().zip(&term.args) {
-                        if name.starts_with("result") && symbols.contains(name.as_str()) {
-                            self.contracts.entry(*arg).or_default().push(id);
-                        }
+                for (bind, arg) in raw.binds.iter().zip(&term.args) {
+                    if bind.role == BindRole::Result && bind.referenced {
+                        self.contracts.entry(*arg).or_default().push(id);
                     }
                 }
                 expr
@@ -484,21 +481,22 @@ impl<'a> EncodeState<'a> {
         }
 
         let mut locals = String::new();
-        for (name, (arg_id, sort, expr)) in raw.binds.iter().zip(encoded_binds) {
+        for (bind, (arg_id, sort, expr)) in raw.binds.iter().zip(encoded_binds) {
+            let name = &bind.name;
             if !is_valid_smt_ident(name) {
                 return Err(EncodeError::InvalidBindingName(name.clone()));
             }
-            if raw.local_bindings {
+            if matches!(bind.role, BindRole::Argument | BindRole::Result) {
                 write!(locals, "({name} {expr})").unwrap();
                 continue;
             }
             match self.raw_bindings.get(name) {
-                Some(&prev) if prev == arg_id => {}
+                Some(&(prev, role)) if prev == arg_id && role == bind.role => {}
                 Some(_) => {
                     return Err(EncodeError::ConflictingBinding { name: name.clone() });
                 }
                 None => {
-                    self.raw_bindings.insert(name.clone(), arg_id);
+                    self.raw_bindings.insert(name.clone(), (arg_id, bind.role));
                     self.binding_defs
                         .push(format!("(define-fun {name} () {sort} {expr})"));
                 }
@@ -693,11 +691,54 @@ mod tests {
 
     fn raw(text: &str, bind: &str) -> RawSmt {
         RawSmt {
-            local_bindings: false,
             text: text.into(),
-            binds: vec![bind.into()],
+            binds: vec![vcgen::RawBind {
+                name: bind.into(),
+                role: BindRole::Post,
+                referenced: true,
+            }],
             origin: dummy_origin(),
         }
+    }
+
+    #[test]
+    fn model_binding_visibility_uses_roles() {
+        let mut terms = TermTable::new();
+        let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+        let snapshot = intern(&mut terms, TermOp::Var("snapshot".into()), Ty::Str, vec![]);
+        let literal = intern(
+            &mut terms,
+            TermOp::StringLiteral("61".into()),
+            Ty::Str,
+            vec![],
+        );
+        let r = intern(
+            &mut terms,
+            TermOp::Raw(RawId(0)),
+            Ty::Bool,
+            vec![snapshot, literal],
+        );
+        let mut predicate = raw("(= $str_snapshot user_literal)", "$str_snapshot");
+        predicate.binds[0].role = BindRole::Snapshot;
+        predicate.binds.push(vcgen::RawBind {
+            name: "user_literal".into(),
+            role: BindRole::Literal,
+            referenced: true,
+        });
+        let vc = VerificationConditions {
+            model_values: vec![],
+            call_assumptions: vec![],
+            spec: "roles".into(),
+            smt_defs: vec![],
+            terms,
+            raws: vec![predicate],
+            assumptions: vec![],
+            obligations: vec![post(guard, r)],
+        };
+        let query = encode(&vc, CFG).unwrap();
+        let values = &query.witnesses[0].values;
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0].name, "$str_snapshot");
     }
 
     #[test]

@@ -3,12 +3,14 @@
 use num_bigint::BigInt;
 use std::collections::{HashMap, HashSet};
 
-use crate::ir::{self, CalleeKind, Func, FuncId, Op, Operand, Place, Program, Stmt, Type, TypeId};
+use crate::ir::{
+    self, BindRole, CalleeKind, Func, FuncId, Op, Operand, Place, Program, Stmt, Type, TypeId,
+};
 use crate::state::{Frame, Object, ObjectData, SliceHeader, Storage, Val};
 use crate::term::{self, TermId, TermOp, TermTable, Ty, int_range};
 use crate::{
-    Assumption, CallAssumption, Obligation, ObligationKind, Origin, RawId, RawSmt, VcError,
-    VerificationConditions,
+    Assumption, CallAssumption, Obligation, ObligationKind, Origin, RawBind, RawId, RawSmt,
+    VcError, VerificationConditions,
 };
 
 /// Generates verification conditions by symbolically executing the harness of `spec`.
@@ -29,7 +31,7 @@ fn generate_on_stack(
     program: &Program,
     spec: &ir::Spec,
 ) -> Result<VerificationConditions, VcError> {
-    if program.version != 1 {
+    if program.version != 2 {
         return Err(VcError::UnsupportedVersion(program.version));
     }
     if !program.globals.is_empty() || !program.init_funcs.is_empty() {
@@ -420,13 +422,15 @@ impl<'a> Executor<'a> {
             )));
         }
         match stmt {
-            Stmt::Assign { dst, src, origin } => {
+            Stmt::Assign {
+                dst,
+                src,
+                decl_init,
+                ..
+            } => {
                 let val = self.eval_operand(frame, src)?;
                 if frame.func == self.harness
-                    && origin
-                        .spec
-                        .as_ref()
-                        .is_some_and(|p| p.field.starts_with("decls["))
+                    && *decl_init
                     && let Place::Local { local } = dst
                 {
                     let decl = at(&func.locals, local.0, "LocalId")?;
@@ -656,17 +660,13 @@ impl<'a> Executor<'a> {
                     else {
                         return Err(VcError::InvalidIr("expected interface receiver".into()));
                     };
-                    let method =
-                        methods
-                            .get(callee.method.ok_or_else(|| {
-                                VcError::InvalidIr("missing interface method".into())
-                            })?)
-                            .ok_or_else(|| VcError::InvalidIr("unknown interface method".into()))?;
-                    if method.signature_omitted {
-                        return Err(VcError::InvalidIr(
-                            "interface call requires a lowered method signature".into(),
-                        ));
-                    }
+                    let index = callee
+                        .method
+                        .ok_or_else(|| VcError::InvalidIr("missing interface method".into()))?;
+                    let method = methods
+                        .iter()
+                        .find(|m| m.index == index)
+                        .ok_or_else(|| VcError::InvalidIr("unknown interface method".into()))?;
                     if args.len() != method.params.len() + 1 || dsts.len() != method.results.len() {
                         return Err(VcError::InvalidIr("interface method arity".into()));
                     }
@@ -781,9 +781,15 @@ impl<'a> Executor<'a> {
 
                 let raw_id = RawId(self.raws.len() as u32);
                 self.raws.push(RawSmt {
-                    local_bindings: false,
                     text: text.clone(),
-                    binds: binds.iter().map(|b| b.name.clone()).collect(),
+                    binds: binds
+                        .iter()
+                        .map(|b| RawBind {
+                            name: b.name.clone(),
+                            role: b.role,
+                            referenced: b.referenced,
+                        })
+                        .collect(),
                     origin: to_origin(frame, origin),
                 });
                 let tid = self.intern(TermOp::Raw(raw_id), dst_ty, bind_terms);
@@ -1148,26 +1154,36 @@ impl<'a> Executor<'a> {
         if let Some(predicates) = self.spec.contracts.get(name) {
             let mut names = Vec::new();
             let mut terms = Vec::new();
-            let symbols = crate::predicate_symbols(predicates);
-            let mut bind = |name: String, operand: &Operand| -> Result<(), VcError> {
-                if symbols.contains(name.as_str()) {
+            let symbols: HashSet<_> = predicates.iter().flat_map(|p| p.symbols.iter()).collect();
+            let mut bind = |role, name: String, operand: &Operand| -> Result<(), VcError> {
+                if symbols.contains(&name) {
                     terms.push(self.binding(frame, operand, &name)?);
-                    names.push(name);
+                    names.push((role, name));
                 }
                 Ok(())
             };
             for (i, arg) in args.iter().enumerate() {
-                bind(format!("arg{i}"), arg)?;
+                bind(BindRole::Argument, format!("arg{i}"), arg)?;
             }
             for (i, dst) in dsts.iter().enumerate() {
-                bind(format!("result{i}"), &Operand::Value { id: *dst })?;
+                bind(
+                    BindRole::Result,
+                    format!("result{i}"),
+                    &Operand::Value { id: *dst },
+                )?;
             }
-            for text in predicates {
+            for p in predicates {
                 let raw = RawId(self.raws.len() as u32);
                 self.raws.push(RawSmt {
-                    local_bindings: true,
-                    text: text.clone(),
-                    binds: names.clone(),
+                    text: p.text.clone(),
+                    binds: names
+                        .iter()
+                        .map(|(role, name)| RawBind {
+                            name: name.clone(),
+                            role: *role,
+                            referenced: p.symbols.contains(name),
+                        })
+                        .collect(),
                     origin: site.clone(),
                 });
                 let term = self.intern(TermOp::Raw(raw), Ty::Bool, terms.clone());
@@ -1176,7 +1192,7 @@ impl<'a> Executor<'a> {
                     term,
                     origin: site.clone(),
                 });
-                self.record_call_assumption(location, "contract", name, Some(text), None, &site);
+                self.record_call_assumption(location, "contract", name, Some(&p.text), None, &site);
             }
         }
         Ok(())

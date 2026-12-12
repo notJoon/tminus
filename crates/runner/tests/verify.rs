@@ -16,7 +16,7 @@ fn tminus_verify_cli_outputs_and_rejections() {
     let json_out = std::env::temp_dir().join(format!("tminus-verify-report-{pid}.json"));
 
     // Reject program with no specs.
-    let empty_prog = r#"{"version":1,"files":[],"types":[],"funcs":[{"name":"global_init","params":null,"results":null,"locals":null,"values":null,"labels":0,"body":null}],"globals":null,"global_init":0,"init_funcs":null,"specs":[]}"#;
+    let empty_prog = r#"{"version":2,"files":[],"types":[],"funcs":[{"name":"global_init","params":null,"results":null,"locals":null,"values":null,"labels":0,"body":null}],"globals":null,"global_init":0,"init_funcs":null,"specs":[]}"#;
     fs::write(&scratch, empty_prog).unwrap();
     let empty = Command::new(bin).arg(&scratch).output().unwrap();
     assert_eq!(empty.status.code(), Some(1));
@@ -326,9 +326,13 @@ fn abstract_pointer_error_uses_the_source_call_and_unused_contract_is_an_error()
         err.contains("lazy.go:46:") && err.contains("listPointer: symbolic pointer result"),
         "{err}"
     );
-    p.specs[1]
-        .contracts
-        .insert("listPointer".into(), vec!["true".into()]);
+    p.specs[1].contracts.insert(
+        "listPointer".into(),
+        vec![vcgen::ir::Predicate {
+            text: "true".into(),
+            symbols: Default::default(),
+        }],
+    );
     let err = vcgen::generate(&p, &p.specs[1]).unwrap_err().to_string();
     assert!(
         err.contains("ReadCount_wrong contracts[listPointer]: no predicate applied"),
@@ -349,7 +353,7 @@ fn abstract_interface_pointer_error_uses_the_source_call() {
 }
 
 #[test]
-fn shared_dispatch_preserves_call_sites_and_requires_a_signature() {
+fn shared_dispatch_preserves_call_sites_and_requires_a_selected_method() {
     let mut p: Program =
         serde_json::from_slice(&lower_spec("testdata/interfaces/interfaces.spec.json")).unwrap();
     let spec = p
@@ -368,16 +372,26 @@ fn shared_dispatch_preserves_call_sites_and_requires_a_signature() {
     assert_eq!(score.origin.span.unwrap().line, 36);
     for ty in &mut p.types {
         if let vcgen::ir::Type::Interface { methods, .. } = ty {
-            for method in methods.iter_mut().filter(|m| m.name == "Score") {
-                method.signature_omitted = true;
-                method.params.clear();
-                method.results.clear();
-            }
+            methods.clear();
         }
     }
     let err = vcgen::generate(&p, spec).unwrap_err();
     assert!(
-        matches!(err,vcgen::VcError::InvalidIr(ref reason) if reason.contains("lowered method signature")),
+        matches!(err,vcgen::VcError::InvalidIr(ref reason) if reason.contains("unknown interface method")),
         "{err}"
     );
+}
+
+#[test]
+fn declaration_model_ignores_assignment_location_label() {
+    let mut p: Program =
+        serde_json::from_slice(&lower_spec("testdata/witness/witness.spec.json")).unwrap();
+    let spec = p.specs.iter().find(|s| s.id == "Summary_free").unwrap();
+    for stmt in &mut p.funcs[spec.harness.0 as usize].body {
+        if let vcgen::ir::Stmt::Assign { origin, .. } = stmt {
+            origin.spec.as_mut().unwrap().field = "input".into();
+        }
+    }
+    let vc = vcgen::generate(&p, spec).unwrap();
+    assert!(vc.model_values.iter().any(|v| v.name == "pre_r (type tag)"));
 }

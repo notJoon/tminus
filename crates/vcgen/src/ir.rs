@@ -88,13 +88,20 @@ pub struct Origin {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct Predicate {
+    pub text: String,
+    #[serde(deserialize_with = "null_as_empty")]
+    pub symbols: std::collections::BTreeSet<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct Spec {
     #[serde(default)]
     pub opaque: Vec<String>,
     #[serde(default)]
     pub opaque_function: Vec<String>,
     #[serde(default)]
-    pub contracts: BTreeMap<String, Vec<String>>,
+    pub contracts: BTreeMap<String, Vec<Predicate>>,
     pub recursion_depth: Option<usize>,
     #[serde(default)]
     pub allow_panic: bool,
@@ -188,8 +195,7 @@ pub struct Field {
 
 #[derive(Debug, Deserialize)]
 pub struct IfaceMethod {
-    #[serde(default)]
-    pub signature_omitted: bool,
+    pub index: usize,
     pub name: String,
     #[serde(deserialize_with = "null_as_empty")]
     pub params: Vec<TypeId>,
@@ -237,6 +243,8 @@ pub type Block = Vec<Stmt>;
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Stmt {
     Assign {
+        #[serde(default)]
+        decl_init: bool,
         #[serde(flatten)]
         origin: Origin,
         dst: Place,
@@ -358,8 +366,26 @@ pub enum Stmt {
     },
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BindRole {
+    Pre,
+    Post,
+    Snapshot,
+    PreObserve,
+    Observe,
+    Literal,
+    #[serde(skip)]
+    Argument,
+    #[serde(skip)]
+    Result,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Bind {
+    pub role: BindRole,
+    #[serde(default)]
+    pub referenced: bool,
     pub name: String,
     pub val: Operand,
 }

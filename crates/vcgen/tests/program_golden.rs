@@ -26,6 +26,7 @@ fn reads_go_program() {
                     int: Some(wide),
                     ..
                 },
+            ..
         },
         Stmt::Load { .. },
         Stmt::AddrOf {

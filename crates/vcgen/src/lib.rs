@@ -103,25 +103,16 @@ pub struct Origin {
 /// A raw SMT escape. Raw terms take the bound terms as args in `binds` order.
 #[derive(Debug)]
 pub struct RawSmt {
-    pub local_bindings: bool,
     pub text: String,
-    pub binds: Vec<String>,
+    pub binds: Vec<RawBind>,
     pub origin: Origin,
 }
 
-// Keep token boundaries in sync with symbols in internal/lower/spec.go.
-fn predicate_symbols(predicates: &[String]) -> std::collections::HashSet<&str> {
-    predicates
-        .iter()
-        .flat_map(|p| p.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '|')))
-        .filter(|s| !s.is_empty())
-        .collect()
-}
-
-impl RawSmt {
-    pub fn symbols(&self) -> std::collections::HashSet<&str> {
-        predicate_symbols(std::slice::from_ref(&self.text))
-    }
+#[derive(Debug)]
+pub struct RawBind {
+    pub name: String,
+    pub role: ir::BindRole,
+    pub referenced: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
