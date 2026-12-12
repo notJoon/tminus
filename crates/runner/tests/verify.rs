@@ -30,6 +30,38 @@ fn tminus_verify_cli_outputs_and_rejections() {
     assert_eq!(dup.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&dup.stderr).contains("duplicate spec id Quotient_d3_is_4"));
 
+    // File input bypasses the Go IR checker.
+    let mut cyclic: serde_json::Value = serde_json::from_str(QUOTIENT_GOLDEN).unwrap();
+    let types = cyclic["types"].as_array_mut().unwrap();
+    let id = types.len();
+    types.push(serde_json::json!({"kind":"interface", "methods":[], "implementors":[id]}));
+    fs::write(&scratch, cyclic.to_string()).unwrap();
+    let rejected = Command::new(bin).arg(&scratch).output().unwrap();
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains(&format!(
+        "types[{id}].implementors[0]: type {id} must be concrete"
+    )));
+
+    // A solver diagnostic reaches stderr and the structured report.
+    let invalid = QUOTIENT_GOLDEN.replacen("(= post_r 4)", "(= post_r unknown_result)", 1);
+    fs::write(&scratch, invalid).unwrap();
+    let failed = Command::new(bin)
+        .arg("--json")
+        .arg(&json_out)
+        .arg(&scratch)
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(&json_out).unwrap()).unwrap();
+    let row = &report[0];
+    assert_eq!(row["verdict"], "error");
+    assert_eq!(row["error"]["stage"], "solver");
+    let reason = row["error"]["message"].as_str().unwrap();
+    assert!(reason.contains("unknown_result"), "{reason}");
+    assert!(
+        String::from_utf8_lossy(&failed.stderr).contains(&format!("Quotient_d3_is_4: {reason}"))
+    );
+
     // Fail with exit code 1 on verdict mismatch.
     let flipped = EXCHANGE_GOLDEN.replacen("\"expect\": \"sat\"", "\"expect\": \"unsat\"", 1);
     fs::write(&scratch, flipped).unwrap();
@@ -286,6 +318,18 @@ fn abstract_pointer_error_uses_the_source_call_and_unused_contract_is_an_error()
     let err = vcgen::generate(&p, &p.specs[1]).unwrap_err().to_string();
     assert!(
         err.contains("ReadCount_wrong contracts[listPointer]: no predicate applied"),
+        "{err}"
+    );
+}
+
+#[test]
+fn abstract_interface_pointer_error_uses_the_source_call() {
+    let mut p: Program =
+        serde_json::from_slice(&lower_spec("testdata/interfaces/abstract.spec.json")).unwrap();
+    p.specs[0].opaque.push("linkResult".into());
+    let err = vcgen::generate(&p, &p.specs[0]).unwrap_err().to_string();
+    assert!(
+        err.contains("interfaces.go:106:11: opaque linkResult: symbolic pointer result"),
         "{err}"
     );
 }

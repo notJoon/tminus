@@ -105,14 +105,34 @@ enum CallLocation<'a> {
     Statement(FuncId, ir::StmtId),
 }
 
-struct InterfaceBox {
+#[derive(Clone, Copy)]
+struct AbstractCall<'a> {
+    kind: &'static str,
+    name: &'a str,
+}
+
+impl AbstractCall<'_> {
+    fn error_at(self, err: VcError, origin: &Origin, files: &[ir::File]) -> VcError {
+        match err {
+            VcError::Unsupported(reason) => VcError::Unsupported(format!(
+                "{}: {} {}: {reason}",
+                origin.location(files),
+                self.kind,
+                self.name
+            )),
+            other => other,
+        }
+    }
+}
+
+struct InterfaceBox<'a> {
     model_label: Option<(String, TermId)>,
-    origin: Option<Origin>,
+    origin: Option<(Origin, Option<AbstractCall<'a>>)>,
     values: HashMap<TypeId, Val>,
 }
 
 struct Executor<'a> {
-    boxes: Vec<InterfaceBox>,
+    boxes: Vec<InterfaceBox<'a>>,
     program: &'a Program,
     spec: &'a ir::Spec,
     storage: Storage,
@@ -684,7 +704,7 @@ impl<'a> Executor<'a> {
                 if matches!(source_ty, Type::Pointer { .. }) {
                     return Err(VcError::Unsupported("symbolic pointer".into()));
                 }
-                let val = self.choose(id, to_origin(frame.func, origin), false)?;
+                let val = self.choose(id, to_origin(frame.func, origin), None)?;
                 set_value(frame, *dst, val)
             }
 
@@ -1027,20 +1047,15 @@ impl<'a> Executor<'a> {
                     })?;
             }
         }
+        let call = AbstractCall { kind, name };
         let mut index = 0;
         self.bind_results(frame, dsts, active, |exec, id| {
             let value = if kind == "opaque_function" {
                 exec.function_result(id, &site, &format!("$opaque.{}.{index}", target.0), &inputs)
             } else {
-                exec.choose(id, site.clone(), true)
+                exec.choose(id, site.clone(), Some(call))
             }
-            .map_err(|err| match err {
-                VcError::Unsupported(reason) => VcError::Unsupported(format!(
-                    "{}: {kind} {name}: {reason}",
-                    site.location(&exec.program.files)
-                )),
-                other => other,
-            })?;
+            .map_err(|err| call.error_at(err, &site, &exec.program.files))?;
             let label = format!("{kind} {name} result{index}");
             exec.record_value(
                 &label,
@@ -1374,9 +1389,11 @@ impl<'a> Executor<'a> {
             }
             let value = if let Some(value) = self.boxes[i].values.get(&ty) {
                 value.clone()
-            } else if let Some(origin) = self.boxes[i].origin.clone() {
-                let value = if let Type::Pointer { elem } = underlying(self.program, ty)? {
-                    let data = self.choose(*elem, origin.clone(), false)?;
+            } else if let Some((origin, call)) = self.boxes[i].origin.clone() {
+                let value = if call.is_none()
+                    && let Type::Pointer { elem } = underlying(self.program, ty)?
+                {
+                    let data = self.choose(*elem, origin.clone(), None)?;
                     self.storage.objects.push(Object {
                         ty: *elem,
                         data: ObjectData::Owned(data),
@@ -1391,7 +1408,11 @@ impl<'a> Executor<'a> {
                     }
                     Val::Ptr(ptr)
                 } else {
-                    self.choose(ty, origin, false)?
+                    self.choose(ty, origin.clone(), call)
+                        .map_err(|err| match call {
+                            Some(call) => call.error_at(err, &origin, &self.program.files),
+                            None => err,
+                        })?
                 };
                 if let Some((name, active)) = self.boxes[i].model_label.clone() {
                     self.record_value(&format!("{name} (payload)"), "", active, ty, &value)?;
@@ -1412,7 +1433,12 @@ impl<'a> Executor<'a> {
         self.intern(TermOp::Var(sym), ty, vec![])
     }
 
-    fn choose(&mut self, id: TypeId, origin: Origin, havoc: bool) -> Result<Val, VcError> {
+    fn choose(
+        &mut self,
+        id: TypeId,
+        origin: Origin,
+        havoc: Option<AbstractCall<'a>>,
+    ) -> Result<Val, VcError> {
         let source_ty = underlying(self.program, id)?;
         match source_ty {
             Type::Interface { implementors, .. } => {
@@ -1440,7 +1466,7 @@ impl<'a> Executor<'a> {
                 };
                 self.boxes.push(InterfaceBox {
                     model_label: None,
-                    origin: Some(origin),
+                    origin: Some((origin, havoc)),
                     values: HashMap::new(),
                 });
                 return Ok(Val::Iface {
@@ -1456,7 +1482,7 @@ impl<'a> Executor<'a> {
                         .collect::<Result<_, _>>()?,
                 ));
             }
-            Type::Pointer { .. } if havoc => {
+            Type::Pointer { .. } if havoc.is_some() => {
                 return Err(VcError::Unsupported("symbolic pointer result".into()));
             }
             Type::Pointer { .. } => return self.zero_val(id),

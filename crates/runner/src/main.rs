@@ -190,8 +190,17 @@ fn verify_spec(
                 Ok(query) => {
                     let outcome = run(&query, spec.expect, timeout);
                     result.verdict = verdict_label(&outcome.verdict);
-                    if matches!(outcome.verdict, Verdict::Timeout | Verdict::Unknown(_)) {
-                        result.model_unavailable = Some(result.verdict.clone());
+                    match outcome.verdict {
+                        Verdict::Error(reason) => {
+                            result.error = Some(BuildError {
+                                stage: "solver".into(),
+                                message: reason,
+                            })
+                        }
+                        Verdict::Timeout | Verdict::Unknown(_) => {
+                            result.model_unavailable = Some(result.verdict.clone());
+                        }
+                        _ => {}
                     }
                     models = outcome.models;
                     included = outcome.obligations;
@@ -268,6 +277,6 @@ fn verdict_label(v: &Verdict) -> String {
         Verdict::Unsat => "unsat".into(),
         Verdict::Timeout => "timeout".into(),
         Verdict::Unknown(r) => format!("unknown({r})"),
-        Verdict::Error(e) => format!("error({e})"),
+        Verdict::Error(_) => "error".into(),
     }
 }

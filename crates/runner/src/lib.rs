@@ -412,6 +412,16 @@ mod tests {
         assert_eq!(outcome.verdict, Verdict::Unsat);
         assert!(outcome.raw_smt);
 
+        let missing_witness = SmtQuery {
+            body: "(assert true)".into(),
+            probes: vec!["true".into()],
+            ..ok_query
+        };
+        assert_eq!(
+            run(&missing_witness, Expect::Sat, TEST_TIMEOUT).verdict,
+            Verdict::Error("spec swap_ok: sat model has no failing obligation".into())
+        );
+
         let restricted_query = SmtQuery {
             witnesses: vec![],
             probes: vec![],

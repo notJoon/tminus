@@ -22,7 +22,7 @@ pub struct Program {
     pub version: u32,
     #[serde(deserialize_with = "null_as_empty")]
     pub files: Vec<File>,
-    #[serde(deserialize_with = "null_as_empty")]
+    #[serde(deserialize_with = "read_types")]
     pub types: Vec<Type>,
     #[serde(deserialize_with = "null_as_empty")]
     pub funcs: Vec<Func>,
@@ -33,6 +33,41 @@ pub struct Program {
     pub init_funcs: Vec<FuncId>,
     #[serde(deserialize_with = "null_as_empty")]
     pub specs: Vec<Spec>,
+}
+
+fn read_types<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Type>, D::Error> {
+    let types: Vec<Type> = null_as_empty(deserializer)?;
+    for (i, ty) in types.iter().enumerate() {
+        let Type::Interface {
+            implementors,
+            known_matches,
+            ..
+        } = ty
+        else {
+            continue;
+        };
+        for (field, ids) in [
+            ("implementors", implementors),
+            ("known_matches", known_matches),
+        ] {
+            for (j, id) in ids.iter().enumerate() {
+                let candidate = match types.get(id.0 as usize) {
+                    Some(Type::Named { underlying, .. }) => types.get(underlying.0 as usize),
+                    other => other,
+                };
+                if matches!(
+                    candidate,
+                    None | Some(Type::Interface { .. } | Type::Named { .. })
+                ) {
+                    return Err(serde::de::Error::custom(format!(
+                        "types[{i}].{field}[{j}]: type {} must be concrete",
+                        id.0
+                    )));
+                }
+            }
+        }
+    }
+    Ok(types)
 }
 
 #[derive(Debug, Deserialize)]
