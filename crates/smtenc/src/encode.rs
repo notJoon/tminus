@@ -313,9 +313,14 @@ impl<'a> EncodeState<'a> {
             encoded_binds.push((arg_id, sort, expr));
         }
 
+        let mut locals = String::new();
         for (name, (arg_id, sort, expr)) in raw.binds.iter().zip(encoded_binds) {
             if !is_valid_smt_ident(name) {
                 return Err(EncodeError::InvalidBindingName(name.clone()));
+            }
+            if raw.local_bindings {
+                write!(locals, "({name} {expr})").unwrap();
+                continue;
             }
             match self.raw_bindings.get(name) {
                 Some(&prev) if prev == arg_id => {}
@@ -329,7 +334,11 @@ impl<'a> EncodeState<'a> {
                 }
             }
         }
-        Ok(raw.text.clone())
+        if locals.is_empty() {
+            Ok(raw.text.clone())
+        } else {
+            Ok(format!("(let ({locals}) {})", raw.text))
+        }
     }
 }
 
@@ -496,6 +505,7 @@ mod tests {
 
     fn raw(text: &str, bind: &str) -> RawSmt {
         RawSmt {
+            local_bindings: false,
             text: text.into(),
             binds: vec![bind.into()],
             origin: dummy_origin(),
@@ -512,6 +522,7 @@ mod tests {
         let r1 = intern(&mut terms, TermOp::Raw(RawId(1)), Ty::Bool, vec![t_two]);
 
         let vc = VerificationConditions {
+            call_assumptions: vec![],
             smt_defs: vec![],
             spec: "conflict".into(),
             terms,
@@ -547,6 +558,7 @@ mod tests {
             let eq = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![res, want]);
 
             let vc = VerificationConditions {
+                call_assumptions: vec![],
                 smt_defs: vec![],
                 spec: format!("{op:?}_{lhs}_{rhs}"),
                 terms,
@@ -581,6 +593,7 @@ mod tests {
         }
         let pred = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![value, one]);
         let vc = VerificationConditions {
+            call_assumptions: vec![],
             spec: "shared".into(),
             terms,
             smt_defs: vec![],
@@ -605,6 +618,7 @@ mod tests {
             let pred = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![result, zero]);
             let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
             let vc = VerificationConditions {
+                call_assumptions: vec![],
                 smt_defs: vec![],
                 spec: "nested".into(),
                 terms,
@@ -633,6 +647,7 @@ mod tests {
         };
 
         let vc = VerificationConditions {
+            call_assumptions: vec![],
             smt_defs: vec![],
             spec: "unchecked".into(),
             terms,

@@ -2,6 +2,10 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
 pub struct SpecResult {
+    #[serde(default)]
+    pub assumptions: Vec<ReportedAssumption>,
+    #[serde(default)]
+    pub conditional_unsat: bool,
     pub id: String,
     pub expect: String,
     pub verdict: String,
@@ -24,4 +28,13 @@ pub struct ReportedObligation {
 pub struct BuildError {
     pub stage: String,
     pub message: String,
+}
+
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportedAssumption {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub predicate: Option<String>,
+    pub kind: String,
+    pub target: String,
+    pub location: String,
 }

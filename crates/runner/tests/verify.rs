@@ -99,3 +99,73 @@ fn tminus_verify_cli_outputs_and_rejections() {
             }))
     );
 }
+
+#[test]
+fn reports_assumptions_only_at_executed_call_sites() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scratch = std::env::temp_dir().join(format!("tminus-boundaries-{}", std::process::id()));
+    fs::create_dir_all(&scratch).unwrap();
+    let lowered = Command::new("go")
+        .args([
+            "run",
+            "./cmd/tminus-lower",
+            "-spec",
+            "testdata/boundaries/boundaries.spec.json",
+        ])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        lowered.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lowered.stderr)
+    );
+    fs::write(scratch.join("program.json"), lowered.stdout).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_tminus-verify"))
+        .args(["--json", "report.json", "program.json"])
+        .current_dir(&scratch)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert!(text.contains("unsat under assumptions"));
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(scratch.join("report.json")).unwrap()).unwrap();
+    fs::remove_dir_all(scratch).unwrap();
+    let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    for id in [
+        "Inside",
+        "Mutual_inside",
+        "Skipped_opaque",
+        "Concrete_inline",
+        "Field_unsat",
+    ] {
+        assert_eq!(row(id)["assumptions"], serde_json::json!([]), "{id}");
+        assert_eq!(row(id)["conditional_unsat"], false);
+    }
+    for (id, kind, target) in [
+        ("External_contract", "extern", "example.org/dep.Identity"),
+        ("Opaque_contract", "opaque", "Hidden"),
+        ("Cut_contract", "recursion_cutoff", "CountDown"),
+    ] {
+        let r = row(id);
+        assert_eq!(r["conditional_unsat"], true);
+        let sites = r["assumptions"].as_array().unwrap();
+        assert_eq!(sites.len(), 2);
+        assert_eq!(sites[0]["kind"], kind);
+        assert_eq!(sites[0]["target"], target);
+        assert!(
+            sites[0]["location"]
+                .as_str()
+                .unwrap()
+                .starts_with("calls.go:")
+        );
+        assert_eq!(sites[1]["location"], sites[0]["location"]);
+        assert_eq!(sites[1]["kind"], "contract");
+        assert!(sites[1]["predicate"].is_string());
+    }
+}

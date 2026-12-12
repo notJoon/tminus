@@ -6,7 +6,8 @@ use crate::ir::{self, CalleeKind, Func, FuncId, Op, Operand, Place, Program, Stm
 use crate::state::{Frame, Object, ObjectData, SliceHeader, Storage, Val};
 use crate::term::{self, TermId, TermOp, TermTable, Ty, int_range};
 use crate::{
-    Assumption, Obligation, ObligationKind, Origin, RawId, RawSmt, VcError, VerificationConditions,
+    Assumption, CallAssumption, Obligation, ObligationKind, Origin, RawId, RawSmt, VcError,
+    VerificationConditions,
 };
 
 /// Generates verification conditions by symbolically executing the harness of `spec`.
@@ -36,6 +37,7 @@ pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationCondit
         assumptions: Vec::new(),
         obligations: Vec::new(),
         call_stack: Vec::new(),
+        call_assumptions: Vec::new(),
         choose_count: 0,
         explicit_panic: false_term,
         true_term,
@@ -53,6 +55,7 @@ pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationCondit
     Ok(VerificationConditions {
         spec: spec.id.clone(),
         smt_defs: spec.smt_defs.iter().map(|d| d.text.clone()).collect(),
+        call_assumptions: exec.call_assumptions,
         terms: exec.terms,
         raws: exec.raws,
         assumptions: exec.assumptions,
@@ -71,6 +74,7 @@ struct Executor<'a> {
     assumptions: Vec<Assumption>,
     obligations: Vec<Obligation>,
     call_stack: Vec<FuncId>,
+    call_assumptions: Vec<CallAssumption>,
     choose_count: u32,
     explicit_panic: TermId,
     true_term: TermId,
@@ -147,9 +151,6 @@ impl<'a> Executor<'a> {
         args: Vec<Val>,
         path: TermId,
     ) -> Result<(Vec<Val>, TermId), VcError> {
-        if self.call_stack.contains(&func_id) {
-            return Err(VcError::Unsupported("recursive function call".into()));
-        }
         let program = self.program;
         let func = at(&program.funcs, func_id.0, "FuncId")?;
         if args.len() != func.params.len() {
@@ -434,6 +435,30 @@ impl<'a> Executor<'a> {
                     }
                     return Ok(());
                 }
+                let boundary = match callee.kind {
+                    CalleeKind::Extern => Some(("extern", callee.name.as_str())),
+                    CalleeKind::Func => {
+                        let target = at(&self.program.funcs, callee.func.0, "FuncId")?;
+                        if self.spec.opaque.contains(&target.name) {
+                            Some(("opaque", target.name.as_str()))
+                        } else if self
+                            .call_stack
+                            .iter()
+                            .filter(|&&id| id == callee.func)
+                            .count()
+                            > self.spec.recursion_depth.unwrap_or(2)
+                        {
+                            Some(("recursion_cutoff", target.name.as_str()))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(boundary) = boundary {
+                    let site = to_origin(frame.func, origin);
+                    return self.abstract_call(frame, args, dsts, boundary, site, active);
+                }
                 if callee.kind != CalleeKind::Func {
                     return Err(VcError::Unsupported(format!(
                         "callee kind {:?}",
@@ -442,7 +467,15 @@ impl<'a> Executor<'a> {
                 }
                 // The harness calls the first source function at depth zero.
                 const MAX_INLINE_DEPTH: usize = 12;
-                if self.call_stack.len().saturating_sub(1) > MAX_INLINE_DEPTH {
+                if self.call_stack.len() > MAX_INLINE_DEPTH + 1
+                    && self
+                        .call_stack
+                        .iter()
+                        .collect::<std::collections::HashSet<_>>()
+                        .len()
+                        .saturating_sub(1)
+                        > MAX_INLINE_DEPTH
+                {
                     let location = if let Some(span) = origin.span {
                         let file = at(&self.program.files, span.file.0, "file")?;
                         format!("{}:{}:{}", file.path, span.line, span.col)
@@ -457,7 +490,25 @@ impl<'a> Executor<'a> {
                     .iter()
                     .map(|arg| self.eval_operand(frame, arg))
                     .collect::<Result<Vec<_>, _>>()?;
-                let (results, panicked) = self.run_func(callee.func, arg_vals, active)?;
+                // Each segment has its own native stack. Only recursive paths can
+                // grow past the ordinary inlining limit.
+                let (results, panicked) =
+                    if self.call_stack.len().is_multiple_of(MAX_INLINE_DEPTH + 2) {
+                        std::thread::scope(|scope| {
+                            let worker = std::thread::Builder::new()
+                                .spawn_scoped(scope, || {
+                                    self.run_func(callee.func, arg_vals, active)
+                                })
+                                .map_err(|e| {
+                                    VcError::Unsupported(format!("allocate recursion stack: {e}"))
+                                })?;
+                            worker
+                                .join()
+                                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                        })?
+                    } else {
+                        self.run_func(callee.func, arg_vals, active)?
+                    };
                 frame.panicked = self.or(frame.panicked, panicked);
                 if results.len() != dsts.len() {
                     return Err(VcError::InvalidIr(format!(
@@ -499,7 +550,7 @@ impl<'a> Executor<'a> {
                 if matches!(source_ty, Type::Pointer { .. }) {
                     return Err(VcError::Unsupported("symbolic pointer".into()));
                 }
-                let val = self.choose(id, to_origin(frame.func, origin))?;
+                let val = self.choose(id, to_origin(frame.func, origin), false)?;
                 set_value(frame, *dst, val)
             }
 
@@ -517,6 +568,7 @@ impl<'a> Executor<'a> {
 
                 let raw_id = RawId(self.raws.len() as u32);
                 self.raws.push(RawSmt {
+                    local_bindings: false,
                     text: text.clone(),
                     binds: binds.iter().map(|b| b.name.clone()).collect(),
                     origin: to_origin(frame.func, origin),
@@ -788,6 +840,84 @@ impl<'a> Executor<'a> {
         Ok(n)
     }
 
+    fn abstract_call(
+        &mut self,
+        frame: &mut Frame,
+        args: &[Operand],
+        dsts: &[ir::ValueId],
+        (kind, name): (&'static str, &str),
+        site: Origin,
+        active: TermId,
+    ) -> Result<(), VcError> {
+        let func = at(&self.program.funcs, frame.func.0, "FuncId")?;
+        for dst in dsts {
+            let id = *at(&func.values, dst.0, "ValueId")?;
+            let val = if active == self.false_term {
+                self.zero_val(id)?
+            } else {
+                let value = self.choose(id, site.clone(), true)?;
+                if frame.func == self.harness && frame.panicked != self.false_term {
+                    let zero = self.zero_val(id)?;
+                    self.mux(frame.panicked, &zero, &value)?
+                } else {
+                    value
+                }
+            };
+            set_value(frame, *dst, val)?;
+        }
+        if active == self.false_term {
+            return Ok(());
+        }
+        self.call_assumptions.push(CallAssumption {
+            kind,
+            target: name.into(),
+            origin: site.clone(),
+            predicate: None,
+        });
+        if let Some(predicates) = self.spec.contracts.get(name) {
+            let mut names = Vec::new();
+            let mut terms = Vec::new();
+            let mut bind = |name: String, operand: &Operand| -> Result<(), VcError> {
+                if predicates.iter().any(|p| {
+                    p.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '|'))
+                        .any(|s| s == name)
+                }) {
+                    terms.push(self.binding(frame, operand)?);
+                    names.push(name);
+                }
+                Ok(())
+            };
+            for (i, arg) in args.iter().enumerate() {
+                bind(format!("arg{i}"), arg)?;
+            }
+            for (i, dst) in dsts.iter().enumerate() {
+                bind(format!("result{i}"), &Operand::Value { id: *dst })?;
+            }
+            for text in predicates {
+                let raw = RawId(self.raws.len() as u32);
+                self.raws.push(RawSmt {
+                    local_bindings: true,
+                    text: text.clone(),
+                    binds: names.clone(),
+                    origin: site.clone(),
+                });
+                let term = self.intern(TermOp::Raw(raw), Ty::Bool, terms.clone());
+                let term = self.under_path(TermOp::Implies, active, term);
+                self.assumptions.push(Assumption {
+                    term,
+                    origin: site.clone(),
+                });
+                self.call_assumptions.push(CallAssumption {
+                    kind: "contract",
+                    target: name.into(),
+                    origin: site.clone(),
+                    predicate: Some(text.clone()),
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn active(&mut self, frame: &Frame) -> TermId {
         let mut stopped = self.or(frame.returned, frame.panicked);
         stopped = self.or(stopped, frame.broke);
@@ -858,16 +988,19 @@ impl<'a> Executor<'a> {
         })
     }
 
-    fn choose(&mut self, id: TypeId, origin: Origin) -> Result<Val, VcError> {
+    fn choose(&mut self, id: TypeId, origin: Origin, havoc: bool) -> Result<Val, VcError> {
         let source_ty = underlying(self.program, id)?;
         match source_ty {
             Type::Struct { fields } => {
                 return Ok(Val::Struct(
                     fields
                         .iter()
-                        .map(|f| self.choose(f.ty, origin.clone()))
+                        .map(|f| self.choose(f.ty, origin.clone(), havoc))
                         .collect::<Result<_, _>>()?,
                 ));
+            }
+            Type::Pointer { .. } if havoc => {
+                return Err(VcError::Unsupported("symbolic pointer result".into()));
             }
             Type::Pointer { .. } => return self.zero_val(id),
             _ => (),

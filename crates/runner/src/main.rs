@@ -1,4 +1,4 @@
-use runner::report::{BuildError, ReportedObligation, SpecResult};
+use runner::report::{BuildError, ReportedAssumption, ReportedObligation, SpecResult};
 use std::collections::HashSet;
 use std::env;
 use std::fs;
@@ -102,6 +102,18 @@ fn verify() -> Result<bool, Box<dyn std::error::Error>> {
                 "fail"
             }
         );
+        if row.conditional_unsat {
+            println!("  unsat under assumptions");
+        }
+        for a in &row.assumptions {
+            println!(
+                "  {} {} at {} {}",
+                a.kind,
+                a.target,
+                a.location,
+                a.predicate.as_deref().unwrap_or("")
+            );
+        }
         for ob_line in lines {
             println!("  {ob_line}");
         }
@@ -119,6 +131,8 @@ fn verify_spec(
     let expect = expect_label(spec.expect);
     let mut result = SpecResult {
         id: spec.id.clone(),
+        assumptions: vec![],
+        conditional_unsat: false,
         expect: expect.into(),
         verdict: "error".into(),
         elapsed_ms: 0,
@@ -135,6 +149,17 @@ fn verify_spec(
             })
         }
         Ok(vc) => {
+            for site in &vc.call_assumptions {
+                let a = ReportedAssumption {
+                    kind: site.kind.into(),
+                    target: site.target.clone(),
+                    predicate: site.predicate.clone(),
+                    location: format_origin_location(&program.files, &site.origin),
+                };
+                if !result.assumptions.contains(&a) {
+                    result.assumptions.push(a);
+                }
+            }
             let cfg = EncoderConfig {
                 use_bounds: false,
                 check_safety: spec.check_safety,
@@ -150,6 +175,8 @@ fn verify_spec(
                 Ok(query) => {
                     let outcome = run(&query, spec.expect, timeout);
                     result.verdict = verdict_label(&outcome.verdict);
+                    result.conditional_unsat =
+                        result.verdict == "unsat" && !result.assumptions.is_empty();
                     included = outcome.obligations;
                     lines = format_obligations(&program.files, &vc.obligations, &included);
                 }

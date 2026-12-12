@@ -65,6 +65,11 @@ pub struct Origin {
 #[derive(Debug, Deserialize)]
 pub struct Spec {
     #[serde(default)]
+    pub opaque: Vec<String>,
+    #[serde(default)]
+    pub contracts: BTreeMap<String, Vec<String>>,
+    pub recursion_depth: Option<usize>,
+    #[serde(default)]
     pub allow_panic: bool,
     pub id: String,
     pub description: String,
@@ -433,6 +438,7 @@ pub struct Callee {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CalleeKind {
+    Extern,
     Func,
     Iface,
     Builtin,
