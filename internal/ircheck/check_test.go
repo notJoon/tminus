@@ -211,13 +211,13 @@ func TestInterfaceCandidatesMustBeConcrete(t *testing.T) {
 		iface ir.InterfaceType
 	}{
 		{"implementors", ir.InterfaceType{Implementors: []ir.TypeID{2}}},
-		{"known_matches", ir.InterfaceType{KnownMatches: []ir.TypeID{3}}},
+		{"open", ir.InterfaceType{Open: true, Implementors: []ir.TypeID{4}}},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			d := validDraft()
-			d.Types = append(d.Types, tc.iface, ir.NamedType{Underlying: 2})
+			d.Types = append(d.Types, tc.iface, ir.NamedType{Underlying: 2}, ir.NamedType{Underlying: 3})
 			_, err := ircheck.Check(d)
-			if err == nil || !strings.Contains(err.Error(), "types[2]."+tc.field+"[0]") || !strings.Contains(err.Error(), "must be concrete") {
+			if err == nil || !strings.Contains(err.Error(), "types[2].implementors[0]") || !strings.Contains(err.Error(), "must be concrete") {
 				t.Fatalf("unexpected diagnostic: %v", err)
 			}
 		})

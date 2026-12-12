@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/notJoon/tminus/internal/ir"
 )
@@ -393,7 +392,7 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 				}
 				elem = sl.Elem
 				return nil
-			}, func(ty ir.TypeID) error {
+			}, func(_ int, ty ir.TypeID) error {
 				if fc.underlying(ty) != (ir.IntType{Bits: 64, Signed: true}) {
 					return errors.New("copy requires int result")
 				}
@@ -410,49 +409,9 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 			return fc.checkIntrinsic(s)
 		}
 		if s.Callee.Kind == ir.CalleeIface {
-			if !validTypeID(fc.prog, s.Callee.Iface) || len(s.Args) == 0 {
-				return errors.New("invalid interface receiver")
-			}
-			iface, ok := fc.underlying(s.Callee.Iface).(ir.InterfaceType)
-			if !ok {
-				return errors.New("expected interface receiver")
-			}
-			index := slices.IndexFunc(iface.Methods, func(m ir.IfaceMethod) bool { return strings.HasSuffix(s.Callee.Name, "."+m.Name) })
-			if index < 0 {
-				return errors.New("unknown interface method")
-			}
-			method := iface.Methods[index]
-			if method.SignatureOmitted {
-				return errors.New("interface call requires a lowered method signature")
-			}
-			params := append([]ir.TypeID{s.Callee.Iface}, method.Params...)
-			if len(s.Args) != len(params) || len(s.Dsts) != len(method.Results) {
-				return errors.New("interface method arity")
-			}
-			for i, arg := range s.Args {
-				ty, err := fc.operandType(arg)
-				if err != nil {
-					return err
-				}
-				if ty != params[i] {
-					return errors.New("interface parameter mismatch")
-				}
-			}
-			for i, dst := range s.Dsts {
-				if !inRange(dst, len(fc.fn.Values)) || fc.fn.Values[dst] != method.Results[i] {
-					return errors.New("interface result mismatch")
-				}
-			}
-			if len(iface.Implementors) == 0 {
-				if s.Callee.Func != 0 {
-					return errors.New("unexpected dispatch function for summary")
-				}
-				return fc.checkCallOperands(s, nil, nil)
-			}
-			if s.Callee.Func == 0 {
-				return errors.New("missing interface dispatch function")
-			}
-		} else if s.Callee.Kind != ir.CalleeFunc {
+			return fc.checkIfaceCallee(s)
+		}
+		if s.Callee.Kind != ir.CalleeFunc {
 			return fmt.Errorf("unsupported callee kind %q", s.Callee.Kind)
 		}
 
@@ -606,4 +565,52 @@ func validTrapKind(k ir.TrapKind) bool {
 	default:
 		return false
 	}
+}
+
+func (fc *funcChecker) checkIfaceCallee(s ir.Call) error {
+	if !validTypeID(fc.prog, s.Callee.Iface) || len(s.Args) == 0 {
+		return errors.New("invalid interface receiver")
+	}
+	iface, ok := fc.underlying(s.Callee.Iface).(ir.InterfaceType)
+	if !ok {
+		return errors.New("expected interface receiver")
+	}
+	index := s.Callee.Method
+	if index == nil || !inRange(*index, len(iface.Methods)) {
+		return errors.New("unknown interface method")
+	}
+	method := iface.Methods[*index]
+	if method.SignatureOmitted {
+		return errors.New("interface call requires a lowered method signature")
+	}
+	params := append([]ir.TypeID{s.Callee.Iface}, method.Params...)
+	if len(s.Args) != len(params) || len(s.Dsts) != len(method.Results) {
+		return errors.New("interface method arity")
+	}
+	var target *ir.Func
+	if iface.Open {
+		if s.Callee.Func != 0 {
+			return errors.New("unexpected dispatch function for summary")
+		}
+	} else {
+		if s.Callee.Func == 0 || !validFuncID(fc.prog, s.Callee.Func) {
+			return errors.New("invalid interface dispatch function")
+		}
+		target = &fc.prog.Funcs[s.Callee.Func]
+		if len(target.Params) != len(params) || len(target.Results) != len(method.Results) {
+			return errors.New("dispatch arity mismatch")
+		}
+
+	}
+	return fc.checkCallOperands(s, func(i int, t ir.TypeID) error {
+		if !sameType(fc.prog, t, params[i]) || target != nil && !sameType(fc.prog, t, target.Locals[target.Params[i]].Type) {
+			return errors.New("interface parameter mismatch")
+		}
+		return nil
+	}, func(i int, t ir.TypeID) error {
+		if !sameType(fc.prog, t, method.Results[i]) || target != nil && !sameType(fc.prog, t, target.Results[i]) {
+			return errors.New("interface result mismatch")
+		}
+		return nil
+	})
 }

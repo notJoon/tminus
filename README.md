@@ -100,8 +100,8 @@ the local module in `testdata/boundaries`:
   Inputs include scalar values, array elements, all struct fields, and pointer
   identities together with their pointee snapshots at the call. Changes to a
   separate object therefore leave the application unchanged. This mode requires
-  a finite input layout. Recursive types, interfaces and slice inputs are
-  rejected. Use `opaque` for fresh results, including calls that depend on
+  a finite input layout with integer or Boolean scalar leaves. Recursive
+  types, interfaces, slices, strings and function inputs are rejected. Use `opaque` for fresh results, including calls that depend on
   unmodeled state. A target can occur in only one mode.
 - `contracts` maps a callee name to a list of Boolean SMT-LIB expressions.
   Imported functions use their full import path followed by `.F`. Imported
@@ -118,7 +118,7 @@ the local module in `testdata/boundaries`:
   location and the relevant input, snapshot and abstract call values. The CLI
   prints `name = value`; JSON places the same SMT values (strings) in the
   obligation's `model` object. Repeated executions of a call site are numbered.
-  `unknown` and `timeout` report the reason in `model_unavailable`.
+  `unknown` and `timeout` report model availability from the verdict.
 - `recursion_depth` is the number of additional active invocations allowed
   per function on one call path. The default is 2. Zero executes the initial
   invocation and abstracts the first re-entry. This also bounds mutual
@@ -164,7 +164,11 @@ Explicit lists use their written order. Snapshots preserve the tag at that
 step. The model supports interface comparisons with nil.
 
 An empty list, no inferred matches, or more than eight candidates opens
-the interface to a summary. Its observed tag is an opaque nonnegative
+the interface to a summary. In the IR, `open` marks a summary world and
+`implementors` lists its known concrete tags. A closed interface uses the
+same list as its complete set. Regenerate older interface IR to populate
+`open` and the method index on interface calls. When the bound is exceeded,
+the summary assumption includes `implementor_limit`. An open interface tag is an opaque nonnegative
 integer, with zero still denoting nil. Each executed summary method call
 uses the opaque-call heap and fresh-result semantics. Its report includes
 `conditional: true` and an `interface_summary` assumption with the qualified

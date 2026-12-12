@@ -34,7 +34,7 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 		return nil, fmt.Errorf("%s: missing type info for %T", fb.l.pos(expr), expr)
 	}
 	if tv.IsNil() {
-		return ir.Const{Type: -1}, nil
+		return untypedNil(), nil
 	}
 	tyID, err := fb.l.lowerType(tv.Type)
 	if err != nil {
@@ -444,12 +444,15 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		if err != nil {
 			return nil, err
 		}
-		if fb.operandType(v) < 0 {
+		if isUntypedNil(v) {
 			return []ir.Operand{ir.Const{Type: ty}}, nil
 		}
 		if _, ok := fb.l.baseType(ty).(ir.InterfaceType); ok {
-			v, err = fb.coerce(c, v, ty)
-			return []ir.Operand{v}, err
+			v, err = fb.coerceGo(func() ir.Origin { return fb.at(c) }, v, info.TypeOf(c))
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
+			}
+			return []ir.Operand{v}, nil
 		}
 		if _, ok := fb.l.baseType(ty).(ir.IntType); !ok && !isString(info.TypeOf(c)) {
 			return nil, fmt.Errorf("%s: unsupported conversion", fb.l.pos(c))
@@ -527,15 +530,9 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		if sig.Variadic() && i >= last && !c.Ellipsis.IsValid() {
 			t = t.(*types.Slice).Elem()
 		}
-		if types.IsInterface(t) || fb.operandType(v) < 0 {
-			ty, err := fb.l.lowerType(t)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
-			}
-			vs[i], err = fb.coerce(c, v, ty)
-			if err != nil {
-				return nil, err
-			}
+		vs[i], err = fb.coerceGo(func() ir.Origin { return fb.at(c) }, v, t)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
 		}
 	}
 	args = append(args, vs...)
@@ -578,22 +575,7 @@ func (fb *funcBuilder) evalReceiver(c *ast.CallExpr, recvSel *ast.SelectorExpr, 
 		if err != nil {
 			return nil, err
 		}
-		fb.placeTraps(c, loweredPlace{Place: base})
-		got, err := fb.l.lowerType(t)
-		if err != nil {
-			return nil, err
-		}
-		if got == ty {
-			return fb.load(c, ty, base), nil
-		}
-		if _, ok := want.(*types.Pointer); ok {
-			dst := fb.allocValue(ty)
-			fb.emit(ir.AddrOf{Origin: fb.at(c), Dst: dst, Src: base})
-			return ir.Value{ID: dst}, nil
-		}
-		ptr := fb.load(c, got, base)
-		fb.nilTrap(c, ptr)
-		return fb.load(c, ty, ir.Deref{Ptr: ptr}), nil
+		return fb.adaptReceiver(c, base, t, want)
 	}
 	if addr {
 		return fb.address(recv, ty)
@@ -604,4 +586,27 @@ func (fb *funcBuilder) evalReceiver(c *ast.CallExpr, recvSel *ast.SelectorExpr, 
 	}
 	fb.nilTrap(recv, v)
 	return fb.load(recv, ty, ir.Deref{Ptr: v}), nil
+}
+
+func (fb *funcBuilder) adaptReceiver(n ast.Node, base ir.Place, t, want types.Type) (ir.Operand, error) {
+	ty, err := fb.l.lowerType(want)
+	if err != nil {
+		return nil, err
+	}
+	fb.placeTraps(n, loweredPlace{Place: base})
+	got, err := fb.l.lowerType(t)
+	if err != nil {
+		return nil, err
+	}
+	if got == ty {
+		return fb.load(n, ty, base), nil
+	}
+	if _, ok := want.(*types.Pointer); ok {
+		dst := fb.allocValue(ty)
+		fb.emit(ir.AddrOf{Origin: fb.at(n), Dst: dst, Src: base})
+		return ir.Value{ID: dst}, nil
+	}
+	ptr := fb.load(n, got, base)
+	fb.nilTrap(n, ptr)
+	return fb.load(n, ty, ir.Deref{Ptr: ptr}), nil
 }

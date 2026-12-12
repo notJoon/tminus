@@ -21,9 +21,9 @@ type specSelection struct {
 
 // Selection lists source declarations and their required initializers in execution order.
 type Selection struct {
+	worlds         worldCache
 	usesInterfaces bool
 	basics         map[*types.Basic]bool
-	explicit       map[string][]types.Type
 	specs          []specSelection
 	fields         fieldUses
 	bodies         map[types.Object]bool
@@ -120,7 +120,7 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 	if err != nil {
 		return Selection{}, err
 	}
-	result.explicit = explicit
+	result.worlds = worldCache{explicit: explicit, inferred: map[string]inferredWorld{}}
 	var expand []func() (bool, error)
 	var externs map[string]bool
 	// Track seen declarations per spec so a skip_init spec does not suppress
@@ -136,37 +136,36 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 			}
 		}
 		opaque := map[types.Object]bool{}
-		for _, name := range spec.Opaque {
-			f := resolveCall(pkg, name)
-			if f == nil {
-				return Selection{}, fmt.Errorf("spec %s: unknown opaque function %q", spec.ID, name)
-			}
-			if canonical := localFuncName(f); name != canonical {
-				return Selection{}, fmt.Errorf("spec %s: use declaring method %s in opaque", spec.ID, canonical)
-			}
-			opaque[f] = true
-		}
-		for i, name := range spec.OpaqueFunction {
-			f := resolveCall(pkg, name)
-			where := fmt.Sprintf("spec %s opaque_function[%d]", spec.ID, i)
-			if f == nil || f.Pkg() != pkg.Pkg || name != localFuncName(f) || result.nodes[f] == nil {
-				return Selection{}, fmt.Errorf("%s: unknown opaque function %q", where, name)
-			}
-			if opaque[f] {
-				return Selection{}, fmt.Errorf("%s: duplicate opaque target %q", where, name)
-			}
-			sig := f.Type().(*types.Signature)
-			for arg := range sig.Params().Variables() {
-				if err := result.fields.functionInput(arg.Type(), map[types.Type]bool{}); err != nil {
-					return Selection{}, fmt.Errorf("%s: %s parameter %s: %w", where, name, arg.Name(), err)
+		for _, group := range []struct {
+			names    []string
+			field    string
+			snapshot bool
+		}{{spec.Opaque, "opaque", false}, {spec.OpaqueFunction, "opaque_function", true}} {
+			for i, name := range group.names {
+				f := resolveCall(pkg, name)
+				where := fmt.Sprintf("spec %s %s[%d]", spec.ID, group.field, i)
+				if f == nil || f.Pkg() != pkg.Pkg || name != localFuncName(f) || result.nodes[f] == nil {
+					return Selection{}, fmt.Errorf("%s: unknown opaque function %q", where, name)
+				}
+				if opaque[f] {
+					return Selection{}, fmt.Errorf("%s: duplicate opaque target %q", where, name)
+				}
+				opaque[f] = true
+				if !group.snapshot {
+					continue
+				}
+				sig := f.Type().(*types.Signature)
+				for arg := range sig.Params().Variables() {
+					if err := result.fields.functionInput(arg.Type(), map[types.Type]bool{}); err != nil {
+						return Selection{}, fmt.Errorf("%s: %s parameter %s: %w", where, name, arg.Name(), err)
+					}
+				}
+				if r := sig.Recv(); r != nil {
+					if err := result.fields.functionInput(r.Type(), map[types.Type]bool{}); err != nil {
+						return Selection{}, fmt.Errorf("%s: %s receiver: %w", where, name, err)
+					}
 				}
 			}
-			if r := sig.Recv(); r != nil {
-				if err := result.fields.functionInput(r.Type(), map[types.Type]bool{}); err != nil {
-					return Selection{}, fmt.Errorf("%s: %s receiver: %w", where, name, err)
-				}
-			}
-			opaque[f] = true
 		}
 		for name := range spec.Contracts {
 			if externs == nil {
@@ -180,6 +179,11 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 			if !knownContract(pkg, name, externs) {
 				return Selection{}, fmt.Errorf("spec %s: unknown contract function %q", spec.ID, name)
 			}
+		}
+		var pendingTypes []types.Type
+		mergeTypes := func() {
+			result.worlds.candidates = append(result.worlds.candidates, pendingTypes...)
+			pendingTypes = pendingTypes[:0]
 		}
 		var byGlobal map[types.Object][]types.Object
 		seen := make(map[types.Object]bool)
@@ -269,6 +273,12 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 				return
 			}
 			seen[obj] = true
+			if !all[obj] {
+				all[obj] = true
+				if n, ok := obj.(*types.TypeName); ok && !n.IsAlias() && !types.IsInterface(n.Type()) {
+					pendingTypes = append(pendingTypes, n.Type())
+				}
+			}
 			if decl, ok := node.(*ast.FuncDecl); ok {
 				if decl.Type.TypeParams != nil {
 					inspectErr = fmt.Errorf("%s: unsupported generic declaration %s", pkg.Fset.PositionFor(decl.Pos(), false), decl.Name)
@@ -372,33 +382,29 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 		if inspectErr != nil {
 			return Selection{}, inspectErr
 		}
+		mergeTypes()
 		if len(calls) > 0 {
 			expand = append(expand, func() (bool, error) {
 				count := len(seen)
 				for _, sel := range calls {
-					world := implementors(sel.Recv(), explicit, all)
-					if len(world) > maxImplementors {
+					world := result.worlds.implementors(sel.Recv())
+					if open, _ := worldPolicy(world); open {
 						continue
 					}
 					for _, t := range world {
-						method := types.NewMethodSet(t).Lookup(pkg.Pkg, sel.Obj().Name())
+						method, indices, _ := types.LookupFieldOrMethod(t, false, sel.Obj().Pkg(), sel.Obj().Name())
 						if method == nil {
 							return false, fmt.Errorf("missing method %s on %s", sel.Obj().Name(), t)
 						}
-						result.fields.mark(t, method.Index()[:len(method.Index())-1])
-						f := method.Obj().(*types.Func)
+						result.fields.mark(t, indices[:len(indices)-1])
+						f := method.(*types.Func)
 						markContract(f, callName(pkg, f))
 						visit(f)
 					}
 				}
-				for obj := range seen {
-					all[obj] = true
-				}
+				mergeTypes()
 				return len(seen) > count, inspectErr
 			})
-		}
-		for obj := range seen {
-			all[obj] = true
 		}
 	}
 	for {

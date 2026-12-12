@@ -44,7 +44,7 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 		}
 	case ir.OpConvert:
 		if iface, ok := fc.underlying(dst).(ir.InterfaceType); ok {
-			if len(iface.Implementors) > 0 && !slices.Contains(iface.Implementors, args[0]) {
+			if !iface.Open && !slices.Contains(iface.Implementors, args[0]) {
 				return fmt.Errorf("convert: type %d is not an implementor of interface %d", args[0], dst)
 			}
 			return nil
@@ -137,7 +137,7 @@ func (fc *funcChecker) checkIntrinsic(s ir.Call) error {
 			return fmt.Errorf("%s argument type mismatch", s.Callee.Name)
 		}
 		return nil
-	}, func(ty ir.TypeID) error {
+	}, func(_ int, ty ir.TypeID) error {
 		if fc.prog.Types[ty] != result {
 			return fmt.Errorf("%s result type mismatch", s.Callee.Name)
 		}
@@ -145,7 +145,7 @@ func (fc *funcChecker) checkIntrinsic(s ir.Call) error {
 	})
 }
 
-func (fc *funcChecker) checkCallOperands(s ir.Call, argType func(int, ir.TypeID) error, resultType func(ir.TypeID) error) error {
+func (fc *funcChecker) checkCallOperands(s ir.Call, argType func(int, ir.TypeID) error, resultType func(int, ir.TypeID) error) error {
 	for i, arg := range s.Args {
 		ty, err := fc.operandType(arg)
 		if err != nil {
@@ -157,13 +157,13 @@ func (fc *funcChecker) checkCallOperands(s ir.Call, argType func(int, ir.TypeID)
 			}
 		}
 	}
-	for _, dst := range s.Dsts {
+	for i, dst := range s.Dsts {
 		ty, err := fc.defineValue(dst)
 		if err != nil {
 			return err
 		}
 		if resultType != nil {
-			if err := resultType(ty); err != nil {
+			if err := resultType(i, ty); err != nil {
 				return err
 			}
 		}

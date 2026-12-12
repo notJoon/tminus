@@ -45,9 +45,10 @@ type PointerType struct {
 }
 
 type InterfaceType struct {
-	KnownMatches []TypeID      `json:"known_matches,omitempty"` // concrete tags satisfying an open interface
-	Methods      []IfaceMethod `json:"methods"`
-	Implementors []TypeID      `json:"implementors"` // ordered concrete dynamic types in the closed world
+	Open          bool          `json:"open"`
+	ExceededLimit int           `json:"exceeded_limit,omitempty"` // dispatch summarized after exceeding this bound
+	Methods       []IfaceMethod `json:"methods"`
+	Implementors  []TypeID      `json:"implementors"` // ordered known concrete dynamic types
 }
 
 type IfaceMethod struct {
@@ -81,13 +82,18 @@ func (InterfaceType) isType() {}
 func (NamedType) isType()     {}
 func (ExternalType) isType()  {}
 
-// Underlying follows named types to their concrete type.
+// Underlying follows named types to their concrete type, returning an invalid ID
+// for a dangling or cyclic chain in unchecked input.
 func (p *Program) Underlying(id TypeID) TypeID {
-	for {
+	for range len(p.Types) {
+		if id < 0 || int(id) >= len(p.Types) {
+			return -1
+		}
 		n, ok := p.Types[id].(NamedType)
 		if !ok {
 			return id
 		}
 		id = n.Underlying
 	}
+	return -1
 }

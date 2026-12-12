@@ -447,6 +447,12 @@ func TestOpaqueFunctionInputErrors(t *testing.T) {
 			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
+	spec := frontend.VerificationSpec{ID: "bad", Opaque: []string{"Hidden", "Hidden"}}
+	_, err = lower.Select(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+	if err == nil || !strings.Contains(err.Error(), `spec bad opaque[1]: duplicate opaque target "Hidden"`) {
+		t.Fatalf("duplicate opaque: %v", err)
+	}
+
 }
 
 func TestPanicArgumentCalls(t *testing.T) {

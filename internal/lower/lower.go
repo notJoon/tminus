@@ -38,24 +38,24 @@ func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*CoreDraft, e
 // LowerSelected translates the declarations selected for a validated suite.
 func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, selection Selection) (*CoreDraft, error) {
 	l := &lowerer{
-		fields:     selection.fields,
-		explicit:   selection.explicit,
-		basics:     selection.basics,
-		selected:   map[types.Object]bool{},
-		interfaces: map[types.Type]ir.TypeID{},
-		pkg:        pkg,
-		fileIDs:    make(map[*token.File]ir.FileID, len(pkg.Files)),
-		funcIDs:    make(map[*types.Func]ir.FuncID),
-		structs:    make(map[*types.Struct]ir.TypeID),
-		named:      make(map[*types.Named]ir.TypeID),
-		typeIDs:    make(map[ir.Type]ir.TypeID),
-	}
-	if selection.usesInterfaces || len(selection.explicit) > 0 {
-		l.goTypes = map[ir.TypeID]types.Type{}
-		l.basicIDs = map[types.BasicKind]ir.TypeID{}
+		fields:           selection.fields,
+		basics:           selection.basics,
+		worlds:           selection.worlds,
+		dispatchIDs:      make(map[dispatchKey]ir.FuncID),
+		distinctBasicIDs: selection.usesInterfaces || len(selection.worlds.explicit) > 0,
+		goTypes:          map[ir.TypeID]types.Type{},
+		basicIDs:         map[types.BasicKind]ir.TypeID{},
+		interfaces:       map[types.Type]ir.TypeID{},
+		pkg:              pkg,
+		fileIDs:          make(map[*token.File]ir.FileID, len(pkg.Files)),
+		funcIDs:          make(map[*types.Func]ir.FuncID),
+		structs:          make(map[*types.Struct]ir.TypeID),
+		named:            make(map[*types.Named]ir.TypeID),
+		typeIDs:          make(map[ir.Type]ir.TypeID),
 	}
 	// Lowering can encounter fresh, structurally identical Go types. Cache them locally.
 	l.fields.byType = maps.Clone(selection.fields.byType)
+	l.worlds.inferred = maps.Clone(selection.worlds.inferred)
 	l.prog.Version = ir.Version
 	l.prog.Funcs = append(l.prog.Funcs, ir.Func{Name: "global_init"})
 
@@ -70,7 +70,6 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 	}
 
 	for _, obj := range selection.Decls {
-		l.selected[obj] = true
 		if f, ok := obj.(*types.Func); ok {
 			l.funcIDs[f] = ir.FuncID(len(l.funcIDs) + 1)
 		}
@@ -99,35 +98,36 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 
 	for t, id := range l.interfaces {
 		iface := l.prog.Types[id].(ir.InterfaceType)
-		if len(iface.Implementors) != 0 {
+		if !iface.Open {
 			continue
 		}
 		for concrete, gt := range l.goTypes {
 			if !types.IsInterface(gt) && types.Implements(gt, t.Underlying().(*types.Interface)) {
-				iface.KnownMatches = append(iface.KnownMatches, concrete)
+				iface.Implementors = append(iface.Implementors, concrete)
 			}
 		}
-		slices.Sort(iface.KnownMatches)
+		slices.Sort(iface.Implementors)
 		l.prog.Types[id] = iface
 	}
 	return &CoreDraft{Program: l.prog}, nil
 }
 
 type lowerer struct {
-	basics      map[*types.Basic]bool
-	goTypes     map[ir.TypeID]types.Type
-	basicIDs    map[types.BasicKind]ir.TypeID
-	explicit    map[string][]types.Type
-	selected    map[types.Object]bool
-	interfaces  map[types.Type]ir.TypeID
-	dispatchers []ir.Func
-	fields      fieldUses
-	pkg         *frontend.TypedPackage
-	prog        ir.Program
-	fileIDs     map[*token.File]ir.FileID
-	funcIDs     map[*types.Func]ir.FuncID
-	named       map[*types.Named]ir.TypeID
-	structs     map[*types.Struct]ir.TypeID
+	basics           map[*types.Basic]bool
+	goTypes          map[ir.TypeID]types.Type
+	basicIDs         map[types.BasicKind]ir.TypeID
+	worlds           worldCache
+	dispatchIDs      map[dispatchKey]ir.FuncID
+	distinctBasicIDs bool
+	interfaces       map[types.Type]ir.TypeID
+	dispatchers      []ir.Func
+	fields           fieldUses
+	pkg              *frontend.TypedPackage
+	prog             ir.Program
+	fileIDs          map[*token.File]ir.FileID
+	funcIDs          map[*types.Func]ir.FuncID
+	named            map[*types.Named]ir.TypeID
+	structs          map[*types.Struct]ir.TypeID
 	// Structural keys contain only scalar fields.
 	typeIDs map[ir.Type]ir.TypeID
 }
@@ -178,7 +178,7 @@ func (l *lowerer) baseType(id ir.TypeID) ir.Type {
 func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 	t = types.Unalias(types.Default(t))
 	id, err := l.typeID(t)
-	if err == nil && l.goTypes != nil {
+	if err == nil {
 		l.goTypes[id] = t
 	}
 	return id, err
@@ -189,11 +189,8 @@ func (l *lowerer) typeID(t types.Type) (ir.TypeID, error) {
 	case *types.Named:
 		// Spec type expressions can instantiate the same declaration independently.
 		if _, cached := l.named[t]; !cached && t.TypeArgs().Len() > 0 {
-			for other := range l.named {
-				if types.Identical(other, t) {
-					t = other
-					break
-				}
+			if other, ok := identicalKey(l.named, t); ok {
+				t = other
 			}
 		}
 		if id, ok := l.named[t]; ok {
@@ -237,10 +234,8 @@ func (l *lowerer) typeID(t types.Type) (ir.TypeID, error) {
 	case *types.Interface:
 		return l.lowerInterface(t, t)
 	case *types.Struct:
-		for other, id := range l.structs {
-			if types.Identical(other, t) {
-				return id, nil
-			}
+		if other, ok := identicalKey(l.structs, t); ok {
+			return l.structs[other], nil
 		}
 		projection := l.fields.projection(t, false)
 		fields := []ir.Field{}
@@ -299,7 +294,7 @@ func (l *lowerer) typeID(t types.Type) (ir.TypeID, error) {
 			bits := int(types.SizesFor("gc", "amd64").Sizeof(t)) * 8
 			integer := ir.IntType{Bits: bits, Signed: t.Info()&types.IsUnsigned == 0}
 			// Go distinguishes these from machine words even on 64-bit targets.
-			if l.basicIDs != nil && (t.Kind() == types.Int64 || t.Kind() == types.Uint64 || t.Kind() == types.Uintptr) {
+			if l.distinctBasicIDs && (t.Kind() == types.Int64 || t.Kind() == types.Uint64 || t.Kind() == types.Uintptr) {
 				if id, ok := l.basicIDs[t.Kind()]; ok {
 					return id, nil
 				}
@@ -342,6 +337,7 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 	}
 
 	fb := l.newFuncBuilder(name, l.spanOf(decl))
+	fb.resultTypes = sig.Results()
 	if body {
 		fb.markAddresses(decl.Body)
 	}
@@ -436,8 +432,8 @@ type funcBuilder struct {
 	labels      map[string]ir.LabelID
 	nextStmt    ir.StmtID
 	inLoop      bool
-	breakLoop   bool
-	switchBreak *ir.LabelID
+	breakTo     breakTo
+	resultTypes *types.Tuple
 }
 
 // newFuncBuilder starts slices empty rather than nil so they serialize as []
@@ -569,4 +565,19 @@ func (fb *funcBuilder) operandType(v ir.Operand) ir.TypeID {
 
 func (fb *funcBuilder) int64Type() ir.TypeID {
 	return fb.l.intern(ir.IntType{Bits: 64, Signed: true})
+}
+
+func identicalKey[T interface {
+	types.Type
+	comparable
+}](table map[T]ir.TypeID, t T) (T, bool) {
+	if _, ok := table[t]; ok {
+		return t, true
+	}
+	for other := range table {
+		if types.Identical(other, t) {
+			return other, true
+		}
+	}
+	return t, false
 }

@@ -46,6 +46,7 @@
     },
     {
       "kind": "interface",
+      "open": false,
       "methods": null,
       "implementors": [
         8

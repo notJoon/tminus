@@ -83,25 +83,26 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 	sb.lowerConds("preconditions", spec.Preconditions, slices.Clip(sb.binds),
 		func(o ir.Origin, c ir.Operand) ir.Stmt { return ir.Assume{Origin: o, Cond: c} })
 
+	posts := spec.Postconditions
+	if spec.Outcome == "panics" {
+		posts = append(slices.Clip(posts), "post_panicked")
+	}
+	postSymbols := symbols(posts)
 	for i := range spec.Steps {
 		if err := sb.lowerStep(i, &spec.Steps[i]); err != nil {
 			return err
 		}
 		if label := spec.Steps[i].Snapshot; label != "" {
-			if err := sb.snapshot(label); err != nil {
+			if err := sb.snapshot(label, postSymbols); err != nil {
 				return err
 			}
 		}
 	}
-	if err := sb.snapshot("post"); err != nil {
+	if err := sb.snapshot("post", postSymbols); err != nil {
 		return err
 	}
 
-	posts := spec.Postconditions
-	if spec.Outcome == "panics" {
-		posts = append(slices.Clip(posts), "post_panicked")
-	}
-	if symbols(posts)["post_panicked"] {
+	if postSymbols["post_panicked"] {
 		ty := l.intern(ir.BoolType{})
 		dst := sb.allocValue(ty)
 		sb.emit(ir.Eval{Origin: sb.specOrigin("outcome"), Op: ir.OpPanicked, Dst: dst, Type: ty, Args: []ir.Operand{}})
@@ -256,17 +257,15 @@ func (sb *specBuilder) lowerStep(i int, step *frontend.CallStep) error {
 
 func (sb *specBuilder) stepOperand(field, source, raw string, wantTy ir.TypeID) (ir.Operand, error) {
 	if slot, ok := sb.decls[raw]; ok {
-		if iface, ok := sb.l.baseType(wantTy).(ir.InterfaceType); ok && slot.ty != wantTy && types.AssignableTo(sb.l.goTypes[slot.ty], sb.l.goTypes[wantTy]) && sb.canBox(slot.ty, iface) {
-			arg := sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local})
-			dst := sb.allocValue(wantTy)
-			sb.emit(ir.Eval{Origin: sb.specOrigin(field), Op: ir.OpConvert, Dst: dst, Type: wantTy, Args: []ir.Operand{arg}})
-			return ir.Value{ID: dst}, nil
+		arg := sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local})
+		target := sb.l.goTypes[wantTy]
+		if slot.ty == wantTy || target != nil && types.AssignableTo(sb.l.goTypes[slot.ty], target) {
+			v, err := sb.coerceGo(func() ir.Origin { return sb.specOrigin(field) }, arg, target)
+			if err == nil && sb.operandType(v) == wantTy {
+				return v, nil
+			}
 		}
-		if slot.ty != wantTy {
-			return nil, fmt.Errorf("spec %s %s: type mismatch for %q",
-				sb.spec.ID, source, raw)
-		}
-		return sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local}), nil
+		return nil, fmt.Errorf("spec %s %s: type mismatch for %q", sb.spec.ID, source, raw)
 	}
 	if raw == "nil" {
 		switch sb.l.baseType(wantTy).(type) {
@@ -358,15 +357,13 @@ func (sb *specBuilder) initDecls() error {
 	return sb.bindObserved("pre")
 }
 
-func (sb *specBuilder) snapshot(label string) error {
+func (sb *specBuilder) snapshot(label string, postSymbols map[string]bool) error {
 	for i, d := range sb.spec.Decls {
 		field := fmt.Sprintf("decls[%d]", i)
 		name := label + "_" + d.Name
 		slot := sb.decls[d.Name]
 		// Keep legacy harnesses compact when only step results are referenced.
-		if _, ptr := sb.l.prog.Types[slot.ty].(ir.PointerType); label == "post" && !ptr && (sb.returns[d.Name] || !slices.ContainsFunc(sb.spec.Postconditions, func(text string) bool {
-			return strings.Contains(replaceStringLiterals(text, func(string) string { return " " }), name)
-		})) {
+		if _, ptr := sb.l.prog.Types[slot.ty].(ir.PointerType); label == "post" && !ptr && (sb.returns[d.Name] || !postSymbols[name]) {
 			continue
 		}
 		val := sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local})
