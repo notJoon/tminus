@@ -61,7 +61,8 @@ fn tminus_verify_cli_outputs_and_rejections() {
     let reason = row["error"]["message"].as_str().unwrap();
     assert!(reason.contains("unknown_result"), "{reason}");
     assert!(
-        String::from_utf8_lossy(&failed.stderr).contains(&format!("Quotient_d3_is_4: {reason}"))
+        String::from_utf8_lossy(&failed.stderr)
+            .contains(&format!("Quotient_d3_is_4: solver: {reason}"))
     );
 
     // Fail with exit code 1 on verdict mismatch.
@@ -444,11 +445,14 @@ fn model_probes_are_looked_up_by_declaration() {
 
     let holds = query.witnesses[1].holds;
     query.probes[holds] = "missing_probe".into();
+    let outcome = solve(&query);
+    assert_eq!(outcome.verdict, runner::Verdict::Sat);
     assert_eq!(
-        solve(&query).verdict,
-        runner::Verdict::Error(format!(
+        outcome.witness_error,
+        Some(format!(
             "spec {}: missing model declaration missing_probe",
             spec.id
         ))
     );
+    assert!(outcome.models.is_empty());
 }

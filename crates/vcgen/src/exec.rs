@@ -683,13 +683,20 @@ impl<'a> Executor<'a> {
                 op: Op::Convert,
                 args,
                 ty,
-                ..
+                origin,
             } if matches!(underlying(self.program, *ty)?, Type::Interface { .. }) => {
-                let value = self.eval_operand(frame, &args[0])?;
+                let [arg] = args.as_slice() else {
+                    let site = to_origin(frame, origin).location(&self.program.files);
+                    return Err(VcError::InvalidIr(format!(
+                        "{site}: interface convert expects one operand, got {}",
+                        args.len()
+                    )));
+                };
+                let value = self.eval_operand(frame, arg)?;
                 let value = if matches!(value, Val::Iface { .. }) {
                     value
                 } else {
-                    let source = self.operand_type(frame, &args[0])?;
+                    let source = self.operand_type(frame, arg)?;
                     self.boxes.push(HashMap::from([(source, value)]));
                     Val::Iface {
                         tag: self.math_int(source.0 + 1),
@@ -2251,7 +2258,7 @@ impl<'a> Executor<'a> {
                     "whole struct snapshot with function field: observe the field directly".into(),
                 ));
             }
-            (Type::String, _) => {
+            (Type::String, _) if pointees.is_none() => {
                 return Err(VcError::Unsupported(
                     "whole struct snapshot with string field: observe the field directly".into(),
                 ));
@@ -2330,7 +2337,7 @@ fn set_value(frame: &mut Frame, dst: ir::ValueId, val: Val) -> Result<(), VcErro
     Ok(())
 }
 
-fn underlying(program: &Program, id: TypeId) -> Result<&Type, VcError> {
+pub(crate) fn underlying(program: &Program, id: TypeId) -> Result<&Type, VcError> {
     match at(&program.types, id.0, "TypeId")? {
         Type::Named { underlying, .. } => at(&program.types, underlying.0, "TypeId"),
         ty => Ok(ty),

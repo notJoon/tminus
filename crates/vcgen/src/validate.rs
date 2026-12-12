@@ -1,5 +1,5 @@
 use crate::VcError;
-use crate::ir::{Program, Stmt, Type};
+use crate::ir::{Op, Operand, Program, Stmt, Type};
 
 /// Checks semantic invariants at the CheckedProgram file boundary.
 pub fn validate(program: &Program) -> Result<(), VcError> {
@@ -71,6 +71,43 @@ pub fn validate(program: &Program) -> Result<(), VcError> {
                     Stmt::Loop {
                         head, body, post, ..
                     } => blocks.extend([head, body, post]),
+                    Stmt::Eval {
+                        origin,
+                        op: op @ (Op::TypeIs | Op::TypeAssert),
+                        ty,
+                        args,
+                        ..
+                    } => {
+                        let invalid = |reason: &str| {
+                            VcError::InvalidIr(format!(
+                                "funcs[{i}] stmt {}: {op:?}: {reason}",
+                                origin.stmt.0
+                            ))
+                        };
+                        let [arg] = args.as_slice() else {
+                            return Err(invalid("expected one interface operand"));
+                        };
+                        let source = match arg {
+                            Operand::Const { ty, .. } => *ty,
+                            Operand::Value { id } => *func
+                                .values
+                                .get(id.0 as usize)
+                                .ok_or_else(|| invalid("invalid operand value"))?,
+                        };
+                        let Type::Interface {
+                            open, implementors, ..
+                        } = crate::exec::underlying(program, source)
+                            .map_err(|_| invalid("invalid operand type"))?
+                        else {
+                            return Err(invalid("expected interface operand"));
+                        };
+                        if !open && !implementors.contains(ty) {
+                            return Err(invalid(&format!(
+                                "type {} outside implementors of interface {}",
+                                ty.0, source.0
+                            )));
+                        }
+                    }
                     Stmt::Call { origin, callee, .. } => {
                         if let Some(id) = callee.contract
                             && (!matches!(

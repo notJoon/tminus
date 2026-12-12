@@ -194,8 +194,14 @@ fn verify_spec(
                             stage: "solver".into(),
                             message: reason,
                         });
+                    } else if let Some(message) = outcome.witness_error {
+                        result.error = Some(BuildError {
+                            stage: "witness".into(),
+                            message,
+                        });
+                    } else {
+                        models = outcome.models;
                     }
-                    models = outcome.models;
                     included = outcome.obligations;
                     lines = format_obligations(&program.files, &vc.obligations, &included);
                 }
@@ -229,7 +235,7 @@ fn verify_spec(
         }
     }
     if let Some(err) = &result.error {
-        eprintln!("{}: {}", spec.id, err.message)
+        eprintln!("{}: {}: {}", spec.id, err.stage, err.message)
     }
     result.elapsed_ms = start.elapsed().as_millis();
     (result, lines)

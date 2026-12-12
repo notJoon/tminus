@@ -124,3 +124,59 @@ fn validates_concrete_candidates_after_deserialization() {
         ))
     );
 }
+
+#[test]
+fn validates_type_test_membership() {
+    for op in ["type_is", "type_assert"] {
+        for (open, target, valid) in [(false, 0, false), (false, 1, true), (true, 0, true)] {
+            let mut p: Program = serde_json::from_str(include_str!(
+                "../../../testdata/quotient/quotient.program.golden.json"
+            ))
+            .unwrap();
+            p.types.push(Type::Interface {
+                open,
+                methods: vec![],
+                implementors: vec![TypeId(1)],
+                exceeded_limit: 0,
+            });
+            p.funcs[1].body.push(serde_json::from_value(serde_json::json!({"kind":"eval","stmt":42,"op":op,"dst":0,"type":target,"args":[{"kind":"const","type":2}]})).unwrap());
+            let result = vcgen::validate(&p);
+            if valid {
+                result.unwrap()
+            } else {
+                let msg = result.unwrap_err().to_string();
+                assert!(
+                    msg.contains("funcs[1] stmt 42") && msg.contains("outside implementors"),
+                    "{msg}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn interface_convert_requires_one_operand() {
+    let mut p: Program = serde_json::from_str(include_str!(
+        "../../../testdata/quotient/quotient.program.golden.json"
+    ))
+    .unwrap();
+    p.types.push(Type::Interface {
+        open: true,
+        methods: vec![],
+        implementors: vec![],
+        exceeded_limit: 0,
+    });
+    let f = p.specs[0].harness.0 as usize;
+    p.funcs[f].body.insert(
+        0,
+        serde_json::from_value(
+            serde_json::json!({"kind":"eval","stmt":42,"op":"convert","dst":0,"type":2,"args":[]}),
+        )
+        .unwrap(),
+    );
+    let err = vcgen::generate(&p, &p.specs[0]).unwrap_err().to_string();
+    assert!(
+        err.contains("stmt#42") && err.contains("convert expects one operand"),
+        "{err}"
+    );
+}
