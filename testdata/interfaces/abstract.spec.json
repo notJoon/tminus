@@ -1,0 +1,10 @@
+{
+  "suite_name": "Abstract interface results",
+  "package_dir": ".",
+  "implementors": {"any": ["*Link"], "Node": ["Low"]},
+  "specs": [
+    {"id":"EndLink","steps":[{"call":"EndLink","returns":["v"]}],"postconditions":["post_v"]},
+    {"id":"BoxedLow_correct","opaque":["Box"],"steps":[{"call":"BoxedLow","returns":["v"]}],"postconditions":["(>= (* post_v post_v) 0)"]},
+    {"id":"BoxedLow_wrong","opaque":["Box"],"steps":[{"call":"BoxedLow","returns":["v"]}],"postconditions":["(= post_v 0)"],"expect":"sat"}
+  ]
+}

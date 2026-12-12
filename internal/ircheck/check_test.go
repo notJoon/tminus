@@ -2,6 +2,7 @@ package ircheck_test
 
 import (
 	"math/big"
+	"strings"
 	"testing"
 
 	"github.com/notJoon/tminus/internal/ir"
@@ -187,6 +188,37 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 			tc.mutate(d)
 			if _, err := ircheck.Check(d); err == nil {
 				t.Fatalf("expected %s to fail", tc.name)
+			}
+		})
+	}
+}
+
+func TestClosedInterfaceConvert(t *testing.T) {
+	d := validDraft()
+	d.Types = append(d.Types, ir.InterfaceType{Implementors: []ir.TypeID{1}})
+	f := &d.Funcs[1]
+	f.Values = append(f.Values, 2)
+	f.Body = append(ir.Block{ir.Eval{Op: ir.OpConvert, Dst: 3, Type: 2, Args: []ir.Operand{ir.Const{Type: 0}}}}, f.Body...)
+	_, err := ircheck.Check(d)
+	if err == nil || !strings.Contains(err.Error(), "func Quotient body[0]: convert: type 0 is not an implementor of interface 2") {
+		t.Fatalf("unexpected diagnostic: %v", err)
+	}
+}
+
+func TestInterfaceCandidatesMustBeConcrete(t *testing.T) {
+	for _, tc := range []struct {
+		field string
+		iface ir.InterfaceType
+	}{
+		{"implementors", ir.InterfaceType{Implementors: []ir.TypeID{2}}},
+		{"known_matches", ir.InterfaceType{KnownMatches: []ir.TypeID{3}}},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			d := validDraft()
+			d.Types = append(d.Types, tc.iface, ir.NamedType{Underlying: 2})
+			_, err := ircheck.Check(d)
+			if err == nil || !strings.Contains(err.Error(), "types[2]."+tc.field+"[0]") || !strings.Contains(err.Error(), "must be concrete") {
+				t.Fatalf("unexpected diagnostic: %v", err)
 			}
 		})
 	}

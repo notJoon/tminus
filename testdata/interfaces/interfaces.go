@@ -98,3 +98,16 @@ func Break(v Node) int {
 	}
 	return 1
 }
+
+type Link struct{ Next *Link }
+
+func linkResult() any { return nil }
+func EndLink() bool {
+	v, ok := linkResult().(*Link)
+	return !ok || v == nil || v.Next == nil
+}
+
+func BoxedLow() Low {
+	v, _ := Box(0).(Low)
+	return v
+}

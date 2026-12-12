@@ -2,6 +2,7 @@ package ircheck
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/notJoon/tminus/internal/ir"
 )
@@ -42,7 +43,10 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 			return fmt.Errorf("invalid array slice types")
 		}
 	case ir.OpConvert:
-		if _, ok := fc.underlying(dst).(ir.InterfaceType); ok {
+		if iface, ok := fc.underlying(dst).(ir.InterfaceType); ok {
+			if len(iface.Implementors) > 0 && !slices.Contains(iface.Implementors, args[0]) {
+				return fmt.Errorf("convert: type %d is not an implementor of interface %d", args[0], dst)
+			}
 			return nil
 		}
 		if _, ok := fc.underlying(dst).(ir.StringType); ok {

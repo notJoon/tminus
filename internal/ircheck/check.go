@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 
 	"github.com/notJoon/tminus/internal/ir"
 	"github.com/notJoon/tminus/internal/lower"
@@ -64,9 +63,21 @@ func checkProgram(p *ir.Program) error {
 				return fmt.Errorf("types[%d]: invalid pointer", i)
 			}
 		case ir.InterfaceType:
-			for _, id := range append(slices.Clone(t.Implementors), t.KnownMatches...) {
-				if !validTypeID(p, id) {
-					return fmt.Errorf("types[%d]: invalid implementor", i)
+			for _, list := range []struct {
+				name string
+				ids  []ir.TypeID
+			}{{"implementors", t.Implementors}, {"known_matches", t.KnownMatches}} {
+				for j, id := range list.ids {
+					if !validTypeID(p, id) {
+						return fmt.Errorf("types[%d].%s[%d]: invalid type %d", i, list.name, j, id)
+					}
+					underlying := id
+					if named, ok := p.Types[id].(ir.NamedType); ok {
+						underlying = named.Underlying
+					}
+					if isType[ir.InterfaceType](p, underlying) {
+						return fmt.Errorf("types[%d].%s[%d]: type %d must be concrete", i, list.name, j, id)
+					}
 				}
 			}
 			for _, method := range t.Methods {
