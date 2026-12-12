@@ -48,6 +48,7 @@ fn generate_on_stack(
         program,
         storage: Storage::default(),
         boxes: Vec::new(),
+        tag_cache: HashMap::new(),
         spec,
         harness: spec.harness,
         terms,
@@ -55,7 +56,16 @@ fn generate_on_stack(
         assumptions: Vec::new(),
         obligations: Vec::new(),
         call_counts: HashMap::new(),
-        opaque: spec.opaque.iter().map(String::as_str).collect(),
+        opaque: spec
+            .opaque
+            .iter()
+            .map(|n| (n.as_str(), CallMode::Opaque))
+            .chain(
+                spec.opaque_function
+                    .iter()
+                    .map(|n| (n.as_str(), CallMode::Function)),
+            )
+            .collect(),
         seen_assumptions: HashSet::new(),
         model_values: Vec::new(),
         call_assumptions: Vec::new(),
@@ -65,7 +75,7 @@ fn generate_on_stack(
         false_term,
     };
 
-    let (results, _) = exec.run_func(spec.harness, Vec::new(), true_term)?;
+    let (results, _) = exec.run_func(spec.harness, Vec::new(), true_term, None)?;
     if !results.is_empty() {
         return Err(VcError::InvalidIr(format!(
             "harness {} must not return values",
@@ -73,12 +83,14 @@ fn generate_on_stack(
         )));
     }
 
+    let applied: HashSet<_> = exec
+        .call_assumptions
+        .iter()
+        .filter(|a| a.predicate.is_some())
+        .map(|a| a.target.as_str())
+        .collect();
     for name in spec.contracts.keys() {
-        if !exec
-            .call_assumptions
-            .iter()
-            .any(|a| a.target == *name && a.predicate.is_some())
-        {
+        if !applied.contains(name.as_str()) {
             return Err(VcError::InvalidIr(format!(
                 "spec {} contracts[{name}]: no predicate applied at an abstract call",
                 spec.id
@@ -105,9 +117,28 @@ enum CallLocation<'a> {
     Statement(FuncId, ir::StmtId),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallMode {
+    Opaque,
+    Function,
+    Summary { exceeded_limit: usize },
+    Extern,
+    Cutoff,
+}
+impl CallMode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Opaque => "opaque",
+            Self::Function => "opaque_function",
+            Self::Summary { .. } => "interface_summary",
+            Self::Extern => "extern",
+            Self::Cutoff => "recursion_cutoff",
+        }
+    }
+}
 #[derive(Clone, Copy)]
 struct AbstractCall<'a> {
-    kind: &'static str,
+    mode: CallMode,
     name: &'a str,
 }
 
@@ -117,12 +148,19 @@ impl AbstractCall<'_> {
             VcError::Unsupported(reason) => VcError::Unsupported(format!(
                 "{}: {} {}: {reason}",
                 origin.location(files),
-                self.kind,
+                self.mode.name(),
                 self.name
             )),
             other => other,
         }
     }
+}
+
+// Dispatch bodies are shared, but inline-depth accounting follows source call sites.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ActiveCall {
+    Function(FuncId),
+    Dispatch(FuncId, ir::StmtId),
 }
 
 struct InterfaceBox<'a> {
@@ -133,6 +171,7 @@ struct InterfaceBox<'a> {
 
 struct Executor<'a> {
     boxes: Vec<InterfaceBox<'a>>,
+    tag_cache: HashMap<(TermId, TypeId), TermId>,
     program: &'a Program,
     spec: &'a ir::Spec,
     storage: Storage,
@@ -142,8 +181,8 @@ struct Executor<'a> {
     raws: Vec<RawSmt>,
     assumptions: Vec<Assumption>,
     obligations: Vec<Obligation>,
-    call_counts: HashMap<FuncId, usize>,
-    opaque: HashSet<&'a str>,
+    call_counts: HashMap<ActiveCall, usize>,
+    opaque: HashMap<&'a str, CallMode>,
     seen_assumptions: HashSet<(CallLocation<'a>, &'static str, &'a str, Option<&'a str>)>,
     model_values: Vec<crate::ModelValue>,
     call_assumptions: Vec<CallAssumption>,
@@ -181,70 +220,52 @@ impl<'a> Executor<'a> {
     }
 
     fn zero_val(&mut self, ty_id: TypeId) -> Result<Val, VcError> {
-        if matches!(
-            at(&self.program.types, ty_id.0, "TypeId")?,
-            Type::Pointer { .. }
-        ) {
-            return Ok(Val::Ptr(self.math_int(0)));
-        }
-        if matches!(underlying(self.program, ty_id)?, Type::Interface { .. }) {
-            let zero = self.math_int(0);
-            return Ok(Val::Iface {
-                tag: zero,
-                payload: zero,
-            });
-        }
-        if matches!(underlying(self.program, ty_id)?, Type::Slice { .. }) {
-            let zero = self.math_int(0);
-            return Ok(Val::Slice(SliceHeader {
-                backing: vec![],
-                off: zero,
-                len: zero,
-                cap: zero,
-                is_nil: self.true_term,
-            }));
-        }
-        if let Type::Struct { fields } = underlying(self.program, ty_id)? {
-            return Ok(Val::Struct(
+        let value = match underlying(self.program, ty_id)? {
+            Type::Pointer { .. } => Val::Ptr(self.math_int(0)),
+            Type::Interface { .. } => {
+                let zero = self.math_int(0);
+                Val::Iface {
+                    tag: zero,
+                    payload: zero,
+                }
+            }
+            Type::Slice { .. } => {
+                let zero = self.math_int(0);
+                Val::Slice(SliceHeader {
+                    backing: vec![],
+                    off: zero,
+                    len: zero,
+                    cap: zero,
+                    is_nil: self.true_term,
+                })
+            }
+            Type::Struct { fields } => Val::Struct(
                 fields
                     .iter()
                     .map(|f| self.zero_val(f.ty))
                     .collect::<Result<_, _>>()?,
-            ));
-        }
-        match convert_type(self.program, ty_id)? {
-            ty @ Ty::Int { .. } => {
-                let z = self.intern(TermOp::Int(BigInt::ZERO), ty, vec![]);
-                Ok(Val::Scalar(z))
-            }
-            Ty::Sort(name) if name != "Str" => Ok(Val::Scalar(self.intern(
-                TermOp::Var(format!("$nil_{name}")),
-                Ty::Sort(name),
-                vec![],
-            ))),
-            ty @ Ty::Sort(_) => Ok(Val::Scalar(self.intern(
-                TermOp::StringLiteral(String::new()),
-                ty,
-                vec![],
-            ))),
-            Ty::Bool => Ok(Val::Scalar(self.false_term)),
-            Ty::Array { index, elem } => {
-                let zero = match elem.as_ref() {
-                    Ty::Sort(_) => {
-                        self.intern(TermOp::StringLiteral(String::new()), *elem.clone(), vec![])
-                    }
-                    Ty::Bool => self.false_term,
-                    Ty::Int { .. } => self.intern(TermOp::Int(BigInt::ZERO), *elem.clone(), vec![]),
-                    other => return Err(VcError::Unsupported(format!("array element {other:?}"))),
+            ),
+            Type::Array { elem, .. } => {
+                let ty = convert_type(self.program, ty_id)?;
+                let Val::Scalar(zero) = self.zero_val(*elem)? else {
+                    return Err(VcError::Unsupported("non-scalar array element".into()));
                 };
-                Ok(Val::Array(self.intern(
-                    TermOp::ConstArray,
-                    Ty::Array { index, elem },
-                    vec![zero],
-                )))
+                Val::Array(self.intern(TermOp::ConstArray, ty, vec![zero]))
             }
-            other => Err(VcError::Unsupported(format!("zero value for {other:?}"))),
-        }
+            Type::Bool => Val::Scalar(self.false_term),
+            Type::String => {
+                Val::Scalar(self.intern(TermOp::StringLiteral(String::new()), Ty::Str, vec![]))
+            }
+            source => {
+                let ty = scalar_type(source, ty_id)?;
+                let op = match &ty {
+                    Ty::Sort(name) => TermOp::Var(format!("$nil_{name}")),
+                    _ => TermOp::Int(BigInt::ZERO),
+                };
+                Val::Scalar(self.intern(op, ty, vec![]))
+            }
+        };
+        Ok(value)
     }
 
     fn run_func(
@@ -252,6 +273,7 @@ impl<'a> Executor<'a> {
         func_id: FuncId,
         args: Vec<Val>,
         path: TermId,
+        dispatch_site: Option<(FuncId, &ir::Origin)>,
     ) -> Result<(Vec<Val>, TermId), VcError> {
         let program = self.program;
         let func = at(&program.funcs, func_id.0, "FuncId")?;
@@ -316,6 +338,7 @@ impl<'a> Executor<'a> {
         let mut frame = Frame {
             addresses,
             func: func_id,
+            dispatch_span: dispatch_site.and_then(|(_, o)| o.span),
             locals,
             values: vec![None; func.values.len()],
             defined_values: Vec::new(),
@@ -328,12 +351,15 @@ impl<'a> Executor<'a> {
             results: Vec::new(),
         };
 
-        *self.call_counts.entry(func_id).or_default() += 1;
+        let key = dispatch_site.map_or(ActiveCall::Function(func_id), |(caller, o)| {
+            ActiveCall::Dispatch(caller, o.stmt)
+        });
+        *self.call_counts.entry(key).or_default() += 1;
         let exec_res = self.exec_block(func, &mut frame, &func.body);
-        let count = self.call_counts.get_mut(&func_id).unwrap();
+        let count = self.call_counts.get_mut(&key).unwrap();
         *count -= 1;
         if *count == 0 {
-            self.call_counts.remove(&func_id);
+            self.call_counts.remove(&key);
         }
         exec_res?;
         if frame.jumped.iter().any(Option::is_some) {
@@ -620,21 +646,49 @@ impl<'a> Executor<'a> {
                     }
                     return Ok(());
                 }
+                let mut exceeded_limit = 0;
+                if callee.kind == CalleeKind::Iface {
+                    let Type::Interface {
+                        methods,
+                        exceeded_limit: limit,
+                        ..
+                    } = underlying(self.program, callee.iface)?
+                    else {
+                        return Err(VcError::InvalidIr("expected interface receiver".into()));
+                    };
+                    let method =
+                        methods
+                            .get(callee.method.ok_or_else(|| {
+                                VcError::InvalidIr("missing interface method".into())
+                            })?)
+                            .ok_or_else(|| VcError::InvalidIr("unknown interface method".into()))?;
+                    if method.signature_omitted {
+                        return Err(VcError::InvalidIr(
+                            "interface call requires a lowered method signature".into(),
+                        ));
+                    }
+                    if args.len() != method.params.len() + 1 || dsts.len() != method.results.len() {
+                        return Err(VcError::InvalidIr("interface method arity".into()));
+                    }
+                    exceeded_limit = *limit;
+                }
                 let boundary = match callee.kind {
                     CalleeKind::Iface if callee.func.0 == 0 => {
-                        Some(("interface_summary", callee.name.as_str()))
+                        Some((CallMode::Summary { exceeded_limit }, callee.name.as_str()))
                     }
-                    CalleeKind::Extern => Some(("extern", callee.name.as_str())),
+                    CalleeKind::Extern => Some((CallMode::Extern, callee.name.as_str())),
                     CalleeKind::Func => {
                         let target = at(&self.program.funcs, callee.func.0, "FuncId")?;
-                        if self.spec.opaque_function.contains(&target.name) {
-                            Some(("opaque_function", target.name.as_str()))
-                        } else if self.opaque.contains(target.name.as_str()) {
-                            Some(("opaque", target.name.as_str()))
-                        } else if self.call_counts.get(&callee.func).copied().unwrap_or(0)
+                        if let Some(&mode) = self.opaque.get(target.name.as_str()) {
+                            Some((mode, target.name.as_str()))
+                        } else if self
+                            .call_counts
+                            .get(&ActiveCall::Function(callee.func))
+                            .copied()
+                            .unwrap_or(0)
                             > self.spec.recursion_depth.unwrap_or(2)
                         {
-                            Some(("recursion_cutoff", target.name.as_str()))
+                            Some((CallMode::Cutoff, target.name.as_str()))
                         } else {
                             None
                         }
@@ -659,7 +713,7 @@ impl<'a> Executor<'a> {
                 }
                 // The harness calls the first source function at depth zero.
                 if self.call_counts.len() > MAX_INLINE_DEPTH + 1 {
-                    let location = if let Some(span) = origin.span {
+                    let location = if let Some(span) = frame.dispatch_span.or(origin.span) {
                         let file = at(&self.program.files, span.file.0, "file")?;
                         format!("{}:{}:{}", file.path, span.line, span.col)
                     } else {
@@ -673,7 +727,12 @@ impl<'a> Executor<'a> {
                     .iter()
                     .map(|arg| self.eval_operand(frame, arg))
                     .collect::<Result<Vec<_>, _>>()?;
-                let (results, panicked) = self.run_func(callee.func, arg_vals, active)?;
+                let (results, panicked) = self.run_func(
+                    callee.func,
+                    arg_vals,
+                    active,
+                    (callee.kind == CalleeKind::Iface).then_some((frame.func, origin)),
+                )?;
                 frame.panicked = self.or(frame.panicked, panicked);
                 if results.len() != dsts.len() {
                     return Err(VcError::InvalidIr(format!(
@@ -704,7 +763,7 @@ impl<'a> Executor<'a> {
                 if matches!(source_ty, Type::Pointer { .. }) {
                     return Err(VcError::Unsupported("symbolic pointer".into()));
                 }
-                let val = self.choose(id, to_origin(frame.func, origin), None)?;
+                let val = self.choose(id, to_origin(frame, origin), None)?;
                 set_value(frame, *dst, val)
             }
 
@@ -725,7 +784,7 @@ impl<'a> Executor<'a> {
                     local_bindings: false,
                     text: text.clone(),
                     binds: binds.iter().map(|b| b.name.clone()).collect(),
-                    origin: to_origin(frame.func, origin),
+                    origin: to_origin(frame, origin),
                 });
                 let tid = self.intern(TermOp::Raw(raw_id), dst_ty, bind_terms);
                 set_value(frame, *dst, Val::Scalar(tid))
@@ -739,7 +798,7 @@ impl<'a> Executor<'a> {
                 let term = self.under_path(TermOp::Implies, active, term);
                 self.assumptions.push(Assumption {
                     term,
-                    origin: to_origin(frame.func, origin),
+                    origin: to_origin(frame, origin),
                 });
                 Ok(())
             }
@@ -767,7 +826,7 @@ impl<'a> Executor<'a> {
                     kind: ObligationKind::Postcondition,
                     guard: active,
                     predicate: pred,
-                    origin: to_origin(frame.func, origin),
+                    origin: to_origin(frame, origin),
                 });
                 Ok(())
             }
@@ -890,7 +949,7 @@ impl<'a> Executor<'a> {
                             kind: ObligationKind::LoopExhaustion,
                             guard: live,
                             predicate,
-                            origin: to_origin(frame.func, origin),
+                            origin: to_origin(frame, origin),
                         });
                         break;
                     }
@@ -1028,17 +1087,19 @@ impl<'a> Executor<'a> {
         frame: &mut Frame,
         args: &[Operand],
         dsts: &[ir::ValueId],
-        (kind, name, target): (&'static str, &'a str, FuncId),
+        (mode, name, target): (CallMode, &'a str, FuncId),
         origin: &'a ir::Origin,
         active: TermId,
     ) -> Result<(), VcError> {
-        let site = to_origin(frame.func, origin);
-        let mut inputs = Vec::new();
-        if kind == "opaque_function" && active != self.false_term {
+        let site = to_origin(frame, origin);
+        let kind = mode.name();
+        let suffix = format!(" at {}", site.location(&self.program.files));
+        let inputs = if mode == CallMode::Function && active != self.false_term {
+            let mut inputs = Vec::new();
             for arg in args {
                 let ty = self.operand_type(frame, arg)?;
                 let val = self.eval_operand(frame, arg)?;
-                self.function_inputs(ty, val, &mut inputs, &mut Vec::new())
+                self.struct_leaves(ty, &val, &mut inputs, Some(&mut Vec::new()))
                     .map_err(|e| {
                         VcError::Unsupported(format!(
                             "{}: {kind} {name}: {e}",
@@ -1046,31 +1107,28 @@ impl<'a> Executor<'a> {
                         ))
                     })?;
             }
-        }
-        let call = AbstractCall { kind, name };
+            Some(inputs)
+        } else {
+            None
+        };
+        let call = AbstractCall { mode, name };
         let mut index = 0;
         self.bind_results(frame, dsts, active, |exec, id| {
-            let value = if kind == "opaque_function" {
-                exec.function_result(id, &site, &format!("$opaque.{}.{index}", target.0), &inputs)
+            let value = if let Some(inputs) = &inputs {
+                exec.function_result(id, &site, &format!("$opaque.{}.{index}", target.0), inputs)
             } else {
                 exec.choose(id, site.clone(), Some(call))
             }
             .map_err(|err| call.error_at(err, &site, &exec.program.files))?;
             let label = format!("{kind} {name} result{index}");
-            exec.record_value(
-                &label,
-                &format!(" at {}", site.location(&exec.program.files)),
-                active,
-                id,
-                &value,
-            )?;
+            exec.record_value(&label, &suffix, active, id, &value)?;
             index += 1;
             Ok(value)
         })?;
         if active == self.false_term {
             return Ok(());
         }
-        let location = if let Some(span) = origin.span {
+        let location = if let Some(span) = frame.dispatch_span.or(origin.span) {
             let path = self
                 .program
                 .files
@@ -1082,7 +1140,11 @@ impl<'a> Executor<'a> {
         } else {
             CallLocation::Statement(frame.func, origin.stmt)
         };
-        self.record_call_assumption(location, kind, name, None, &site);
+        let limit = match mode {
+            CallMode::Summary { exceeded_limit } if exceeded_limit > 0 => Some(exceeded_limit),
+            _ => None,
+        };
+        self.record_call_assumption(location, kind, name, None, limit, &site);
         if let Some(predicates) = self.spec.contracts.get(name) {
             let mut names = Vec::new();
             let mut terms = Vec::new();
@@ -1114,7 +1176,7 @@ impl<'a> Executor<'a> {
                     term,
                     origin: site.clone(),
                 });
-                self.record_call_assumption(location, "contract", name, Some(text), &site);
+                self.record_call_assumption(location, "contract", name, Some(text), None, &site);
             }
         }
         Ok(())
@@ -1123,7 +1185,8 @@ impl<'a> Executor<'a> {
     fn function_inputs(
         &mut self,
         ty: TypeId,
-        val: Val,
+        ptr: TermId,
+        elem: TypeId,
         inputs: &mut Vec<TermId>,
         path: &mut Vec<TypeId>,
     ) -> Result<(), VcError> {
@@ -1131,26 +1194,8 @@ impl<'a> Executor<'a> {
             return Err(VcError::Unsupported("recursive opaque input".into()));
         }
         path.push(ty);
-        match (val, underlying(self.program, ty)?) {
-            (Val::Ptr(ptr), Type::Pointer { elem }) => {
-                inputs.push(ptr);
-                let value = self.deref(ptr, *elem)?;
-                self.function_inputs(*elem, value, inputs, path)?;
-            }
-            (Val::Struct(values), Type::Struct { fields }) => {
-                for (v, f) in values.into_iter().zip(fields) {
-                    self.function_inputs(f.ty, v, inputs, path)?;
-                }
-            }
-            (Val::Array(array), Type::Array { len, .. }) => {
-                for i in 0..*len {
-                    let index = self.math_int(i);
-                    inputs.push(self.array_op(TermOp::Select, &[array, index])?);
-                }
-            }
-            (Val::Scalar(t), _) => inputs.push(t),
-            _ => return Err(VcError::Unsupported("cannot snapshot opaque input".into())),
-        }
+        let value = self.deref(ptr, elem)?;
+        self.struct_leaves(elem, &value, inputs, Some(path))?;
         path.pop();
         Ok(())
     }
@@ -1247,6 +1292,7 @@ impl<'a> Executor<'a> {
         kind: &'static str,
         name: &'a str,
         predicate: Option<&'a str>,
+        implementor_limit: Option<usize>,
         site: &Origin,
     ) {
         if self
@@ -1258,6 +1304,7 @@ impl<'a> Executor<'a> {
                 target: name.into(),
                 origin: site.clone(),
                 predicate: predicate.map(String::from),
+                implementor_limit,
             });
         }
     }
@@ -1339,19 +1386,28 @@ impl<'a> Executor<'a> {
     }
 
     fn tag_matches(&mut self, tag: TermId, ty: TypeId) -> Result<TermId, VcError> {
+        if let Some(term) = self.tag_cache.get(&(tag, ty)) {
+            return Ok(*term);
+        }
+        let term = self.compute_tag_match(tag, ty)?;
+        self.tag_cache.insert((tag, ty), term);
+        Ok(term)
+    }
+    fn compute_tag_match(&mut self, tag: TermId, ty: TypeId) -> Result<TermId, VcError> {
         if let Type::Interface {
             implementors,
             methods,
-            known_matches,
+            open,
+            ..
         } = underlying(self.program, ty)?
         {
-            if methods.is_empty() && implementors.is_empty() {
+            if methods.is_empty() && *open {
                 let zero = self.math_int(0);
                 let nil = self.fold_op(TermOp::Eq, Ty::Bool, vec![tag, zero]);
                 return Ok(self.not(nil));
             }
             let mut matched = self.false_term;
-            let candidates = if implementors.is_empty() {
+            if *open {
                 // Other packages can supply additional concrete types to an open world.
                 let limit = self.math_int(self.program.types.len());
                 let unknown = self.fold_op(TermOp::Lt, Ty::Bool, vec![limit, tag]);
@@ -1365,11 +1421,8 @@ impl<'a> Executor<'a> {
                 );
                 let yes = self.array_op(TermOp::Select, &[table, tag])?;
                 matched = self.and(unknown, yes);
-                known_matches
-            } else {
-                implementors
-            };
-            for t in candidates {
+            }
+            for t in implementors {
                 let yes = self.tag_matches(tag, *t)?;
                 matched = self.or(matched, yes)
             }
@@ -1380,51 +1433,65 @@ impl<'a> Executor<'a> {
     }
 
     fn unbox(&mut self, payload: TermId, ty: TypeId) -> Result<Val, VcError> {
+        if let TermOp::Int(id) = &self.terms[payload.0 as usize].op {
+            if let Ok(index) = usize::try_from(id)
+                && index > 0
+                && index <= self.boxes.len()
+                && let Some(value) = self.box_value(index - 1, ty)?
+            {
+                return Ok(value);
+            }
+            return self.zero_val(ty);
+        }
         let mut result = self.zero_val(ty)?;
         for i in 0..self.boxes.len() {
             let id = self.math_int(i + 1);
             let selected = self.fold_op(TermOp::Eq, Ty::Bool, vec![payload, id]);
-            if selected == self.false_term {
-                continue;
+            if selected != self.false_term
+                && let Some(value) = self.box_value(i, ty)?
+            {
+                result = self.mux(selected, &value, &result)?
             }
-            let value = if let Some(value) = self.boxes[i].values.get(&ty) {
-                value.clone()
-            } else if let Some((origin, call)) = self.boxes[i].origin.clone() {
-                let value = if call.is_none()
-                    && let Type::Pointer { elem } = underlying(self.program, ty)?
-                {
-                    let data = self.choose(*elem, origin.clone(), None)?;
-                    self.storage.objects.push(Object {
-                        ty: *elem,
-                        data: ObjectData::Owned(data),
-                    });
-                    let mut ptr = self.math_int(0);
-                    for j in 0..self.storage.objects.len() {
-                        if self.storage.objects[j].ty == *elem {
-                            let select = self.choice(Ty::Bool);
-                            let obj = self.math_int(j + 1);
-                            ptr = self.ite(select, obj, ptr);
-                        }
-                    }
-                    Val::Ptr(ptr)
-                } else {
-                    self.choose(ty, origin.clone(), call)
-                        .map_err(|err| match call {
-                            Some(call) => call.error_at(err, &origin, &self.program.files),
-                            None => err,
-                        })?
-                };
-                if let Some((name, active)) = self.boxes[i].model_label.clone() {
-                    self.record_value(&format!("{name} (payload)"), "", active, ty, &value)?;
-                }
-                self.boxes[i].values.insert(ty, value.clone());
-                value
-            } else {
-                continue;
-            };
-            result = self.mux(selected, &value, &result)?;
         }
         Ok(result)
+    }
+    fn box_value(&mut self, i: usize, ty: TypeId) -> Result<Option<Val>, VcError> {
+        let value = if let Some(value) = self.boxes[i].values.get(&ty) {
+            value.clone()
+        } else if let Some((origin, call)) = self.boxes[i].origin.clone() {
+            let value = if call.is_none()
+                && let Type::Pointer { elem } = underlying(self.program, ty)?
+            {
+                let data = self.choose(*elem, origin.clone(), None)?;
+                self.storage.objects.push(Object {
+                    ty: *elem,
+                    data: ObjectData::Owned(data),
+                });
+                let mut ptr = self.math_int(0);
+                for j in 0..self.storage.objects.len() {
+                    if self.storage.objects[j].ty == *elem {
+                        let select = self.choice(Ty::Bool);
+                        let obj = self.math_int(j + 1);
+                        ptr = self.ite(select, obj, ptr);
+                    }
+                }
+                Val::Ptr(ptr)
+            } else {
+                self.choose(ty, origin.clone(), call)
+                    .map_err(|err| match call {
+                        Some(call) => call.error_at(err, &origin, &self.program.files),
+                        None => err,
+                    })?
+            };
+            if let Some((name, active)) = self.boxes[i].model_label.clone() {
+                self.record_value(&format!("{name} (payload)"), "", active, ty, &value)?;
+            }
+            self.boxes[i].values.insert(ty, value.clone());
+            value
+        } else {
+            return Ok(None);
+        };
+        Ok(Some(value))
     }
 
     fn choice(&mut self, ty: Ty) -> TermId {
@@ -1441,8 +1508,10 @@ impl<'a> Executor<'a> {
     ) -> Result<Val, VcError> {
         let source_ty = underlying(self.program, id)?;
         match source_ty {
-            Type::Interface { implementors, .. } => {
-                let tag = if implementors.is_empty() {
+            Type::Interface {
+                open, implementors, ..
+            } => {
+                let tag = if *open {
                     let tag = self.choice(Ty::MathInt);
                     let zero = self.math_int(0);
                     let nil = self.fold_op(TermOp::Eq, Ty::Bool, vec![tag, zero]);
@@ -1757,7 +1826,7 @@ impl<'a> Executor<'a> {
             kind: ObligationKind::Trap(trap),
             guard: active,
             predicate: safe,
-            origin: to_origin(frame.func, origin),
+            origin: to_origin(frame, origin),
         });
     }
 
@@ -1915,7 +1984,7 @@ impl<'a> Executor<'a> {
             Op::Rem => (TermOp::Rem, res_ty),
             Op::Convert => {
                 if let [arg] = args.as_slice()
-                    && matches!(res_ty, Ty::Sort(_))
+                    && matches!(res_ty, Ty::Str | Ty::Sort(_))
                     && self.term_ty(*arg) == &res_ty
                 {
                     return Ok(*arg);
@@ -2004,7 +2073,7 @@ impl<'a> Executor<'a> {
                     };
                     Ok(Val::Scalar(self.int_literal(n, int_ty)))
                 }
-                ty @ Ty::Sort(_) => {
+                ty @ Ty::Str => {
                     if !string_hex.len().is_multiple_of(2)
                         || !string_hex
                             .bytes()
@@ -2028,11 +2097,14 @@ impl<'a> Executor<'a> {
 
     fn binding(&mut self, frame: &Frame, op: &Operand, name: &str) -> Result<TermId, VcError> {
         let ty = self.operand_type(frame, op)?;
-        if let Type::Interface { implementors, .. } = underlying(self.program, ty)? {
+        if let Type::Interface {
+            open, implementors, ..
+        } = underlying(self.program, ty)?
+        {
             let Val::Iface { tag, .. } = self.eval_operand(frame, op)? else {
                 return Err(VcError::InvalidIr("expected interface binding".into()));
             };
-            if implementors.is_empty() {
+            if *open {
                 return Ok(tag);
             }
             let mut result = self.math_int(0);
@@ -2049,7 +2121,7 @@ impl<'a> Executor<'a> {
         // Represent a struct snapshot by its leaves in declaration and array-index order.
         let v = self.eval_operand(frame, op)?;
         let mut leaves = Vec::new();
-        self.struct_leaves(ty, &v, &mut leaves)
+        self.struct_leaves(ty, &v, &mut leaves, None)
             .map_err(|err| match err {
                 VcError::Unsupported(reason) => {
                     VcError::Unsupported(format!("spec {} binding {name}: {reason}", self.spec.id))
@@ -2072,18 +2144,24 @@ impl<'a> Executor<'a> {
         Ok(arr)
     }
 
-    fn struct_leaves(&mut self, ty: TypeId, v: &Val, out: &mut Vec<TermId>) -> Result<(), VcError> {
+    fn struct_leaves(
+        &mut self,
+        ty: TypeId,
+        v: &Val,
+        out: &mut Vec<TermId>,
+        mut pointees: Option<&mut Vec<TypeId>>,
+    ) -> Result<(), VcError> {
         match (underlying(self.program, ty)?, v) {
             (Type::Struct { fields }, Val::Struct(values)) => {
                 for (f, v) in fields.iter().zip(values) {
-                    self.struct_leaves(f.ty, v, out)?
+                    self.struct_leaves(f.ty, v, out, pointees.as_deref_mut())?
                 }
             }
             (Type::Array { len, elem }, Val::Array(arr)) => {
                 for i in 0..*len {
                     let index = self.math_int(i);
                     let item = self.array_op(TermOp::Select, &[*arr, index])?;
-                    self.struct_leaves(*elem, &Val::Scalar(item), out)?
+                    self.struct_leaves(*elem, &Val::Scalar(item), out, pointees.as_deref_mut())?
                 }
             }
             (Type::Bool, Val::Scalar(b)) => {
@@ -2100,6 +2178,12 @@ impl<'a> Executor<'a> {
                 return Err(VcError::Unsupported(
                     "whole struct snapshot with string field: observe the field directly".into(),
                 ));
+            }
+            (Type::Pointer { elem }, Val::Ptr(ptr)) => {
+                out.push(*ptr);
+                if let Some(path) = pointees {
+                    self.function_inputs(ty, *ptr, *elem, out, path)?;
+                }
             }
             (_, Val::Ptr(t) | Val::Scalar(t)) => out.push(*t),
             _ => return Err(VcError::Unsupported("struct snapshot field".into())),
@@ -2179,36 +2263,37 @@ fn underlying(program: &Program, id: TypeId) -> Result<&Type, VcError> {
 fn convert_type(program: &Program, id: TypeId) -> Result<Ty, VcError> {
     match underlying(program, id)? {
         Type::Array { elem, .. } => {
-            let elem = match underlying(program, *elem)? {
-                Type::Int { bits, signed } => Ty::Int {
-                    bits: *bits,
-                    signed: *signed,
-                },
-                Type::String => Ty::Sort("Str".into()),
-                Type::Bool => Ty::Bool,
-                other => return Err(VcError::Unsupported(format!("array element {other:?}"))),
-            };
+            let element = underlying(program, *elem)?;
+            if matches!(element, Type::Array { .. } | Type::External { .. }) {
+                return Err(VcError::Unsupported(format!("array element {element:?}")));
+            }
             Ok(Ty::Array {
                 index: Box::new(Ty::MathInt),
-                elem: Box::new(elem),
+                elem: Box::new(convert_type(program, *elem)?),
             })
         }
+        source => scalar_type(source, id),
+    }
+}
+
+fn scalar_type(source: &Type, id: TypeId) -> Result<Ty, VcError> {
+    match source {
         Type::Int { bits, signed } => Ok(Ty::Int {
             bits: *bits,
             signed: *signed,
         }),
         Type::External { name } if name == "func" => Ok(Ty::Sort(format!("Func_{}", id.0))),
-        Type::String => Ok(Ty::Sort("Str".into())),
+        Type::String => Ok(Ty::Str),
         Type::Bool => Ok(Ty::Bool),
         other => Err(VcError::Unsupported(format!("type {other:?}"))),
     }
 }
 
-fn to_origin(func: FuncId, o: &ir::Origin) -> Origin {
+fn to_origin(frame: &Frame, o: &ir::Origin) -> Origin {
     Origin {
-        func,
+        func: frame.func,
         stmt: o.stmt,
-        span: o.span,
+        span: frame.dispatch_span.or(o.span),
         spec: o.spec.clone(),
     }
 }

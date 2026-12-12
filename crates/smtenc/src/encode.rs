@@ -1,8 +1,10 @@
 //! Encoding of verification conditions into SMT-LIB2 text.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
+use indexmap::IndexSet;
 use num_bigint::{BigInt, Sign};
 use vcgen::term::{self, Term, TermId, TermOp, Ty};
 use vcgen::{AssumptionId, ObligationId, ObligationKind, RawId, VerificationConditions};
@@ -31,6 +33,7 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
         functions: HashSet::new(),
         contracts: HashMap::new(),
         raw_bindings: BTreeMap::new(),
+        raw_symbols: vec![OnceCell::new(); vc.raws.len()],
         binding_defs: Vec::new(),
     };
 
@@ -57,10 +60,33 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
         included_obligations.push(ObligationId(idx as u32));
     }
 
-    let mut probes = HashMap::new();
+    let mut probes = IndexSet::new();
+    let mut work = WitnessWork::default();
+    for (name, &term) in &state.raw_bindings {
+        if name.starts_with("pre_")
+            && !matches!(
+                state.term_at(term)?.op,
+                TermOp::Int(_) | TermOp::Bool(_) | TermOp::StringLiteral(_)
+            )
+        {
+            work.pre_names.entry(term).or_default().push(name.clone());
+        }
+    }
+    let mut counts = HashMap::new();
+    for (i, value) in vc.model_values.iter().enumerate() {
+        let count = counts.entry(&value.name).or_insert(0);
+        *count += 1;
+        let name = if *count == 1 {
+            value.name.clone()
+        } else {
+            format!("{} (call {})", value.name, count)
+        };
+        work.model_names.push(name);
+        work.model_indices.entry(value.term).or_default().push(i);
+    }
     let mut witnesses = Vec::new();
     for (&id, expr) in included_obligations.iter().zip(&ob_exprs) {
-        witnesses.push(state.witness(id, expr, &mut probes)?);
+        witnesses.push(state.witness(id, expr, &mut probes, &mut work)?);
     }
 
     // Declarations come first because term encoding appends declare-consts and
@@ -90,13 +116,7 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
         spec: vc.spec.clone(),
         logic: "ALL".into(),
         body,
-        probes: {
-            let mut ordered = vec![String::new(); probes.len()];
-            for (expr, i) in probes {
-                ordered[i] = expr;
-            }
-            ordered
-        },
+        probes: probes.into_iter().collect(),
         witnesses,
         obligations: included_obligations,
         assumptions: (0..vc.assumptions.len())
@@ -107,9 +127,13 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
     })
 }
 
-fn probe(probes: &mut HashMap<String, usize>, expr: String) -> usize {
-    let index = probes.len();
-    *probes.entry(expr).or_insert(index)
+#[derive(Default)]
+struct WitnessWork {
+    visited: HashSet<TermId>,
+    pending: Vec<TermId>,
+    pre_names: HashMap<TermId, Vec<String>>,
+    model_indices: HashMap<TermId, Vec<usize>>,
+    model_names: Vec<String>,
 }
 
 struct EncodeState<'a> {
@@ -121,6 +145,7 @@ struct EncodeState<'a> {
     functions: HashSet<String>,
     contracts: HashMap<TermId, Vec<TermId>>,
     raw_bindings: BTreeMap<String, TermId>,
+    raw_symbols: Vec<OnceCell<HashSet<&'a str>>>,
     binding_defs: Vec<String>,
 }
 
@@ -129,23 +154,34 @@ impl<'a> EncodeState<'a> {
         &mut self,
         id: ObligationId,
         expr: &str,
-        probes: &mut HashMap<String, usize>,
+        probes: &mut IndexSet<String>,
+        work: &mut WitnessWork,
     ) -> Result<crate::Witness, EncodeError> {
         let ob = &self.vc.obligations[id.0 as usize];
-        let mut visited = HashSet::new();
+        let visited = &mut work.visited;
+        visited.clear();
+        let mut models = Vec::new();
         let mut names = BTreeSet::new();
-        let mut pending = vec![ob.guard, ob.predicate];
+        let pending = &mut work.pending;
+        pending.extend([ob.guard, ob.predicate]);
         while let Some(term) = pending.pop() {
             if !visited.insert(term) {
                 continue;
+            }
+            if let Some(pre) = work.pre_names.get(&term) {
+                names.extend(pre.iter().cloned())
+            }
+            if let Some(indices) = work.model_indices.get(&term) {
+                models.extend_from_slice(indices)
             }
             if let Some(contracts) = self.contracts.get(&term) {
                 pending.extend(contracts);
             }
             let node = self.term_at(term)?;
             if let TermOp::Raw(raw) = node.op {
-                let raw = &self.vc.raws[raw.0 as usize];
-                let symbols = raw.symbols();
+                let id = raw.0 as usize;
+                let raw = &self.vc.raws[id];
+                let symbols = self.raw_symbols[id].get_or_init(|| raw.symbols());
                 for (name, &arg) in raw.binds.iter().zip(&node.args) {
                     if symbols.contains(name.as_str()) {
                         pending.push(arg);
@@ -159,41 +195,28 @@ impl<'a> EncodeState<'a> {
             }
         }
         let mut values = Vec::new();
-        for (name, &term) in &self.raw_bindings {
-            if names.contains(name)
-                || (name.starts_with("pre_")
-                    && visited.contains(&term)
-                    && !matches!(
-                        self.term_at(term)?.op,
-                        TermOp::Int(_) | TermOp::Bool(_) | TermOp::StringLiteral(_)
-                    ))
-            {
-                values.push((
-                    name.clone(),
-                    probe(probes, self.enc.memo[&(term, Repr::Natural)].clone()),
-                    None,
-                ));
+        for name in names {
+            if let Some(&term) = self.raw_bindings.get(&name) {
+                values.push(crate::WitnessValue {
+                    name,
+                    probe: probes
+                        .insert_full(self.enc.memo[&(term, Repr::Natural)].clone())
+                        .0,
+                    guard: None,
+                });
             }
         }
-        let mut occurrences = HashMap::new();
-        for value in &self.vc.model_values {
-            let count = occurrences.entry(&value.name).or_insert(0);
-            *count += 1;
-            if visited.contains(&value.term) {
-                let name = if *count == 1 {
-                    value.name.clone()
-                } else {
-                    format!("{} (call {})", value.name, count)
-                };
-                values.push((
-                    name,
-                    probe(probes, self.encode_term(value.term)?),
-                    Some(probe(probes, self.encode_term(value.active)?)),
-                ));
-            }
+        models.sort_unstable();
+        for i in models {
+            let value = &self.vc.model_values[i];
+            values.push(crate::WitnessValue {
+                name: work.model_names[i].clone(),
+                probe: probes.insert_full(self.encode_term(value.term)?).0,
+                guard: Some(probes.insert_full(self.encode_term(value.active)?).0),
+            });
         }
         Ok(crate::Witness {
-            holds: probe(probes, expr.to_owned()),
+            holds: probes.insert_full(expr.to_owned()).0,
             values,
         })
     }
@@ -383,7 +406,7 @@ impl<'a> EncodeState<'a> {
                 let expr = self.encode_raw(*raw_id, &term.args)?;
                 let raw = &self.vc.raws[raw_id.0 as usize];
                 if raw.local_bindings {
-                    let symbols = raw.symbols();
+                    let symbols = self.raw_symbols[raw_id.0 as usize].get_or_init(|| raw.symbols());
                     for (name, arg) in raw.binds.iter().zip(&term.args) {
                         if name.starts_with("result") && symbols.contains(name.as_str()) {
                             self.contracts.entry(*arg).or_default().push(id);
@@ -517,6 +540,9 @@ fn smt_symbol(op: &TermOp) -> &'static str {
 
 fn collect_sorts(ty: &Ty, sorts: &mut BTreeSet<String>) {
     match ty {
+        Ty::Str => {
+            sorts.insert("Str".into());
+        }
         Ty::Sort(name) => {
             sorts.insert(name.clone());
         }
@@ -531,6 +557,7 @@ fn collect_sorts(ty: &Ty, sorts: &mut BTreeSet<String>) {
 fn smt_sort(ty: &Ty) -> Result<String, EncodeError> {
     match ty {
         Ty::Sort(name) if is_valid_smt_ident(name) => Ok(name.clone()),
+        Ty::Str => Ok("Str".into()),
         Ty::Bool => Ok("Bool".into()),
         Ty::Int { .. } | Ty::MathInt => Ok("Int".into()),
         Ty::Array { index, elem } => {

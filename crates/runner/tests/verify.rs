@@ -34,7 +34,9 @@ fn tminus_verify_cli_outputs_and_rejections() {
     let mut cyclic: serde_json::Value = serde_json::from_str(QUOTIENT_GOLDEN).unwrap();
     let types = cyclic["types"].as_array_mut().unwrap();
     let id = types.len();
-    types.push(serde_json::json!({"kind":"interface", "methods":[], "implementors":[id]}));
+    types.push(
+        serde_json::json!({"kind":"interface", "open":false, "methods":[], "implementors":[id]}),
+    );
     fs::write(&scratch, cyclic.to_string()).unwrap();
     let rejected = Command::new(bin).arg(&scratch).output().unwrap();
     assert_eq!(rejected.status.code(), Some(1));
@@ -236,6 +238,18 @@ fn reports_interface_summaries_and_recursion() {
             "{sites:?}"
         );
     }
+    let capped: Vec<_> = rows
+        .iter()
+        .filter(|row| {
+            row["assumptions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["implementor_limit"] == 8)
+        })
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(capped, ["OverCap_correct", "OverCap_wrong"]);
     let closed = rows
         .iter()
         .find(|r| r["id"] == "Dispatch1_correct")
@@ -330,6 +344,40 @@ fn abstract_interface_pointer_error_uses_the_source_call() {
     let err = vcgen::generate(&p, &p.specs[0]).unwrap_err().to_string();
     assert!(
         err.contains("interfaces.go:106:11: opaque linkResult: symbolic pointer result"),
+        "{err}"
+    );
+}
+
+#[test]
+fn shared_dispatch_preserves_call_sites_and_requires_a_signature() {
+    let mut p: Program =
+        serde_json::from_slice(&lower_spec("testdata/interfaces/interfaces.spec.json")).unwrap();
+    let spec = p
+        .specs
+        .iter_mut()
+        .find(|s| s.id == "Depth_correct")
+        .unwrap();
+    spec.opaque.push("Low.Score".into());
+    let spec = p.specs.iter().find(|s| s.id == "Depth_correct").unwrap();
+    let vc = vcgen::generate(&p, spec).unwrap();
+    let score = vc
+        .call_assumptions
+        .iter()
+        .find(|a| a.target == "Low.Score")
+        .unwrap();
+    assert_eq!(score.origin.span.unwrap().line, 36);
+    for ty in &mut p.types {
+        if let vcgen::ir::Type::Interface { methods, .. } = ty {
+            for method in methods.iter_mut().filter(|m| m.name == "Score") {
+                method.signature_omitted = true;
+                method.params.clear();
+                method.results.clear();
+            }
+        }
+    }
+    let err = vcgen::generate(&p, spec).unwrap_err();
+    assert!(
+        matches!(err,vcgen::VcError::InvalidIr(ref reason) if reason.contains("lowered method signature")),
         "{err}"
     );
 }

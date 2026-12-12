@@ -43,6 +43,7 @@ pub struct SliceHeader {
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub func: FuncId,
+    pub(crate) dispatch_span: Option<crate::ir::Span>,
     pub locals: Vec<Val>,
     pub addresses: std::collections::HashMap<crate::ir::LocalId, usize>,
     pub values: Vec<Option<Val>>,

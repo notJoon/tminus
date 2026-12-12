@@ -111,26 +111,19 @@ fn verify() -> Result<bool, Box<dyn std::error::Error>> {
                 a.kind,
                 a.target,
                 a.location,
-                a.predicate.as_deref().unwrap_or("")
+                a.predicate
+                    .clone()
+                    .or_else(|| a
+                        .implementor_limit
+                        .map(|limit| format!("(implementor limit {limit} exceeded)")))
+                    .unwrap_or_default()
             );
         }
         for ob_line in lines {
             println!("  {ob_line}");
         }
-        if let Some(reason) = &row.model_unavailable {
-            println!("  model unavailable ({reason})");
-        }
-        for ob in &row.obligations {
-            if let Some(values) = &ob.model {
-                println!(
-                    "  failed {} at {}",
-                    ob.kind,
-                    ob.location.as_deref().unwrap()
-                );
-                for (name, value) in values {
-                    println!("    {name} = {value}");
-                }
-            }
+        if row.verdict == "timeout" || row.verdict.starts_with("unknown(") {
+            println!("  model unavailable ({})", row.verdict);
         }
     }
 
@@ -152,7 +145,6 @@ fn verify_spec(
         verdict: "error".into(),
         elapsed_ms: 0,
         check_safety: spec.check_safety,
-        model_unavailable: None,
         obligations: vec![],
         error: None,
     };
@@ -168,6 +160,7 @@ fn verify_spec(
             for site in vc.call_assumptions.drain(..) {
                 result.assumptions.push(ReportedAssumption {
                     kind: site.kind.into(),
+                    implementor_limit: site.implementor_limit,
                     target: site.target,
                     predicate: site.predicate,
                     location: site.origin.location(&program.files),
@@ -190,17 +183,11 @@ fn verify_spec(
                 Ok(query) => {
                     let outcome = run(&query, spec.expect, timeout);
                     result.verdict = verdict_label(&outcome.verdict);
-                    match outcome.verdict {
-                        Verdict::Error(reason) => {
-                            result.error = Some(BuildError {
-                                stage: "solver".into(),
-                                message: reason,
-                            })
-                        }
-                        Verdict::Timeout | Verdict::Unknown(_) => {
-                            result.model_unavailable = Some(result.verdict.clone());
-                        }
-                        _ => {}
+                    if let Verdict::Error(reason) = outcome.verdict {
+                        result.error = Some(BuildError {
+                            stage: "solver".into(),
+                            message: reason,
+                        });
                     }
                     models = outcome.models;
                     included = outcome.obligations;
@@ -209,19 +196,29 @@ fn verify_spec(
             }
             for (i, ob) in vc.obligations.iter().enumerate() {
                 let span = ob.origin.span;
-                result.obligations.push(ReportedObligation {
+                let report = ReportedObligation {
                     kind: obligation_kind_label(ob.kind).into(),
                     path: span
                         .and_then(|s| program.files.get(s.file.0 as usize))
                         .map(|f| f.path.clone()),
                     line: span.map(|s| s.line),
                     col: span.map(|s| s.col),
-                    location: models
-                        .contains_key(&ObligationId(i as u32))
-                        .then(|| ob.origin.location(&program.files)),
                     model: models.remove(&ObligationId(i as u32)),
                     included: included.contains(&ObligationId(i as u32)),
-                });
+                };
+                if let Some(values) = &report.model {
+                    let location = match (&report.path, report.line, report.col) {
+                        (Some(path), Some(line), Some(col)) => format!("{path}:{line}:{col}"),
+                        _ => ob.origin.location(&program.files),
+                    };
+                    lines.push(format!("failed {} at {location}", report.kind));
+                    lines.extend(
+                        values
+                            .iter()
+                            .map(|(name, value)| format!("  {name} = {value}")),
+                    );
+                }
+                result.obligations.push(report);
             }
         }
     }

@@ -38,32 +38,22 @@ pub struct Program {
 fn read_types<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Type>, D::Error> {
     let types: Vec<Type> = null_as_empty(deserializer)?;
     for (i, ty) in types.iter().enumerate() {
-        let Type::Interface {
-            implementors,
-            known_matches,
-            ..
-        } = ty
-        else {
+        let Type::Interface { implementors, .. } = ty else {
             continue;
         };
-        for (field, ids) in [
-            ("implementors", implementors),
-            ("known_matches", known_matches),
-        ] {
-            for (j, id) in ids.iter().enumerate() {
-                let candidate = match types.get(id.0 as usize) {
-                    Some(Type::Named { underlying, .. }) => types.get(underlying.0 as usize),
-                    other => other,
-                };
-                if matches!(
-                    candidate,
-                    None | Some(Type::Interface { .. } | Type::Named { .. })
-                ) {
-                    return Err(serde::de::Error::custom(format!(
-                        "types[{i}].{field}[{j}]: type {} must be concrete",
-                        id.0
-                    )));
-                }
+        for (j, id) in implementors.iter().enumerate() {
+            let candidate = match types.get(id.0 as usize) {
+                Some(Type::Named { underlying, .. }) => types.get(underlying.0 as usize),
+                other => other,
+            };
+            if matches!(
+                candidate,
+                None | Some(Type::Interface { .. } | Type::Named { .. })
+            ) {
+                return Err(serde::de::Error::custom(format!(
+                    "types[{i}].implementors[{j}]: type {} must be concrete",
+                    id.0
+                )));
             }
         }
     }
@@ -170,8 +160,9 @@ pub enum Type {
         elem: TypeId,
     },
     Interface {
+        open: bool,
         #[serde(default)]
-        known_matches: Vec<TypeId>,
+        exceeded_limit: usize,
         #[serde(deserialize_with = "null_as_empty")]
         methods: Vec<IfaceMethod>,
         #[serde(deserialize_with = "null_as_empty")]
@@ -197,6 +188,8 @@ pub struct Field {
 
 #[derive(Debug, Deserialize)]
 pub struct IfaceMethod {
+    #[serde(default)]
+    pub signature_omitted: bool,
     pub name: String,
     #[serde(deserialize_with = "null_as_empty")]
     pub params: Vec<TypeId>,
@@ -481,6 +474,8 @@ impl TrapKind {
 
 #[derive(Debug, Deserialize)]
 pub struct Callee {
+    #[serde(default)]
+    pub method: Option<usize>,
     pub kind: CalleeKind,
     pub func: FuncId,
     pub iface: TypeId,

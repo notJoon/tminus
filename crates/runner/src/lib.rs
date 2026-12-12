@@ -154,16 +154,23 @@ fn solve(
         let probes = query.map_or(&[][..], |q| q.probes.as_slice());
         if let Some(q) = query {
             use std::fmt::Write;
-            let mut prefix = "$witness.".to_string();
-            while body.contains(&prefix) {
-                prefix.push('$');
-            }
+            let base = "$witness.";
+            let extra = body
+                .match_indices(base)
+                .map(|(i, _)| {
+                    1 + body[i + base.len()..]
+                        .bytes()
+                        .take_while(|&b| b == b'$')
+                        .count()
+                })
+                .max()
+                .unwrap_or(0);
+            let prefix = format!("{base}{}", "$".repeat(extra));
             let flags: std::collections::HashSet<_> = q
                 .witnesses
                 .iter()
                 .flat_map(|w| {
-                    std::iter::once(w.holds)
-                        .chain(w.values.iter().filter_map(|(_, _, guard)| *guard))
+                    std::iter::once(w.holds).chain(w.values.iter().filter_map(|v| v.guard))
                 })
                 .collect();
             for (i, expr) in probes.iter().enumerate() {
@@ -238,13 +245,13 @@ pub fn run(query: &SmtQuery, expected: Expect, timeout: Duration) -> SolverOutco
                 continue;
             }
             let mut values = BTreeMap::new();
-            for (name, i, guard) in &w.values {
-                if let Some(g) = guard
-                    && !boolean(*g)?
+            for value in &w.values {
+                if let Some(g) = value.guard
+                    && !boolean(g)?
                 {
                     continue;
                 }
-                values.insert(name.clone(), eval(*i)?.to_string());
+                values.insert(value.name.clone(), eval(value.probe)?.to_string());
             }
             models.insert(id, values);
         }

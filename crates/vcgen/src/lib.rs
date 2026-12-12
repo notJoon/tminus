@@ -58,6 +58,7 @@ impl Origin {
 
 #[derive(Debug)]
 pub struct CallAssumption {
+    pub implementor_limit: Option<usize>,
     pub kind: &'static str,
     pub target: String,
     pub origin: Origin,

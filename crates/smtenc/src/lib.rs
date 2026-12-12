@@ -63,7 +63,14 @@ pub struct SmtQuery {
 #[derive(Debug)]
 pub struct Witness {
     pub holds: usize,
-    pub values: Vec<(String, usize, Option<usize>)>,
+    pub values: Vec<WitnessValue>,
+}
+
+#[derive(Debug)]
+pub struct WitnessValue {
+    pub name: String,
+    pub probe: usize,
+    pub guard: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
