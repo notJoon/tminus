@@ -143,6 +143,16 @@ impl<'a> Executor<'a> {
         ) {
             return Ok(Val::Ptr(self.math_int(0)));
         }
+        if matches!(underlying(self.program, ty_id)?, Type::Slice { .. }) {
+            let zero = self.math_int(0);
+            return Ok(Val::Slice(SliceHeader {
+                backing: vec![],
+                off: zero,
+                len: zero,
+                cap: zero,
+                is_nil: self.true_term,
+            }));
+        }
         if let Type::Struct { fields } = underlying(self.program, ty_id)? {
             return Ok(Val::Struct(
                 fields
@@ -156,9 +166,17 @@ impl<'a> Executor<'a> {
                 let z = self.intern(TermOp::Int(BigInt::ZERO), ty, vec![]);
                 Ok(Val::Scalar(z))
             }
+            ty @ Ty::Sort(_) => Ok(Val::Scalar(self.intern(
+                TermOp::StringLiteral(String::new()),
+                ty,
+                vec![],
+            ))),
             Ty::Bool => Ok(Val::Scalar(self.false_term)),
             Ty::Array { index, elem } => {
                 let zero = match elem.as_ref() {
+                    Ty::Sort(_) => {
+                        self.intern(TermOp::StringLiteral(String::new()), *elem.clone(), vec![])
+                    }
                     Ty::Bool => self.false_term,
                     Ty::Int { .. } => self.intern(TermOp::Int(BigInt::ZERO), *elem.clone(), vec![]),
                     other => return Err(VcError::Unsupported(format!("array element {other:?}"))),
@@ -1009,6 +1027,8 @@ impl<'a> Executor<'a> {
                     .map(|(a, b)| self.mux(c, a, b))
                     .collect::<Result<_, _>>()?,
             ),
+            (Val::Slice(_), Val::Slice(_)) if c == self.true_term || y == n => y.clone(),
+            (Val::Slice(_), Val::Slice(_)) if c == self.false_term => n.clone(),
             (Val::Array(y), Val::Array(n)) => Val::Array(self.ite(c, *y, *n)),
             _ => return Err(VcError::Unsupported("branch value type".into())),
         })
@@ -1446,6 +1466,12 @@ impl<'a> Executor<'a> {
             Op::Quo => (TermOp::Quo, res_ty),
             Op::Rem => (TermOp::Rem, res_ty),
             Op::Convert => {
+                if let [arg] = args.as_slice()
+                    && matches!(res_ty, Ty::Sort(_))
+                    && self.term_ty(*arg) == &res_ty
+                {
+                    return Ok(*arg);
+                }
                 // Widening keeps every value in range, so no wrap is needed.
                 if let (
                     [arg],
@@ -1507,12 +1533,17 @@ impl<'a> Executor<'a> {
             Operand::Const { ty, .. }
                 if matches!(
                     at(&self.program.types, ty.0, "TypeId")?,
-                    Type::Pointer { .. }
+                    Type::Pointer { .. } | Type::Slice { .. }
                 ) =>
             {
                 self.zero_val(*ty)
             }
-            Operand::Const { ty, int, bool: b } => match convert_type(self.program, *ty)? {
+            Operand::Const {
+                ty,
+                int,
+                bool: b,
+                string_hex,
+            } => match convert_type(self.program, *ty)? {
                 int_ty @ Ty::Int { .. } => {
                     let n = match int {
                         Some(s) => s.parse::<BigInt>().map_err(|e| {
@@ -1521,6 +1552,22 @@ impl<'a> Executor<'a> {
                         None => BigInt::ZERO,
                     };
                     Ok(Val::Scalar(self.int_literal(n, int_ty)))
+                }
+                ty @ Ty::Sort(_) => {
+                    if !string_hex.len().is_multiple_of(2)
+                        || !string_hex
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    {
+                        return Err(VcError::InvalidIr(
+                            "string literal requires lowercase hex bytes".into(),
+                        ));
+                    }
+                    Ok(Val::Scalar(self.intern(
+                        TermOp::StringLiteral(string_hex.clone()),
+                        ty,
+                        vec![],
+                    )))
                 }
                 Ty::Bool => Ok(Val::Scalar(self.bool_term(*b))),
                 other => Err(VcError::Unsupported(format!("constant of type {other:?}"))),
@@ -1571,6 +1618,11 @@ impl<'a> Executor<'a> {
                 let yes = self.math_int(1);
                 let no = self.math_int(0);
                 out.push(self.ite(*b, yes, no))
+            }
+            (Type::String, _) => {
+                return Err(VcError::Unsupported(
+                    "whole struct snapshot with string field: observe the field directly".into(),
+                ));
             }
             (_, Val::Ptr(t) | Val::Scalar(t)) => out.push(*t),
             _ => return Err(VcError::Unsupported("struct snapshot field".into())),
@@ -1655,6 +1707,7 @@ fn convert_type(program: &Program, id: TypeId) -> Result<Ty, VcError> {
                     bits: *bits,
                     signed: *signed,
                 },
+                Type::String => Ty::Sort("Str".into()),
                 Type::Bool => Ty::Bool,
                 other => return Err(VcError::Unsupported(format!("array element {other:?}"))),
             };
@@ -1667,6 +1720,7 @@ fn convert_type(program: &Program, id: TypeId) -> Result<Ty, VcError> {
             bits: *bits,
             signed: *signed,
         }),
+        Type::String => Ok(Ty::Sort("Str".into())),
         Type::Bool => Ok(Ty::Bool),
         other => Err(VcError::Unsupported(format!("type {other:?}"))),
     }
@@ -1810,6 +1864,7 @@ mod tests {
             cond: Operand::Const {
                 ty: ir::TypeId(1),
                 int: None,
+                string_hex: String::new(),
                 bool: false,
             },
         });

@@ -61,6 +61,7 @@ pub enum Ty {
 pub enum TermOp {
     Int(BigInt),
     Bool(bool),
+    StringLiteral(String),
     /// Free symbol from Choose or a spec decl.
     Var(String),
     Not,

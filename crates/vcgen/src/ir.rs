@@ -113,6 +113,7 @@ pub enum Type {
         signed: bool,
     },
     Bool,
+    String,
     Array {
         len: u64,
         elem: TypeId,
@@ -357,13 +358,15 @@ pub enum Operand {
     Value {
         id: ValueId,
     },
-    /// `int` is a decimal string. Other types without `int` or `bool` are zero values.
+    /// Integers use decimal and Go string bytes use lowercase hex. Omitted payloads are zero.
     Const {
         #[serde(rename = "type")]
         ty: TypeId,
         int: Option<String>,
         #[serde(default)]
         bool: bool,
+        #[serde(default)]
+        string_hex: String,
     },
 }
 

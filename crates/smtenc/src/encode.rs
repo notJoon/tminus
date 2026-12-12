@@ -19,6 +19,8 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
     }
     let mut state = EncodeState {
         uses,
+        string_sort: false,
+        literals: Vec::new(),
         vc,
         enc: Encoder {
             config,
@@ -56,6 +58,9 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
     // Declarations come first because term encoding appends declare-consts and
     // define-funs while the asserts above are built.
     let mut body = String::new();
+    if state.string_sort {
+        body.push_str("(declare-sort Str 0)\n");
+    }
     for decl in state
         .enc
         .decls
@@ -64,6 +69,9 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
         .chain(&state.binding_defs)
     {
         writeln!(body, "{decl}").unwrap();
+    }
+    if state.literals.len() > 1 {
+        writeln!(body, "(assert (distinct {}))", state.literals.join(" ")).unwrap();
     }
     for expr in &assumptions {
         writeln!(body, "(assert {expr})").unwrap();
@@ -86,6 +94,8 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
 struct EncodeState<'a> {
     vc: &'a VerificationConditions,
     enc: Encoder,
+    string_sort: bool,
+    literals: Vec<String>,
     uses: HashMap<TermId, usize>,
     raw_bindings: HashMap<String, TermId>,
     binding_defs: Vec<String>,
@@ -127,6 +137,11 @@ impl<'a> EncodeState<'a> {
     fn encode_node(&mut self, id: TermId) -> Result<(), EncodeError> {
         let term = self.term_at(id)?;
         let expr = match &term.op {
+            TermOp::StringLiteral(_) => {
+                let name = self.encode_var(&format!("$lit_{}", id.0), &term.ty)?;
+                self.literals.push(name.clone());
+                name
+            }
             TermOp::Int(n) => encode_int_literal(n, &term.ty)?,
             TermOp::Bool(b) => b.to_string(),
             TermOp::Var(name) => self.encode_var(name, &term.ty)?,
@@ -269,6 +284,7 @@ impl<'a> EncodeState<'a> {
             return Err(EncodeError::InvalidBindingName(name.to_owned()));
         }
         // The term memo encodes each Var once, so it is declared once.
+        self.string_sort |= uses_string_sort(ty);
         let sort = smt_sort(ty)?;
         self.enc
             .decls
@@ -368,8 +384,17 @@ fn smt_symbol(op: &TermOp) -> &'static str {
     }
 }
 
+fn uses_string_sort(ty: &Ty) -> bool {
+    match ty {
+        Ty::Sort(name) => name == "Str",
+        Ty::Array { index, elem } => uses_string_sort(index) || uses_string_sort(elem),
+        _ => false,
+    }
+}
+
 fn smt_sort(ty: &Ty) -> Result<String, EncodeError> {
     match ty {
+        Ty::Sort(name) if name == "Str" => Ok(name.clone()),
         Ty::Bool => Ok("Bool".into()),
         Ty::Int { .. } | Ty::MathInt => Ok("Int".into()),
         Ty::Array { index, elem } => {
