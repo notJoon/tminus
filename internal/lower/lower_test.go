@@ -248,7 +248,7 @@ func TestUnsupportedOperationsHavePosition(t *testing.T) {
 		{"range", "for range [2]int{} { x++ }", "*ast.RangeStmt"},
 		{"fallthrough", "switch x{case 0:fallthrough;default:}", "fallthrough"},
 		{"break", "switch x{case 0:break}", "break statement"},
-		{"type_switch", "switch any(x).(type){case int:}", "*ast.TypeSwitchStmt"},
+		{"impossible_assertion", "var e error; _ = e.(int)", "int does not implement error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

@@ -45,8 +45,9 @@ type PointerType struct {
 }
 
 type InterfaceType struct {
+	KnownMatches []TypeID      `json:"known_matches,omitempty"` // concrete tags satisfying an open interface
 	Methods      []IfaceMethod `json:"methods"`
-	Implementors []TypeID      `json:"implementors"` // named types of this program that satisfy it
+	Implementors []TypeID      `json:"implementors"` // ordered concrete dynamic types in the closed world
 }
 
 type IfaceMethod struct {

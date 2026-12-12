@@ -38,13 +38,21 @@ func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*CoreDraft, e
 // LowerSelected translates the declarations selected for a validated suite.
 func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, selection Selection) (*CoreDraft, error) {
 	l := &lowerer{
-		fields:  selection.fields,
-		pkg:     pkg,
-		fileIDs: make(map[*token.File]ir.FileID, len(pkg.Files)),
-		funcIDs: make(map[*types.Func]ir.FuncID),
-		structs: make(map[*types.Struct]ir.TypeID),
-		named:   make(map[*types.TypeName]ir.TypeID),
-		typeIDs: make(map[ir.Type]ir.TypeID),
+		fields:     selection.fields,
+		explicit:   selection.explicit,
+		basics:     selection.basics,
+		selected:   map[types.Object]bool{},
+		interfaces: map[types.Type]ir.TypeID{},
+		pkg:        pkg,
+		fileIDs:    make(map[*token.File]ir.FileID, len(pkg.Files)),
+		funcIDs:    make(map[*types.Func]ir.FuncID),
+		structs:    make(map[*types.Struct]ir.TypeID),
+		named:      make(map[*types.TypeName]ir.TypeID),
+		typeIDs:    make(map[ir.Type]ir.TypeID),
+	}
+	if selection.usesInterfaces || len(selection.explicit) > 0 {
+		l.goTypes = map[ir.TypeID]types.Type{}
+		l.basicIDs = map[types.BasicKind]ir.TypeID{}
 	}
 	// Lowering can encounter fresh, structurally identical Go types. Cache them locally.
 	l.fields.byType = maps.Clone(selection.fields.byType)
@@ -62,6 +70,7 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 	}
 
 	for _, obj := range selection.Decls {
+		l.selected[obj] = true
 		if f, ok := obj.(*types.Func); ok {
 			l.funcIDs[f] = ir.FuncID(len(l.funcIDs) + 1)
 		}
@@ -81,23 +90,44 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 		}
 	}
 
+	l.prog.Funcs = append(l.prog.Funcs, l.dispatchers...)
 	for i := range suite.Specs {
 		if err := l.lowerSpec(&suite.Specs[i], suite.SMTDefs, selection.specs[i]); err != nil {
 			return nil, err
 		}
 	}
 
+	for t, id := range l.interfaces {
+		iface := l.prog.Types[id].(ir.InterfaceType)
+		if len(iface.Implementors) != 0 {
+			continue
+		}
+		for concrete, gt := range l.goTypes {
+			if !types.IsInterface(gt) && types.Implements(gt, t.Underlying().(*types.Interface)) {
+				iface.KnownMatches = append(iface.KnownMatches, concrete)
+			}
+		}
+		slices.Sort(iface.KnownMatches)
+		l.prog.Types[id] = iface
+	}
 	return &CoreDraft{Program: l.prog}, nil
 }
 
 type lowerer struct {
-	fields  fieldUses
-	pkg     *frontend.TypedPackage
-	prog    ir.Program
-	fileIDs map[*token.File]ir.FileID
-	funcIDs map[*types.Func]ir.FuncID
-	named   map[*types.TypeName]ir.TypeID
-	structs map[*types.Struct]ir.TypeID
+	basics      map[*types.Basic]bool
+	goTypes     map[ir.TypeID]types.Type
+	basicIDs    map[types.BasicKind]ir.TypeID
+	explicit    map[string][]types.Type
+	selected    map[types.Object]bool
+	interfaces  map[types.Type]ir.TypeID
+	dispatchers []ir.Func
+	fields      fieldUses
+	pkg         *frontend.TypedPackage
+	prog        ir.Program
+	fileIDs     map[*token.File]ir.FileID
+	funcIDs     map[*types.Func]ir.FuncID
+	named       map[*types.TypeName]ir.TypeID
+	structs     map[*types.Struct]ir.TypeID
 	// Structural keys contain only scalar fields.
 	typeIDs map[ir.Type]ir.TypeID
 }
@@ -146,7 +176,16 @@ func (l *lowerer) baseType(id ir.TypeID) ir.Type {
 }
 
 func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
-	switch t := types.Unalias(types.Default(t)).(type) {
+	t = types.Unalias(types.Default(t))
+	id, err := l.typeID(t)
+	if err == nil && l.goTypes != nil {
+		l.goTypes[id] = t
+	}
+	return id, err
+}
+
+func (l *lowerer) typeID(t types.Type) (ir.TypeID, error) {
+	switch t := t.(type) {
 	case *types.Named:
 		if id, ok := l.named[t.Obj()]; ok {
 			if id < 0 {
@@ -158,12 +197,18 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 			return id, nil
 		}
 		switch t.Underlying().(type) {
-		case *types.Array, *types.Slice, *types.Basic, *types.Struct:
+		case *types.Array, *types.Slice, *types.Basic, *types.Struct, *types.Interface:
 		default:
 			return 0, fmt.Errorf("unsupported named type %s", t)
 		}
 		l.named[t.Obj()] = -1
-		base, err := l.lowerType(t.Underlying())
+		var base ir.TypeID
+		var err error
+		if iface, ok := t.Underlying().(*types.Interface); ok {
+			base, err = l.lowerInterface(t, iface)
+		} else {
+			base, err = l.lowerType(t.Underlying())
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -177,6 +222,8 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 			l.prog.Types[id] = named
 		}
 		return id, nil
+	case *types.Interface:
+		return l.lowerInterface(t, t)
 	case *types.Struct:
 		for other, id := range l.structs {
 			if types.Identical(other, t) {
@@ -191,7 +238,7 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 			}
 			f := t.Field(i)
 			switch f.Type().Underlying().(type) {
-			case *types.Basic, *types.Array, *types.Struct, *types.Pointer:
+			case *types.Basic, *types.Array, *types.Struct, *types.Pointer, *types.Interface:
 			default:
 				return 0, fmt.Errorf("unsupported struct field %s", f)
 			}
@@ -238,7 +285,18 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 		}
 		if t.Info()&types.IsInteger != 0 {
 			bits := int(types.SizesFor("gc", "amd64").Sizeof(t)) * 8
-			return l.intern(ir.IntType{Bits: bits, Signed: t.Info()&types.IsUnsigned == 0}), nil
+			integer := ir.IntType{Bits: bits, Signed: t.Info()&types.IsUnsigned == 0}
+			// Go distinguishes these from machine words even on 64-bit targets.
+			if l.basicIDs != nil && (t.Kind() == types.Int64 || t.Kind() == types.Uint64 || t.Kind() == types.Uintptr) {
+				if id, ok := l.basicIDs[t.Kind()]; ok {
+					return id, nil
+				}
+				id := ir.TypeID(len(l.prog.Types))
+				l.prog.Types = append(l.prog.Types, integer)
+				l.basicIDs[t.Kind()] = id
+				return id, nil
+			}
+			return l.intern(integer), nil
 		}
 	}
 	return 0, fmt.Errorf("unsupported Go type %s", t)
@@ -370,6 +428,7 @@ type funcBuilder struct {
 	nextStmt    ir.StmtID
 	inLoop      bool
 	breakLoop   bool
+	switchBreak *ir.LabelID
 }
 
 // newFuncBuilder starts slices empty rather than nil so they serialize as []

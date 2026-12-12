@@ -3,6 +3,7 @@ package lower
 import (
 	"encoding/hex"
 	"fmt"
+	"go/types"
 	"math/big"
 	"regexp"
 	"slices"
@@ -255,11 +256,20 @@ func (sb *specBuilder) lowerStep(i int, step *frontend.CallStep) error {
 
 func (sb *specBuilder) stepOperand(field, source, raw string, wantTy ir.TypeID) (ir.Operand, error) {
 	if slot, ok := sb.decls[raw]; ok {
+		if iface, ok := sb.l.baseType(wantTy).(ir.InterfaceType); ok && slot.ty != wantTy && types.AssignableTo(sb.l.goTypes[slot.ty], sb.l.goTypes[wantTy]) && sb.canBox(slot.ty, iface) {
+			arg := sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local})
+			dst := sb.allocValue(wantTy)
+			sb.emit(ir.Eval{Origin: sb.specOrigin(field), Op: ir.OpConvert, Dst: dst, Type: wantTy, Args: []ir.Operand{arg}})
+			return ir.Value{ID: dst}, nil
+		}
 		if slot.ty != wantTy {
 			return nil, fmt.Errorf("spec %s %s: type mismatch for %q",
 				sb.spec.ID, source, raw)
 		}
 		return sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local}), nil
+	}
+	if _, iface := sb.l.baseType(wantTy).(ir.InterfaceType); iface && raw == "nil" {
+		return ir.Const{Type: wantTy}, nil
 	}
 	if _, ok := sb.l.baseType(wantTy).(ir.StringType); ok && strings.HasPrefix(raw, `"`) {
 		s, err := strconv.Unquote(raw)
@@ -318,7 +328,7 @@ func (sb *specBuilder) bindObserved(label string) error {
 			return fmt.Errorf("spec %s %s: %w", sb.spec.ID, field, err)
 		}
 		switch sb.l.baseType(p.ty).(type) {
-		case ir.IntType, ir.BoolType, ir.StringType, ir.PointerType, ir.ArrayType:
+		case ir.IntType, ir.BoolType, ir.StringType, ir.PointerType, ir.ArrayType, ir.InterfaceType:
 		default:
 			return fmt.Errorf("spec %s %s: unsupported observed field type", sb.spec.ID, field)
 		}

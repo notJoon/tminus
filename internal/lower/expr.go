@@ -33,6 +33,9 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 	if !ok {
 		return nil, fmt.Errorf("%s: missing type info for %T", fb.l.pos(expr), expr)
 	}
+	if tv.IsNil() {
+		return ir.Const{Type: -1}, nil
+	}
 	tyID, err := fb.l.lowerType(tv.Type)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", fb.l.pos(expr), err)
@@ -50,9 +53,18 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 		fb.placeTraps(e, p)
 		return fb.load(e, tyID, p.Place), nil
 
+	case *ast.TypeAssertExpr:
+		vals, err := fb.assertion(e, false)
+		if err != nil {
+			return nil, err
+		}
+		return vals[0], nil
 	case *ast.CompositeLit:
-		if _, ok := fb.l.baseType(tyID).(ir.ArrayType); ok && len(e.Elts) == 0 {
-			return fb.load(e, tyID, ir.Local{Local: fb.addSpecLocal("", tyID)}), nil
+		if len(e.Elts) == 0 {
+			switch fb.l.baseType(tyID).(type) {
+			case ir.StructType, ir.ArrayType:
+				return fb.load(e, tyID, ir.Local{Local: fb.addSpecLocal("", tyID)}), nil
+			}
 		}
 		return nil, fmt.Errorf("%s: unsupported composite literal", fb.l.pos(e))
 	case *ast.SliceExpr:
@@ -91,6 +103,15 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 		if err != nil {
 			return nil, err
 		}
+		if op == ir.OpEq || op == ir.OpNe {
+			if fb.operandType(args[0]) < 0 {
+				args[0] = ir.Const{Type: fb.operandType(args[1])}
+			} else if fb.operandType(args[1]) < 0 {
+				args[1] = ir.Const{Type: fb.operandType(args[0])}
+			} else if types.IsInterface(fb.l.pkg.Info.TypeOf(e.X)) || types.IsInterface(fb.l.pkg.Info.TypeOf(e.Y)) {
+				return nil, fmt.Errorf("%s: only nil interface comparisons supported", fb.l.pos(e))
+			}
+		}
 		return fb.binary(e, op, tyID, args[0], args[1]), nil
 
 	case *ast.UnaryExpr:
@@ -117,6 +138,11 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 
 func (fb *funcBuilder) exprList(es []ast.Expr) ([]ir.Operand, error) {
 	if len(es) == 1 {
+		if a, ok := ast.Unparen(es[0]).(*ast.TypeAssertExpr); ok {
+			if _, tuple := fb.l.pkg.Info.TypeOf(a).(*types.Tuple); tuple {
+				return fb.assertion(a, true)
+			}
+		}
 		if c, ok := ast.Unparen(es[0]).(*ast.CallExpr); ok && fb.l.pkg.Info.Types[es[0]].Value == nil {
 			return fb.call(c)
 		}
@@ -424,6 +450,13 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		if err != nil {
 			return nil, err
 		}
+		if fb.operandType(v) < 0 {
+			return []ir.Operand{ir.Const{Type: ty}}, nil
+		}
+		if _, ok := fb.l.baseType(ty).(ir.InterfaceType); ok {
+			v, err = fb.coerce(c, v, ty)
+			return []ir.Operand{v}, err
+		}
 		if _, ok := fb.l.baseType(ty).(ir.IntType); !ok && !isString(info.TypeOf(c)) {
 			return nil, fmt.Errorf("%s: unsupported conversion", fb.l.pos(c))
 		}
@@ -459,7 +492,13 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	}
 
 	var callee ir.Callee
-	if id, ok := fb.l.funcIDs[f.Origin()]; ok {
+	if recvSel != nil && types.IsInterface(info.TypeOf(recvSel.X)) {
+		var err error
+		callee, err = fb.dispatch(c, info.Selections[recvSel])
+		if err != nil {
+			return nil, err
+		}
+	} else if id, ok := fb.l.funcIDs[f.Origin()]; ok {
 		callee = ir.Callee{Kind: ir.CalleeFunc, Func: id}
 	} else if f.Pkg() != nil && f.Pkg().Path() == "math/bits" {
 		callee = ir.Callee{Kind: ir.CalleeIntrinsic, Name: "bits." + f.Name()}
@@ -485,7 +524,26 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	if err != nil {
 		return nil, err
 	}
+	for i, v := range vs {
+		if i >= sig.Params().Len() {
+			return nil, fmt.Errorf("%s: unsupported variadic call", fb.l.pos(c))
+		}
+		t := sig.Params().At(i).Type()
+		if types.IsInterface(t) || fb.operandType(v) < 0 {
+			ty, err := fb.l.lowerType(t)
+			if err != nil {
+				return nil, err
+			}
+			vs[i], err = fb.coerce(c, v, ty)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	args = append(args, vs...)
+	if callee.Kind == ir.CalleeIface {
+		fb.nilTrap(c, args[0])
+	}
 
 	dsts := make([]ir.ValueID, sig.Results().Len())
 	results := make([]ir.Operand, len(dsts))

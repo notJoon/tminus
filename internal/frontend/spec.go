@@ -4,12 +4,13 @@ package frontend
 // Expression strings are raw SMT-LIB. Unprefixed strings keep that meaning
 // while the spec language decision (review 3.2) is pending.
 type SuiteSpec struct {
-	sourceRoot string
-	SuiteName  string             `json:"suite_name"`
-	PackageDir string             `json:"package_dir"` // supports `${GNO_DIR}` expansion
-	Files      []string           `json:"files,omitempty"`
-	SMTDefs    []string           `json:"smt_defs,omitempty"` // prepended to every spec's SMTDefs
-	Specs      []VerificationSpec `json:"specs"`
+	Implementors map[string][]string `json:"implementors,omitempty"`
+	sourceRoot   string
+	SuiteName    string             `json:"suite_name"`
+	PackageDir   string             `json:"package_dir"` // supports `${GNO_DIR}` expansion
+	Files        []string           `json:"files,omitempty"`
+	SMTDefs      []string           `json:"smt_defs,omitempty"` // prepended to every spec's SMTDefs
+	Specs        []VerificationSpec `json:"specs"`
 }
 
 type VerificationSpec struct {

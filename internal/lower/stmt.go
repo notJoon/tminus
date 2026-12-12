@@ -46,6 +46,8 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 		}
 		fb.emitIf(s, cond, then, els)
 		return nil
+	case *ast.TypeSwitchStmt:
+		return fb.lowerTypeSwitch(s)
 	case *ast.SwitchStmt:
 		return fb.lowerSwitch(s)
 	case *ast.ForStmt:
@@ -55,6 +57,10 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 		return fb.lowerStmt(s.Stmt)
 	case *ast.BranchStmt:
 		if s.Label == nil {
+			if s.Tok == token.BREAK && !fb.breakLoop && fb.switchBreak != nil {
+				fb.emit(ir.Jump{Origin: fb.at(s), Target: *fb.switchBreak})
+				return nil
+			}
 			if s.Tok == token.BREAK && fb.breakLoop {
 				fb.emit(ir.Break{Origin: fb.at(s)})
 				return nil
@@ -96,6 +102,12 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 		if len(s.Results) == 0 {
 			for _, loc := range fb.results {
 				vals = append(vals, fb.load(s, fb.fn.Locals[loc].Type, ir.Local{Local: loc}))
+			}
+		}
+		for i, v := range vals {
+			vals[i], err = fb.coerce(s, v, fb.fn.Results[i])
+			if err != nil {
+				return err
 			}
 		}
 		fb.emit(ir.Return{Origin: fb.at(s), Vals: vals})
@@ -175,6 +187,16 @@ func (fb *funcBuilder) lowerAssign(s *ast.AssignStmt) error {
 
 	stmtSpan := fb.l.spanOf(s)
 	for i, lhs := range s.Lhs {
+		if t := fb.l.pkg.Info.TypeOf(lhs); t != nil && (types.IsInterface(t) || fb.operandType(rhsOps[i]) < 0) {
+			ty, err := fb.l.lowerType(t)
+			if err != nil {
+				return err
+			}
+			rhsOps[i], err = fb.coerce(lhs, rhsOps[i], ty)
+			if err != nil {
+				return err
+			}
+		}
 		if p := places[i]; p.Place != nil {
 			fb.placeTraps(lhs, p)
 			fb.emit(ir.Assign{Origin: fb.origin(stmtSpan), Dst: p.Place, Src: rhsOps[i]})
@@ -336,12 +358,25 @@ func (fb *funcBuilder) lowerSwitch(s *ast.SwitchStmt) error {
 		}
 		tag = v
 	}
+	saved := fb.switchBreak
+	fb.switchBreak = nil
+	defer func() { fb.switchBreak = saved }()
+	return fb.switchCases(s.Body, func(e ast.Expr) (ir.Operand, error) {
+		v, err := fb.evalExpr(e)
+		if err == nil && tag != nil {
+			v = fb.emitEval(e, ir.OpEq, fb.l.intern(ir.BoolType{}), tag, v)
+		}
+		return v, err
+	}, func(c *ast.CaseClause) error { return fb.lowerStmt(&ast.BlockStmt{List: c.Body}) })
+}
+
+func (fb *funcBuilder) switchCases(block *ast.BlockStmt, testCase func(ast.Expr) (ir.Operand, error), caseBody func(*ast.CaseClause) error) error {
 	savedBreak := fb.breakLoop
 	fb.breakLoop = false
 	defer func() { fb.breakLoop = savedBreak }()
 	var cases []*ast.CaseClause
 	var fallback *ast.CaseClause
-	for _, stmt := range s.Body.List {
+	for _, stmt := range block.List {
 		c := stmt.(*ast.CaseClause)
 		if c.List == nil {
 			fallback = c
@@ -353,31 +388,24 @@ func (fb *funcBuilder) lowerSwitch(s *ast.SwitchStmt) error {
 	chain = func(i int) error {
 		if i == len(cases) {
 			if fallback != nil {
-				return fb.lowerStmt(&ast.BlockStmt{List: fallback.Body})
+				return caseBody(fallback)
 			}
 			return nil
 		}
 		c := cases[i]
 		var match ir.Operand
 		for _, e := range c.List {
-			test := func() (ir.Operand, error) {
-				v, err := fb.evalExpr(e)
-				if err == nil && tag != nil {
-					v = fb.emitEval(e, ir.OpEq, fb.l.intern(ir.BoolType{}), tag, v)
-				}
-				return v, err
-			}
 			var err error
 			if match == nil {
-				match, err = test()
+				match, err = testCase(e)
 			} else {
-				match, err = fb.shortCircuit(e, match, true, test)
+				match, err = fb.shortCircuit(e, match, true, func() (ir.Operand, error) { return testCase(e) })
 			}
 			if err != nil {
 				return err
 			}
 		}
-		body, err := fb.capture(func() error { return fb.lowerStmt(&ast.BlockStmt{List: c.Body}) })
+		body, err := fb.capture(func() error { return caseBody(c) })
 		if err != nil {
 			return err
 		}

@@ -120,3 +120,38 @@ a call boundary. JSON keeps the solver's `verdict` and sets `conditional` to
 true whenever the assumptions array is nonempty. The `assumptions` array identifies each boundary or contract by `kind`, `target` and `location`, with the SMT
 `predicate` for contracts. Locations refer to the source call or harness
 step. This records sites used to build the query, including guarded branches.
+
+### Interface inputs and dispatch
+
+Declare an interface input by its Go type, for example
+`"decls": [{"name":"x","type":"Node"}]`. Its dynamic type and payload are
+symbolic. Tag zero is the nil interface. A boxed nil pointer has its pointer
+type's tag. A single-result assertion emits a `type_assert` safety obligation.
+The comma-ok form returns the target type's zero value on failure.
+
+A suite can set `"implementors": {"Node":["Low","High","*Leaf"]}`.
+The keys and elements use Go type syntax in package scope. Each element must
+be a distinct concrete implementation according to Go's method set. The
+list applies to the entire suite, including interface fields, function
+arguments and results. Without an entry, selection takes concrete named
+type declarations reached by the suite, checks both the value and pointer
+method sets, and sorts the matches by qualified Go type spelling. Empty
+interfaces also include the supported basic types used in selected declarations. Dispatch
+also selects the called concrete methods and their dependencies.
+
+For one through eight candidates, calls dispatch to the matching method.
+The limit bounds the number of alternative method bodies per call site.
+Use `"observe":["r.Value"]` to bind an interface field directly. For example,
+with `"Node":["Low","High"]`, `(= pre_r.Value 2)` selects High. Inputs and
+returns use the same one-based numbering in `pre_x` and `post_result`.
+Explicit lists use their written order. Snapshots preserve the tag at that
+step. The model supports interface comparisons with nil.
+
+An empty list, no inferred matches, or more than eight candidates opens
+the interface to a summary. Its observed tag is an opaque nonnegative
+integer, with zero still denoting nil. Each executed summary method call
+uses the opaque-call heap and fresh-result semantics. Its report includes
+`conditional: true` and an `interface_summary` assumption with the qualified
+method name and source location. For example, `"contracts":{"Unknown.Fetch":
+["(= result0 8)"]}` constrains that summary result. Closed dispatch respects
+the concrete method's own opaque setting, contracts and recursion depth.

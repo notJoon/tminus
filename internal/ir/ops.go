@@ -64,7 +64,7 @@ const (
 
 type Callee struct {
 	Kind  CalleeKind `json:"kind"`
-	Func  FuncID     `json:"func"`  // CalleeFunc
+	Func  FuncID     `json:"func"`  // static target or interface dispatch body (zero for an interface summary)
 	Iface TypeID     `json:"iface"` // CalleeIface
 	Name  string     `json:"name"`  // method, builtin or intrinsic name
 }

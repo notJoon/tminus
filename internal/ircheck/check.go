@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/notJoon/tminus/internal/ir"
 	"github.com/notJoon/tminus/internal/lower"
@@ -61,6 +62,21 @@ func checkProgram(p *ir.Program) error {
 		case ir.PointerType:
 			if !validTypeID(p, t.Elem) {
 				return fmt.Errorf("types[%d]: invalid pointer", i)
+			}
+		case ir.InterfaceType:
+			for _, id := range append(slices.Clone(t.Implementors), t.KnownMatches...) {
+				if !validTypeID(p, id) {
+					return fmt.Errorf("types[%d]: invalid implementor", i)
+				}
+			}
+			for _, method := range t.Methods {
+				for _, ids := range [][]ir.TypeID{method.Params, method.Results} {
+					for _, id := range ids {
+						if !validTypeID(p, id) {
+							return fmt.Errorf("types[%d]: invalid interface method signature", i)
+						}
+					}
+				}
 			}
 		case ir.NamedType:
 			if !validTypeID(p, t.Underlying) || isType[ir.NamedType](p, t.Underlying) {

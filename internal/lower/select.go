@@ -21,20 +21,36 @@ type specSelection struct {
 
 // Selection lists source declarations and their required initializers in execution order.
 type Selection struct {
-	specs     []specSelection
-	fields    fieldUses
-	bodies    map[types.Object]bool
-	Decls     []types.Object
-	InitOrder []*types.Initializer
-	nodes     map[types.Object]ast.Node
+	usesInterfaces bool
+	basics         map[*types.Basic]bool
+	explicit       map[string][]types.Type
+	specs          []specSelection
+	fields         fieldUses
+	bodies         map[types.Object]bool
+	Decls          []types.Object
+	InitOrder      []*types.Initializer
+	nodes          map[types.Object]ast.Node
 }
 
 // Select follows each spec's dependencies before merging its declarations into the suite.
 func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, error) {
 	result := Selection{
+		basics: map[*types.Basic]bool{},
 		fields: fieldUses{byType: map[*types.Struct][]int{}, byShape: map[string][]*types.Struct{}},
 		bodies: map[types.Object]bool{},
 		nodes:  make(map[types.Object]ast.Node),
+	}
+	recordType := func(t types.Type) {
+		if t == nil {
+			return
+		}
+		if types.IsInterface(t) {
+			result.usesInterfaces = true
+			return
+		}
+		if b, ok := types.Unalias(types.Default(t)).(*types.Basic); ok && b.Info()&(types.IsInteger|types.IsBoolean|types.IsString) != 0 {
+			result.basics[b] = true
+		}
 	}
 	constExprs := map[types.Object]ast.Expr{}
 	var initFuncs []types.Object
@@ -100,6 +116,12 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 		})
 		return err
 	}
+	explicit, explicitNames, err := configuredWorld(pkg, suite)
+	if err != nil {
+		return Selection{}, err
+	}
+	result.explicit = explicit
+	var expand []func() (bool, error)
 	var externs map[string]bool
 	// Track seen declarations per spec so a skip_init spec does not suppress
 	// package init functions for a later spec that touches the same global.
@@ -140,6 +162,7 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 		var byGlobal map[types.Object][]types.Object
 		seen := make(map[types.Object]bool)
 		var visit func(types.Object)
+		calls := map[*ast.SelectorExpr]*types.Selection{}
 		var inspectErr error
 		var inspect func(ast.Node)
 		inspect = func(node ast.Node) {
@@ -155,6 +178,7 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 					return false
 				}
 				if e, ok := n.(ast.Expr); ok {
+					recordType(pkg.Info.TypeOf(e))
 					if tv := pkg.Info.Types[e]; tv.Value != nil {
 						inspectErr = checkFolded(e)
 						// Named and Alias types both expose their declaration.
@@ -198,6 +222,9 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 					visit(pkg.Info.Uses[n])
 				case *ast.SelectorExpr:
 					if sel := pkg.Info.Selections[n]; sel != nil {
+						if _, ok := sel.Recv().Underlying().(*types.Interface); ok && sel.Kind() == types.MethodVal {
+							calls[n] = sel
+						}
 						path := sel.Index()
 						if sel.Kind() != types.FieldVal {
 							path = path[:len(path)-1]
@@ -246,6 +273,9 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 				}
 			}
 		}
+		for _, name := range explicitNames {
+			visit(name)
+		}
 		decls := map[string]types.Type{}
 		labels := []string{"pre", "post"}
 		for _, step := range spec.Steps {
@@ -258,6 +288,7 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 			if err != nil {
 				return Selection{}, fmt.Errorf("spec %s decls[%d]: %w", spec.ID, i, err)
 			}
+			recordType(t)
 			decls[d.Name] = t
 			for _, label := range labels {
 				if selected.symbols[label+"_"+d.Name] {
@@ -313,8 +344,46 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 		if inspectErr != nil {
 			return Selection{}, inspectErr
 		}
+		if len(calls) > 0 {
+			expand = append(expand, func() (bool, error) {
+				count := len(seen)
+				for _, sel := range calls {
+					world := implementors(sel.Recv(), explicit, all)
+					if len(world) > maxImplementors {
+						continue
+					}
+					for _, t := range world {
+						method := types.NewMethodSet(t).Lookup(pkg.Pkg, sel.Obj().Name())
+						if method == nil {
+							return false, fmt.Errorf("missing method %s on %s", sel.Obj().Name(), t)
+						}
+						result.fields.mark(t, method.Index()[:len(method.Index())-1])
+						f := method.Obj().(*types.Func)
+						markContract(f, localFuncName(f))
+						visit(f)
+					}
+				}
+				for obj := range seen {
+					all[obj] = true
+				}
+				return len(seen) > count, inspectErr
+			})
+		}
 		for obj := range seen {
 			all[obj] = true
+		}
+	}
+	for {
+		changed := false
+		for _, visit := range expand {
+			added, err := visit()
+			changed = changed || added
+			if err != nil {
+				return Selection{}, err
+			}
+		}
+		if !changed {
+			break
 		}
 	}
 	for obj := range all {
@@ -324,6 +393,13 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 	for _, init := range pkg.Info.InitOrder {
 		if all[init.Lhs[0]] {
 			result.InitOrder = append(result.InitOrder, init)
+		}
+	}
+	for st, projection := range result.fields.byType {
+		for i, v := range projection {
+			if v >= 0 {
+				recordType(st.Field(i).Type())
+			}
 		}
 	}
 	result.fields.finish()
@@ -359,7 +435,7 @@ func stringOperation(pkg *frontend.TypedPackage, node ast.Node) error {
 		}
 		if pkg.Info.Types[n.Fun].IsType() && len(n.Args) == 1 {
 			src, dst := isString(pkg.Info.TypeOf(n.Args[0])), isString(pkg.Info.TypeOf(n))
-			if src != dst {
+			if src != dst && !types.IsInterface(pkg.Info.TypeOf(n)) {
 				return fmt.Errorf("%s: unsupported string conversion: only equality is modeled", pkg.Fset.Position(n.Pos()))
 			}
 		}
@@ -419,7 +495,11 @@ func resolveCall(pkg *frontend.TypedPackage, call string) *types.Func {
 		if !ok {
 			return nil
 		}
-		obj, _, _ = types.LookupFieldOrMethod(types.NewPointer(t.Type()), false, pkg.Pkg, method)
+		recv := t.Type()
+		if !types.IsInterface(recv) {
+			recv = types.NewPointer(recv)
+		}
+		obj, _, _ = types.LookupFieldOrMethod(recv, false, pkg.Pkg, method)
 	}
 	if f, ok := obj.(*types.Func); ok {
 		return f.Origin()
@@ -428,7 +508,7 @@ func resolveCall(pkg *frontend.TypedPackage, call string) *types.Func {
 }
 
 func knownContract(pkg *frontend.TypedPackage, name string, externs map[string]bool) bool {
-	if f := resolveCall(pkg, name); f != nil && localFuncName(f) == name {
+	if f := resolveCall(pkg, name); f != nil && (localFuncName(f) == name || types.IsInterface(f.Type().(*types.Signature).Recv().Type())) {
 		return true
 	}
 	// Imported functions and methods are keyed by go/types.Func.FullName.

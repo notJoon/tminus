@@ -42,6 +42,9 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 			return fmt.Errorf("invalid array slice types")
 		}
 	case ir.OpConvert:
+		if _, ok := fc.underlying(dst).(ir.InterfaceType); ok {
+			return nil
+		}
 		if _, ok := fc.underlying(dst).(ir.StringType); ok {
 			if _, ok := fc.underlying(args[0]).(ir.StringType); ok {
 				return nil

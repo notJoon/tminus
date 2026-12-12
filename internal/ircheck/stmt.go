@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/notJoon/tminus/internal/ir"
 )
@@ -352,6 +353,24 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 			return err
 		}
 
+		if s.Op == ir.OpTypeIs || s.Op == ir.OpTypeAssert {
+			if len(argTys) != 1 {
+				return errors.New("type test expects one interface")
+			}
+			if _, ok := fc.underlying(argTys[0]).(ir.InterfaceType); !ok {
+				return errors.New("type test expects interface")
+			}
+			if s.Op == ir.OpTypeIs {
+				if _, ok := fc.underlying(dstTy).(ir.BoolType); !ok {
+					return errors.New("type_is requires bool result")
+				}
+				return nil
+			}
+			if dstTy != s.Type {
+				return errors.New("type_assert result mismatch")
+			}
+			return nil
+		}
 		if !sameType(fc.prog, dstTy, s.Type) {
 			return fmt.Errorf("eval result type %d does not match Dst type %d", s.Type, dstTy)
 		}
@@ -390,7 +409,47 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		if s.Callee.Kind == ir.CalleeIntrinsic {
 			return fc.checkIntrinsic(s)
 		}
-		if s.Callee.Kind != ir.CalleeFunc {
+		if s.Callee.Kind == ir.CalleeIface {
+			if !validTypeID(fc.prog, s.Callee.Iface) || len(s.Args) == 0 {
+				return errors.New("invalid interface receiver")
+			}
+			iface, ok := fc.underlying(s.Callee.Iface).(ir.InterfaceType)
+			if !ok {
+				return errors.New("expected interface receiver")
+			}
+			index := slices.IndexFunc(iface.Methods, func(m ir.IfaceMethod) bool { return strings.HasSuffix(s.Callee.Name, "."+m.Name) })
+			if index < 0 {
+				return errors.New("unknown interface method")
+			}
+			method := iface.Methods[index]
+			params := append([]ir.TypeID{s.Callee.Iface}, method.Params...)
+			if len(s.Args) != len(params) || len(s.Dsts) != len(method.Results) {
+				return errors.New("interface method arity")
+			}
+			for i, arg := range s.Args {
+				ty, err := fc.operandType(arg)
+				if err != nil {
+					return err
+				}
+				if ty != params[i] {
+					return errors.New("interface parameter mismatch")
+				}
+			}
+			for i, dst := range s.Dsts {
+				if !inRange(dst, len(fc.fn.Values)) || fc.fn.Values[dst] != method.Results[i] {
+					return errors.New("interface result mismatch")
+				}
+			}
+			if len(iface.Implementors) == 0 {
+				if s.Callee.Func != 0 {
+					return errors.New("unexpected dispatch function for summary")
+				}
+				return fc.checkCallOperands(s, nil, nil)
+			}
+			if s.Callee.Func == 0 {
+				return errors.New("missing interface dispatch function")
+			}
+		} else if s.Callee.Kind != ir.CalleeFunc {
 			return fmt.Errorf("unsupported callee kind %q", s.Callee.Kind)
 		}
 
@@ -447,7 +506,8 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		_, integer := base.(ir.IntType)
 		_, str := base.(ir.StringType)
 		_, structure := base.(ir.StructType)
-		if !array && !integer && !boolean && !str && !structure {
+		_, iface := base.(ir.InterfaceType)
+		if !iface && !array && !integer && !boolean && !str && !structure {
 			return fmt.Errorf("unsupported choose destination TypeID %d", dstTy)
 		}
 		if s.MaxCap != 0 {
