@@ -104,13 +104,7 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 			return nil, err
 		}
 		if op == ir.OpEq || op == ir.OpNe {
-			if fb.operandType(args[0]) < 0 {
-				args[0] = ir.Const{Type: fb.operandType(args[1])}
-			} else if fb.operandType(args[1]) < 0 {
-				args[1] = ir.Const{Type: fb.operandType(args[0])}
-			} else if types.IsInterface(fb.l.pkg.Info.TypeOf(e.X)) || types.IsInterface(fb.l.pkg.Info.TypeOf(e.Y)) {
-				return nil, fmt.Errorf("%s: only nil interface comparisons supported", fb.l.pos(e))
-			}
+			return fb.equality(e, op, tyID, args[0], args[1])
 		}
 		return fb.binary(e, op, tyID, args[0], args[1]), nil
 
@@ -491,6 +485,10 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		recvSel = sel
 	}
 
+	sig := f.Type().(*types.Signature)
+	if sig.Variadic() && (f.Pkg() == fb.l.pkg.Pkg || recvSel != nil && types.IsInterface(info.TypeOf(recvSel.X))) {
+		return nil, fmt.Errorf("%s: variadic call to %s requires packing arguments into a callee slice (#8)", fb.l.pos(c), f.FullName())
+	}
 	var callee ir.Callee
 	if recvSel != nil && types.IsInterface(info.TypeOf(recvSel.X)) {
 		var err error
@@ -511,7 +509,6 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		return nil, fmt.Errorf("%s: unsupported call to %s", fb.l.pos(c), f.FullName())
 	}
 
-	sig := f.Type().(*types.Signature)
 	args := []ir.Operand{}
 	if recvSel != nil {
 		v, err := fb.evalReceiver(c, recvSel, sig.Recv().Type())
@@ -524,15 +521,16 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	if err != nil {
 		return nil, err
 	}
+	last := sig.Params().Len() - 1
 	for i, v := range vs {
-		if i >= sig.Params().Len() {
-			return nil, fmt.Errorf("%s: unsupported variadic call", fb.l.pos(c))
+		t := sig.Params().At(min(i, last)).Type()
+		if sig.Variadic() && i >= last && !c.Ellipsis.IsValid() {
+			t = t.(*types.Slice).Elem()
 		}
-		t := sig.Params().At(i).Type()
 		if types.IsInterface(t) || fb.operandType(v) < 0 {
 			ty, err := fb.l.lowerType(t)
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
 			}
 			vs[i], err = fb.coerce(c, v, ty)
 			if err != nil {

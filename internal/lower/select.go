@@ -205,6 +205,12 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 						return false
 					}
 				case *ast.CallExpr:
+					if t, ok := types.Unalias(pkg.Info.TypeOf(n.Fun)).(*types.Named); ok && !pkg.Info.Types[n.Fun].IsType() {
+						if _, ok := t.Underlying().(*types.Signature); ok {
+							inspectErr = fmt.Errorf("%s: call through %s is unsupported: function values model equality only", pkg.Fset.PositionFor(n.Pos(), false), t)
+							return false
+						}
+					}
 					if f, _ := calleeFunc(pkg.Info, n.Fun); f != nil && len(spec.Contracts) > 0 {
 						name := f.FullName()
 						if f.Pkg() == pkg.Pkg {
@@ -246,6 +252,10 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 			}
 			seen[obj] = true
 			if decl, ok := node.(*ast.FuncDecl); ok {
+				if decl.Type.TypeParams != nil {
+					inspectErr = fmt.Errorf("%s: unsupported generic declaration %s", pkg.Fset.PositionFor(decl.Pos(), false), decl.Name)
+					return
+				}
 				if opaque[obj] {
 					inspect(decl.Type)
 					if decl.Recv != nil {

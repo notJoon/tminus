@@ -460,3 +460,23 @@ func Simple(p *T) { panic(1 / int(*p)) }
 		}
 	}
 }
+
+func TestSelectedDeclarationDiagnostics(t *testing.T) {
+	pkg, err := frontend.Load("../../testdata/lowering", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ call, want string }{
+		{"Invoke", "lazy.go:29:24: call through lowering.Visitor is unsupported: function values model equality only"},
+		{"Register", "lazy.go:31:26: method Events: unsupported Go type chan int"},
+		{"Outside", "comparison.go:30:36: comparison type lowering.Second outside implementors of lowering.Kind"},
+		{"Local", "variadic.go:12:1: func collect: variadic parameter requires packing arguments into a callee slice"},
+		{"admitText", "generic.go:3:1: unsupported generic declaration admitText"},
+	} {
+		spec := frontend.VerificationSpec{ID: "reject", Steps: []frontend.CallStep{{Call: tc.call}}, Postconditions: []string{"true"}}
+		_, err := lower.Lower(pkg, &frontend.SuiteSpec{Implementors: map[string][]string{"Kind": {"First"}}, Specs: []frontend.VerificationSpec{spec}})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", tc.call, err, tc.want)
+		}
+	}
+}

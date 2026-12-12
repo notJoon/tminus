@@ -1,0 +1,20 @@
+{
+  "suite_name": "variadic",
+  "package_dir": ".",
+  "specs": [
+    {
+      "id": "Format_unsat",
+      "decls": [{"name": "x", "type": "int"}],
+      "steps": [{"call": "Format", "args": ["x"], "returns": ["v", "text", "a", "b"]}],
+      "postconditions": ["(= post_v (and (= post_text post_a) (= post_b post_text)))"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Format_sat",
+      "decls": [{"name": "x", "type": "int"}],
+      "steps": [{"call": "Format", "args": ["x"], "returns": ["v", "text", "a", "b"]}],
+      "postconditions": ["(not (= post_v (and (= post_text post_a) (= post_b post_text))))"],
+      "expect": "sat"
+    }
+  ]
+}

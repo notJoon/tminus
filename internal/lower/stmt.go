@@ -364,7 +364,7 @@ func (fb *funcBuilder) lowerSwitch(s *ast.SwitchStmt) error {
 	return fb.switchCases(s.Body, func(e ast.Expr) (ir.Operand, error) {
 		v, err := fb.evalExpr(e)
 		if err == nil && tag != nil {
-			v = fb.emitEval(e, ir.OpEq, fb.l.intern(ir.BoolType{}), tag, v)
+			return fb.equality(e, ir.OpEq, fb.l.intern(ir.BoolType{}), tag, v)
 		}
 		return v, err
 	}, func(c *ast.CaseClause) error { return fb.lowerStmt(&ast.BlockStmt{List: c.Body}) })

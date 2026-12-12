@@ -85,21 +85,7 @@ func (l *lowerer) lowerInterface(t types.Type, iface *types.Interface) (ir.TypeI
 	l.prog.Types = append(l.prog.Types, nil)
 	var out ir.InterfaceType
 	for m := range iface.Methods() {
-		sig := m.Type().(*types.Signature)
-		method := ir.IfaceMethod{Name: m.Name()}
-		for _, part := range []struct {
-			tuple *types.Tuple
-			ids   *[]ir.TypeID
-		}{{sig.Params(), &method.Params}, {sig.Results(), &method.Results}} {
-			for v := range part.tuple.Variables() {
-				ty, err := l.lowerType(v.Type())
-				if err != nil {
-					return 0, err
-				}
-				*part.ids = append(*part.ids, ty)
-			}
-		}
-		out.Methods = append(out.Methods, method)
+		out.Methods = append(out.Methods, ir.IfaceMethod{Name: m.Name(), SignatureOmitted: true})
 	}
 	world := implementors(t, l.explicit, l.selected)
 	if _, configured := l.explicit[types.Unalias(t).String()]; !configured && iface.Empty() {
@@ -119,6 +105,46 @@ func (l *lowerer) lowerInterface(t types.Type, iface *types.Interface) (ir.TypeI
 	}
 	l.prog.Types[id] = out
 	return id, nil
+}
+
+func (fb *funcBuilder) equality(n ast.Node, op ir.Op, result ir.TypeID, a, b ir.Operand) (ir.Operand, error) {
+	left, right := fb.operandType(a), fb.operandType(b)
+	if left < 0 {
+		return fb.emitEval(n, op, result, ir.Const{Type: right}, b), nil
+	}
+	if right < 0 {
+		return fb.emitEval(n, op, result, a, ir.Const{Type: left}), nil
+	}
+	leftIface, leftIsInterface := fb.l.baseType(left).(ir.InterfaceType)
+	rightIface, rightIsInterface := fb.l.baseType(right).(ir.InterfaceType)
+	switch {
+	case leftIsInterface && rightIsInterface:
+		return nil, fmt.Errorf("%s: comparison between two interface values is unsupported", fb.l.pos(n))
+	case rightIsInterface:
+		a, b, left, right, leftIface = b, a, right, left, rightIface
+	case !leftIsInterface:
+		return fb.emitEval(n, op, result, a, b), nil
+	}
+
+	concrete, target := fb.l.goTypes[right], fb.l.goTypes[left]
+	world, configured := fb.l.explicit[target.String()]
+	if !fb.canBox(right, leftIface) || configured && !slices.ContainsFunc(world, func(t types.Type) bool { return types.Identical(t, concrete) }) {
+		return nil, fmt.Errorf("%s: comparison type %s outside implementors of %s", fb.l.pos(n), concrete, target)
+	}
+	switch fb.l.baseType(right).(type) {
+	case ir.IntType, ir.BoolType, ir.StringType, ir.PointerType:
+	default:
+		return nil, fmt.Errorf("%s: unsupported interface payload comparison for %s", fb.l.pos(n), concrete)
+	}
+	match := fb.typeIs(n, a, right)
+	equal, err := fb.shortCircuit(n, match, false, func() (ir.Operand, error) {
+		payload := fb.assertedValue(n, a, right)
+		return fb.emitEval(n, ir.OpEq, result, payload, b), nil
+	})
+	if err == nil && op == ir.OpNe {
+		equal = fb.emitEval(n, ir.OpNot, result, equal)
+	}
+	return equal, err
 }
 
 func (fb *funcBuilder) typeIs(n ast.Node, v ir.Operand, target ir.TypeID) ir.Operand {
@@ -175,12 +201,29 @@ func (fb *funcBuilder) dispatch(c *ast.CallExpr, sel *types.Selection) (ir.Calle
 	}
 	name := sel.Obj().Name()
 	callee := ir.Callee{Kind: ir.CalleeIface, Iface: iface, Name: types.TypeString(t, func(*types.Package) string { return "" }) + "." + name}
+	methods := l.baseType(iface).(ir.InterfaceType).Methods
+	method := &methods[sel.Index()[len(sel.Index())-1]]
+	if method.SignatureOmitted {
+		sig := sel.Obj().Type().(*types.Signature)
+		for _, part := range []struct {
+			tuple *types.Tuple
+			ids   *[]ir.TypeID
+		}{{sig.Params(), &method.Params}, {sig.Results(), &method.Results}} {
+			for v := range part.tuple.Variables() {
+				ty, err := l.lowerType(v.Type())
+				if err != nil {
+					return callee, fmt.Errorf("%s: method %s: %w", l.pos(c), name, err)
+				}
+				*part.ids = append(*part.ids, ty)
+			}
+		}
+		method.SignatureOmitted = false
+	}
 	world := implementors(t, l.explicit, l.selected)
 	if len(world) == 0 || len(world) > maxImplementors {
 		return callee, nil
 	}
 	b := l.newFuncBuilder("$dispatch."+name, l.spanOf(c))
-	method := sel.Obj().Type().(*types.Signature)
 	param := func(ty ir.TypeID) ir.Operand {
 		loc := b.addSpecLocal("", ty)
 		b.fn.Params = append(b.fn.Params, loc)
@@ -188,20 +231,10 @@ func (fb *funcBuilder) dispatch(c *ast.CallExpr, sel *types.Selection) (ir.Calle
 	}
 	recv := param(iface)
 	var args []ir.Operand
-	for p := range method.Params().Variables() {
-		ty, err := l.lowerType(p.Type())
-		if err != nil {
-			return callee, err
-		}
+	for _, ty := range method.Params {
 		args = append(args, param(ty))
 	}
-	for r := range method.Results().Variables() {
-		ty, err := l.lowerType(r.Type())
-		if err != nil {
-			return callee, err
-		}
-		b.fn.Results = append(b.fn.Results, ty)
-	}
+	b.fn.Results = slices.Clone(method.Results)
 	for _, impl := range world {
 		selection := types.NewMethodSet(impl).Lookup(l.pkg.Pkg, name)
 		target := selection.Obj().(*types.Func)

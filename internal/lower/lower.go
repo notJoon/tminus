@@ -47,7 +47,7 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 		fileIDs:    make(map[*token.File]ir.FileID, len(pkg.Files)),
 		funcIDs:    make(map[*types.Func]ir.FuncID),
 		structs:    make(map[*types.Struct]ir.TypeID),
-		named:      make(map[*types.TypeName]ir.TypeID),
+		named:      make(map[*types.Named]ir.TypeID),
 		typeIDs:    make(map[ir.Type]ir.TypeID),
 	}
 	if selection.usesInterfaces || len(selection.explicit) > 0 {
@@ -126,7 +126,7 @@ type lowerer struct {
 	prog        ir.Program
 	fileIDs     map[*token.File]ir.FileID
 	funcIDs     map[*types.Func]ir.FuncID
-	named       map[*types.TypeName]ir.TypeID
+	named       map[*types.Named]ir.TypeID
 	structs     map[*types.Struct]ir.TypeID
 	// Structural keys contain only scalar fields.
 	typeIDs map[ir.Type]ir.TypeID
@@ -187,37 +187,49 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 func (l *lowerer) typeID(t types.Type) (ir.TypeID, error) {
 	switch t := t.(type) {
 	case *types.Named:
-		if id, ok := l.named[t.Obj()]; ok {
+		// Spec type expressions can instantiate the same declaration independently.
+		if _, cached := l.named[t]; !cached && t.TypeArgs().Len() > 0 {
+			for other := range l.named {
+				if types.Identical(other, t) {
+					t = other
+					break
+				}
+			}
+		}
+		if id, ok := l.named[t]; ok {
 			if id < 0 {
 				// Reserve a forward reference only for recursive declarations.
 				id = ir.TypeID(len(l.prog.Types))
 				l.prog.Types = append(l.prog.Types, nil)
-				l.named[t.Obj()] = id
+				l.named[t] = id
 			}
 			return id, nil
 		}
 		switch t.Underlying().(type) {
-		case *types.Array, *types.Slice, *types.Basic, *types.Struct, *types.Interface:
+		case *types.Signature, *types.Array, *types.Slice, *types.Basic, *types.Struct, *types.Interface:
 		default:
 			return 0, fmt.Errorf("unsupported named type %s", t)
 		}
-		l.named[t.Obj()] = -1
+		l.named[t] = -1
 		var base ir.TypeID
 		var err error
-		if iface, ok := t.Underlying().(*types.Interface); ok {
-			base, err = l.lowerInterface(t, iface)
-		} else {
+		switch u := t.Underlying().(type) {
+		case *types.Interface:
+			base, err = l.lowerInterface(t, u)
+		case *types.Signature:
+			base = l.intern(ir.ExternalType{Name: "func"})
+		default:
 			base, err = l.lowerType(t.Underlying())
 		}
 		if err != nil {
 			return 0, err
 		}
 		named := ir.NamedType{Name: t.Obj().Name(), Underlying: base}
-		id := l.named[t.Obj()]
+		id := l.named[t]
 		if id < 0 {
 			id = ir.TypeID(len(l.prog.Types))
 			l.prog.Types = append(l.prog.Types, named)
-			l.named[t.Obj()] = id
+			l.named[t] = id
 		} else {
 			l.prog.Types[id] = named
 		}
@@ -238,7 +250,7 @@ func (l *lowerer) typeID(t types.Type) (ir.TypeID, error) {
 			}
 			f := t.Field(i)
 			switch f.Type().Underlying().(type) {
-			case *types.Basic, *types.Array, *types.Struct, *types.Pointer, *types.Interface:
+			case *types.Basic, *types.Array, *types.Struct, *types.Pointer, *types.Interface, *types.Signature:
 			default:
 				return 0, fmt.Errorf("unsupported struct field %s", f)
 			}
@@ -325,11 +337,8 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 		return fmt.Errorf("%s: func %s: missing type info", l.pos(decl), name)
 	}
 	sig := obj.Type().(*types.Signature)
-	if sig.TypeParams().Len() > 0 {
-		return fmt.Errorf("%s: func %s: type parameters are not supported", l.pos(decl), name)
-	}
 	if sig.Variadic() {
-		return fmt.Errorf("%s: func %s: variadic parameters are not supported", l.pos(decl), name)
+		return fmt.Errorf("%s: func %s: variadic parameter requires packing arguments into a callee slice (#8)", l.pos(decl), name)
 	}
 
 	fb := l.newFuncBuilder(name, l.spanOf(decl))

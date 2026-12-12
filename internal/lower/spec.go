@@ -268,8 +268,11 @@ func (sb *specBuilder) stepOperand(field, source, raw string, wantTy ir.TypeID) 
 		}
 		return sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local}), nil
 	}
-	if _, iface := sb.l.baseType(wantTy).(ir.InterfaceType); iface && raw == "nil" {
-		return ir.Const{Type: wantTy}, nil
+	if raw == "nil" {
+		switch sb.l.baseType(wantTy).(type) {
+		case ir.InterfaceType, ir.ExternalType:
+			return ir.Const{Type: wantTy}, nil
+		}
 	}
 	if _, ok := sb.l.baseType(wantTy).(ir.StringType); ok && strings.HasPrefix(raw, `"`) {
 		s, err := strconv.Unquote(raw)
@@ -328,7 +331,7 @@ func (sb *specBuilder) bindObserved(label string) error {
 			return fmt.Errorf("spec %s %s: %w", sb.spec.ID, field, err)
 		}
 		switch sb.l.baseType(p.ty).(type) {
-		case ir.IntType, ir.BoolType, ir.StringType, ir.PointerType, ir.ArrayType, ir.InterfaceType:
+		case ir.IntType, ir.BoolType, ir.StringType, ir.ExternalType, ir.PointerType, ir.ArrayType, ir.InterfaceType:
 		default:
 			return fmt.Errorf("spec %s %s: unsupported observed field type", sb.spec.ID, field)
 		}

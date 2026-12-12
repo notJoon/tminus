@@ -422,6 +422,9 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 				return errors.New("unknown interface method")
 			}
 			method := iface.Methods[index]
+			if method.SignatureOmitted {
+				return errors.New("interface call requires a lowered method signature")
+			}
 			params := append([]ir.TypeID{s.Callee.Iface}, method.Params...)
 			if len(s.Args) != len(params) || len(s.Dsts) != len(method.Results) {
 				return errors.New("interface method arity")
@@ -505,9 +508,10 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		_, array := base.(ir.ArrayType)
 		_, integer := base.(ir.IntType)
 		_, str := base.(ir.StringType)
+		opaque := base == (ir.ExternalType{Name: "func"})
 		_, structure := base.(ir.StructType)
 		_, iface := base.(ir.InterfaceType)
-		if !iface && !array && !integer && !boolean && !str && !structure {
+		if !iface && !array && !integer && !boolean && !str && !opaque && !structure {
 			return fmt.Errorf("unsupported choose destination TypeID %d", dstTy)
 		}
 		if s.MaxCap != 0 {

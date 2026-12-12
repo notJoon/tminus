@@ -51,9 +51,10 @@ type InterfaceType struct {
 }
 
 type IfaceMethod struct {
-	Name    string   `json:"name"`
-	Params  []TypeID `json:"params"`
-	Results []TypeID `json:"results"`
+	SignatureOmitted bool     `json:"signature_omitted,omitempty"`
+	Name             string   `json:"name"`
+	Params           []TypeID `json:"params"`
+	Results          []TypeID `json:"results"`
 }
 
 // NamedType keeps declaration identity separate from its underlying type.
@@ -63,7 +64,7 @@ type NamedType struct {
 	Methods    []FuncID `json:"methods"`
 }
 
-// ExternalType is a stdlib type only reachable through intrinsics, e.g. hash.Hash.
+// ExternalType represents an opaque type, including the underlying sort of named functions.
 type ExternalType struct {
 	Name string `json:"name"`
 }

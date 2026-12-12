@@ -1,0 +1,43 @@
+{
+  "suite_name": "callback",
+  "package_dir": ".",
+  "specs": [
+    {
+      "id": "Set_unsat",
+      "decls": [{"name": "h", "type": "*Hooks"}, {"name": "fn", "type": "Visitor"}],
+      "observe": ["h.Visit"],
+      "steps": [{"call": "Set", "args": ["h", "fn"], "returns": ["v", "zero"]}],
+      "postconditions": ["(and (= post_h.Visit pre_fn) (= post_v (= pre_fn post_zero)))"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Set_sat",
+      "decls": [{"name": "h", "type": "*Hooks"}, {"name": "fn", "type": "Visitor"}],
+      "observe": ["h.Visit"],
+      "steps": [{"call": "Set", "args": ["h", "fn"], "returns": ["v", "zero"]}],
+      "postconditions": ["(not (and (= post_h.Visit pre_fn) (= post_v (= pre_fn post_zero))))"],
+      "expect": "sat"
+    },
+    {
+      "id": "Visitor_can_be_non_nil",
+      "decls": [{"name": "h", "type": "*Hooks"}, {"name": "fn", "type": "Visitor"}],
+      "steps": [{"call": "Set", "args": ["h", "fn"], "returns": ["v", "_"]}],
+      "postconditions": ["post_v"],
+      "expect": "sat"
+    },
+    {
+      "id": "Streams_correct",
+      "decls": [{"name": "s", "type": "TextStream"}, {"name": "n", "type": "IntStream"}],
+      "steps": [{"call": "Streams", "args": ["s", "n"], "returns": ["s1", "n1"]}],
+      "postconditions": ["(and (= pre_s post_s1) (= pre_n post_n1))"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Streams_wrong",
+      "decls": [{"name": "s", "type": "TextStream"}, {"name": "n", "type": "IntStream"}],
+      "steps": [{"call": "Streams", "args": ["s", "n"], "returns": ["s1", "n1"]}],
+      "postconditions": ["(not (and (= pre_s post_s1) (= pre_n post_n1)))"],
+      "expect": "sat"
+    }
+  ]
+}
