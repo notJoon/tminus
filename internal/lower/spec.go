@@ -159,13 +159,14 @@ func (sb *specBuilder) lowerStep(i int, step *frontend.CallStep) error {
 	if (step.Receiver != "") != (calleeFn.Recv != nil) {
 		return fmt.Errorf("spec %s steps[%d]: receiver mismatch", sb.spec.ID, i)
 	}
-	args := step.Args
+	paramOffset := 0
 	if step.Receiver != "" {
-		args = append([]string{step.Receiver}, args...)
+		paramOffset = 1
 	}
-	if len(args) != len(calleeFn.Params) {
+	wantArgs := len(calleeFn.Params) - paramOffset
+	if len(step.Args) != wantArgs {
 		return fmt.Errorf("spec %s steps[%d]: got %d args, %q expects %d",
-			sb.spec.ID, i, len(args), step.Call, len(calleeFn.Params))
+			sb.spec.ID, i, len(step.Args), step.Call, wantArgs)
 	}
 	if len(step.Returns) != 0 && len(step.Returns) != len(calleeFn.Results) {
 		return fmt.Errorf("spec %s steps[%d]: returns count %d does not match %q result count %d",
@@ -173,19 +174,27 @@ func (sb *specBuilder) lowerStep(i int, step *frontend.CallStep) error {
 	}
 
 	field := fmt.Sprintf("steps[%d]", i)
-	callArgs := make([]ir.Operand, len(args))
-	for aIdx, argName := range args {
-		slot, ok := sb.decls[argName]
+	callArgs := make([]ir.Operand, 0, len(calleeFn.Params))
+	if step.Receiver != "" {
+		slot, ok := sb.decls[step.Receiver]
 		if !ok {
-			return fmt.Errorf("spec %s steps[%d].args[%d]: %q is not a declared variable",
-				sb.spec.ID, i, aIdx, argName)
+			return fmt.Errorf("spec %s steps[%d].receiver: %q is not a declared variable",
+				sb.spec.ID, i, step.Receiver)
 		}
-		wantTy := calleeFn.Locals[calleeFn.Params[aIdx]].Type
+		wantTy := calleeFn.Locals[calleeFn.Params[0]].Type
 		if slot.ty != wantTy {
-			return fmt.Errorf("spec %s steps[%d].args[%d]: type mismatch for %q",
-				sb.spec.ID, i, aIdx, argName)
+			return fmt.Errorf("spec %s steps[%d].receiver: type mismatch for %q",
+				sb.spec.ID, i, step.Receiver)
 		}
-		callArgs[aIdx] = sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local})
+		callArgs = append(callArgs, sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local}))
+	}
+	for aIdx, raw := range step.Args {
+		wantTy := calleeFn.Locals[calleeFn.Params[paramOffset+aIdx]].Type
+		op, err := sb.lowerStepArg(i, aIdx, field, raw, wantTy)
+		if err != nil {
+			return err
+		}
+		callArgs = append(callArgs, op)
 	}
 
 	dsts := make([]ir.ValueID, len(calleeFn.Results))
@@ -212,6 +221,56 @@ func (sb *specBuilder) lowerStep(i int, step *frontend.CallStep) error {
 		}
 	}
 	return nil
+}
+
+func (sb *specBuilder) lowerStepArg(stepIdx, argIdx int, field, raw string, wantTy ir.TypeID) (ir.Operand, error) {
+	if slot, ok := sb.decls[raw]; ok {
+		if slot.ty != wantTy {
+			return nil, fmt.Errorf("spec %s steps[%d].args[%d]: type mismatch for %q",
+				sb.spec.ID, stepIdx, argIdx, raw)
+		}
+		return sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local}), nil
+	}
+	n, ok := parseDecimalInt(raw)
+	if !ok {
+		return nil, fmt.Errorf("spec %s steps[%d].args[%d]: %q is not a declared variable or integer literal",
+			sb.spec.ID, stepIdx, argIdx, raw)
+	}
+	intTy, ok := sb.l.baseType(wantTy).(ir.IntType)
+	if !ok {
+		return nil, fmt.Errorf("spec %s steps[%d].args[%d]: integer literal %q requires integer parameter",
+			sb.spec.ID, stepIdx, argIdx, raw)
+	}
+	if !intInRange(n, intTy) {
+		kind := "unsigned"
+		if intTy.Signed {
+			kind = "signed"
+		}
+		return nil, fmt.Errorf("spec %s steps[%d].args[%d]: integer literal %q out of %d-bit %s range",
+			sb.spec.ID, stepIdx, argIdx, raw, intTy.Bits, kind)
+	}
+	return ir.Const{Type: wantTy, Int: n}, nil
+}
+
+func parseDecimalInt(s string) (*big.Int, bool) {
+	digits := strings.TrimPrefix(s, "-")
+	if digits == "" {
+		return nil, false
+	}
+	for i := range len(digits) {
+		if digits[i] < '0' || digits[i] > '9' {
+			return nil, false
+		}
+	}
+	return new(big.Int).SetString(s, 10)
+}
+
+func intInRange(n *big.Int, ty ir.IntType) bool {
+	if !ty.Signed {
+		return n.Sign() >= 0 && n.BitLen() <= ty.Bits
+	}
+	half := new(big.Int).Lsh(big.NewInt(1), uint(ty.Bits-1))
+	return n.Cmp(half) < 0 && n.Cmp(new(big.Int).Neg(half)) >= 0
 }
 
 func (sb *specBuilder) bindPostDecls() error {

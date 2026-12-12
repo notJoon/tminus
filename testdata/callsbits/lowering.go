@@ -53,3 +53,5 @@ func Ptr() *A {
 	var a A
 	return &a
 }
+
+func EchoWord(w Word) Word { return w }

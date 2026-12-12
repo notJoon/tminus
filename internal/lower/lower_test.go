@@ -157,13 +157,38 @@ func TestLowerRejectsUnsupportedSpecFeatures(t *testing.T) {
 			want: "decls[0]",
 		},
 		{
-			name: "non_decl_step_arg",
+			name: "misspelled_step_arg",
 			spec: frontend.VerificationSpec{
-				ID:    "bad_arg_lit",
+				ID:    "bad_arg_typo",
 				Decls: []frontend.DeclSpec{{Name: "d", Type: "int"}},
-				Steps: []frontend.CallStep{{Call: "Quotient", Args: []string{"3"}, Returns: []string{"r"}}},
+				Steps: []frontend.CallStep{{Call: "Quotient", Args: []string{"dd"}, Returns: []string{"r"}}},
 			},
-			want: "steps[0]",
+			want: "steps[0].args[0]",
+		},
+		{
+			name: "step_arg_int_overflow",
+			spec: frontend.VerificationSpec{
+				ID:    "bad_arg_overflow",
+				Steps: []frontend.CallStep{{Call: "Quotient", Args: []string{"9223372036854775808"}, Returns: []string{"r"}}},
+			},
+			want: "steps[0].args[0]",
+		},
+		{
+			name: "step_arg_int_underflow",
+			spec: frontend.VerificationSpec{
+				ID:    "bad_arg_underflow",
+				Steps: []frontend.CallStep{{Call: "Quotient", Args: []string{"-9223372036854775809"}, Returns: []string{"r"}}},
+			},
+			want: "steps[0].args[0]",
+		},
+		{
+			name: "step_arg_expr_unsupported",
+			spec: frontend.VerificationSpec{
+				ID:    "bad_arg_expr",
+				Decls: []frontend.DeclSpec{{Name: "d", Type: "int"}},
+				Steps: []frontend.CallStep{{Call: "Quotient", Args: []string{"(+ d 1)"}, Returns: []string{"r"}}},
+			},
+			want: "steps[0].args[0]",
 		},
 		{
 			name: "step_arg_arity_mismatch",
@@ -275,6 +300,85 @@ func TestReviewLowering(t *testing.T) {
 						t.Fatalf("missing %s", want)
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestLowerStepIntLiterals(t *testing.T) {
+	pkg, err := frontend.Load("../../internal/semantics/callsbits", []string{"calls.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lowerPkg, err := frontend.Load("../../testdata/callsbits", []string{"lowering.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	valid := []struct {
+		name  string
+		pkg   *frontend.TypedPackage
+		decls []frontend.DeclSpec
+		step  frontend.CallStep
+	}{
+		{"signed_bounds_min", pkg, nil, frontend.CallStep{Call: "Shift", Args: []string{"-128", "-9223372036854775808"}, Returns: []string{"r"}}},
+		{"signed_bounds_max", pkg, nil, frontend.CallStep{Call: "Shift", Args: []string{"127", "9223372036854775807"}, Returns: []string{"r"}}},
+		{"unsigned8_bounds", pkg, nil, frontend.CallStep{Call: "Logic", Args: []string{"0", "255"}, Returns: []string{"r"}}},
+		{"unsigned64_bounds", pkg, nil, frontend.CallStep{Call: "Add", Args: []string{"0", "18446744073709551615", "1"}, Returns: []string{"a", "b"}}},
+		{"named_int_arg", lowerPkg, nil, frontend.CallStep{Call: "EchoWord", Args: []string{"255"}, Returns: []string{"r"}}},
+		{"value_receiver_and_literal", pkg, []frontend.DeclSpec{{Name: "w", Type: "Word"}}, frontend.CallStep{Receiver: "w", Call: "Word.shifted", Args: []string{"3"}, Returns: []string{"r"}}},
+		{"mixed_decl_and_literal", pkg, []frontend.DeclSpec{{Name: "x", Type: "int8"}}, frontend.CallStep{Call: "Shift", Args: []string{"x", "2"}, Returns: []string{"r"}}},
+	}
+	for _, tc := range valid {
+		t.Run("ok_"+tc.name, func(t *testing.T) {
+			spec := frontend.VerificationSpec{
+				ID:             tc.name,
+				Decls:          tc.decls,
+				Steps:          []frontend.CallStep{tc.step},
+				Postconditions: []string{"true"},
+			}
+			draft, err := lower.Lower(tc.pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+			if err != nil {
+				t.Fatalf("Lower: %v", err)
+			}
+			if _, err := ircheck.Check(draft); err != nil {
+				t.Fatalf("Check: %v", err)
+			}
+		})
+	}
+
+	invalid := []struct {
+		name  string
+		pkg   *frontend.TypedPackage
+		decls []frontend.DeclSpec
+		step  frontend.CallStep
+		want  string
+	}{
+		{"int8_underflow", pkg, nil, frontend.CallStep{Call: "Shift", Args: []string{"-129", "0"}}, "steps[0].args[0]"},
+		{"int8_overflow", pkg, nil, frontend.CallStep{Call: "Shift", Args: []string{"128", "0"}}, "steps[0].args[0]"},
+		{"uint8_negative", pkg, nil, frontend.CallStep{Call: "Logic", Args: []string{"-1", "0"}}, "steps[0].args[0]"},
+		{"uint8_overflow", pkg, nil, frontend.CallStep{Call: "Logic", Args: []string{"0", "256"}}, "steps[0].args[1]"},
+		{"uint64_overflow", pkg, nil, frontend.CallStep{Call: "Add", Args: []string{"18446744073709551616", "0", "0"}}, "steps[0].args[0]"},
+		{"named_uint8_overflow", lowerPkg, nil, frontend.CallStep{Call: "EchoWord", Args: []string{"256"}}, "steps[0].args[0]"},
+		{"named_uint8_negative", lowerPkg, nil, frontend.CallStep{Call: "EchoWord", Args: []string{"-1"}}, "steps[0].args[0]"},
+		{"non_decimal_plus", pkg, nil, frontend.CallStep{Call: "Shift", Args: []string{"+1", "0"}}, "steps[0].args[0]"},
+		{"non_decimal_hex", pkg, nil, frontend.CallStep{Call: "Logic", Args: []string{"0x10", "0"}}, "steps[0].args[0]"},
+		{"bool_param_literal", pkg, nil, frontend.CallStep{Call: "Sequence", Args: []string{"0"}}, "steps[0].args[0]"},
+		{"ptr_param_literal", pkg, nil, frontend.CallStep{Call: "PointerRead", Args: []string{"0"}}, "steps[0].args[0]"},
+		{"literal_receiver", pkg, nil, frontend.CallStep{Receiver: "0", Call: "Word.shifted", Args: []string{"1"}}, "steps[0].receiver"},
+		{"typo_receiver", pkg, nil, frontend.CallStep{Receiver: "typo", Call: "Word.shifted", Args: []string{"1"}}, "steps[0].receiver"},
+	}
+	for _, tc := range invalid {
+		t.Run("err_"+tc.name, func(t *testing.T) {
+			spec := frontend.VerificationSpec{
+				ID:             tc.name,
+				Decls:          tc.decls,
+				Steps:          []frontend.CallStep{tc.step},
+				Postconditions: []string{"true"},
+			}
+			_, err := lower.Lower(tc.pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want substring %q", err, tc.want)
 			}
 		})
 	}

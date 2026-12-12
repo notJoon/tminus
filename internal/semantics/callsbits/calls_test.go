@@ -87,6 +87,8 @@ func TestNativeClaims(t *testing.T) {
 		{"WordMethod", "WordMethod", "", "r", values(WordMethod()), "6"},
 		{"Operators", "Operators", "x=13 y=6", "a b c d", values(Operators(13, 6)), "4 15 11 9"},
 		{"ConstantCount", "ConstantCount", "x=-7", "r", values(ConstantCount(-7)), "-1"},
+		{"ShiftLiteral", "Shift", "-65 2", "a", values(Shift(-65, 2)), "-17"},
+		{"AddLiteral", "Add", "18446744073709551615 1 0", "a b", values(Add(max, 1, 0)), "0 1"},
 		{"Conditional", "ConditionalCallSequence", "b=true", "r", values(ConditionalCallSequence(true)), "102 112 122"},
 		{"ConditionalFalse", "ConditionalCallSequence", "b=false", "r", values(ConditionalCallSequence(false)), "0"},
 	} {
