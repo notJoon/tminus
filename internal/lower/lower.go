@@ -157,7 +157,7 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 			return id, nil
 		}
 		switch t.Underlying().(type) {
-		case *types.Array, *types.Struct, *types.Basic:
+		case *types.Array, *types.Slice, *types.Struct, *types.Basic:
 		default:
 			return 0, fmt.Errorf("unsupported named type %s", t)
 		}
@@ -200,6 +200,15 @@ func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {
 			return 0, err
 		}
 		return l.intern(ir.ArrayType{Len: t.Len(), Elem: elem}), nil
+	case *types.Slice:
+		if _, ok := types.Unalias(t.Elem()).(*types.Basic); !ok {
+			return 0, fmt.Errorf("unsupported slice element type %s", t.Elem())
+		}
+		elem, err := l.lowerType(t.Elem())
+		if err != nil {
+			return 0, err
+		}
+		return l.intern(ir.SliceType{Elem: elem}), nil
 	case *types.Pointer:
 		elem, err := l.lowerType(t.Elem())
 		if err != nil {
@@ -364,6 +373,8 @@ type funcBuilder struct {
 	locals      map[*types.Var]ir.LocalID
 	labels      map[string]ir.LabelID
 	nextStmt    ir.StmtID
+	inLoop      bool
+	breakLoop   bool
 }
 
 // newFuncBuilder starts slices empty rather than nil so they serialize as []
@@ -483,4 +494,8 @@ func (fb *funcBuilder) operandType(v ir.Operand) ir.TypeID {
 		return c.Type
 	}
 	return fb.fn.Values[v.(ir.Value).ID]
+}
+
+func (fb *funcBuilder) int64Type() ir.TypeID {
+	return fb.l.intern(ir.IntType{Bits: 64, Signed: true})
 }

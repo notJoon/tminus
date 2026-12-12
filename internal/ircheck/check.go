@@ -54,6 +54,10 @@ func checkProgram(p *ir.Program) error {
 			if t.Len < 0 || !validTypeID(p, t.Elem) {
 				return fmt.Errorf("types[%d]: invalid array", i)
 			}
+		case ir.SliceType:
+			if !validTypeID(p, t.Elem) {
+				return fmt.Errorf("types[%d]: invalid slice", i)
+			}
 		case ir.PointerType:
 			if !validTypeID(p, t.Elem) {
 				return fmt.Errorf("types[%d]: invalid pointer", i)

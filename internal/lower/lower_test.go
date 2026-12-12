@@ -152,7 +152,7 @@ func TestLowerRejectsUnsupportedSpecFeatures(t *testing.T) {
 			name: "unsupported_decl_type",
 			spec: frontend.VerificationSpec{
 				ID:    "bad_decl_type",
-				Decls: []frontend.DeclSpec{{Name: "xs", Type: "[]byte"}},
+				Decls: []frontend.DeclSpec{{Name: "xs", Type: "chan byte"}},
 			},
 			want: "decls[0]",
 		},
@@ -235,7 +235,8 @@ func TestUnsupportedControlFlowHasPosition(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"backward", "L: if x>0 {goto L}", "backward goto"},
 		{"enter_block", "goto L; if x>0 {L: x++}", "jumps into block"},
-		{"loop", "for x>0 {goto L}; L: x++", "*ast.ForStmt"},
+		{"loop_variable_address", "for i:=0;i<3;i++ { p:=&i; x+=*p }", "address of loop variable i"},
+		{"range", "for range [2]int{} { x++ }", "*ast.RangeStmt"},
 		{"fallthrough", "switch x{case 0:fallthrough;default:}", "fallthrough"},
 		{"break", "switch x{case 0:break}", "break statement"},
 		{"type_switch", "switch any(x).(type){case int:}", "*ast.TypeSwitchStmt"},

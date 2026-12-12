@@ -9,7 +9,7 @@ import (
 // evalArity lists every Eval op the checker accepts. Ops missing here are
 // rejected as unsupported.
 var evalArity = map[ir.Op]int{
-	ir.OpAdd: 2, ir.OpSub: 2, ir.OpMul: 2, ir.OpQuo: 2, ir.OpNeg: 1,
+	ir.OpSlice: 3, ir.OpAdd: 2, ir.OpSub: 2, ir.OpMul: 2, ir.OpQuo: 2, ir.OpRem: 2, ir.OpNeg: 1,
 	ir.OpEq: 2, ir.OpNe: 2, ir.OpLt: 2, ir.OpLe: 2, ir.OpGt: 2, ir.OpGe: 2,
 	ir.OpConvert: 1, ir.OpShl: 2, ir.OpShr: 2, ir.OpAnd: 2, ir.OpOr: 2, ir.OpXor: 2, ir.OpAndNot: 2, ir.OpCom: 1, ir.OpNot: 1,
 }
@@ -27,6 +27,16 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 	isBool := func(t ir.TypeID) bool { _, ok := fc.underlying(t).(ir.BoolType); return ok }
 
 	switch op {
+	case ir.OpSlice:
+		ptr, ok := fc.underlying(args[0]).(ir.PointerType)
+		if !ok {
+			return fmt.Errorf("slice requires array pointer")
+		}
+		array, ok := fc.underlying(ptr.Elem).(ir.ArrayType)
+		sl, slice := fc.underlying(dst).(ir.SliceType)
+		if !ok || !slice || !sameType(fc.prog, array.Elem, sl.Elem) || !isInt(args[1]) || !isInt(args[2]) {
+			return fmt.Errorf("invalid array slice types")
+		}
 	case ir.OpConvert:
 		if !isInt(args[0]) || !isInt(dst) {
 			return fmt.Errorf("convert requires integers")
@@ -35,7 +45,7 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 		if !isInt(args[0]) || !isInt(args[1]) || !sameType(fc.prog, args[0], dst) {
 			return fmt.Errorf("invalid shift types")
 		}
-	case ir.OpAnd, ir.OpOr, ir.OpXor, ir.OpAndNot, ir.OpAdd, ir.OpSub, ir.OpMul, ir.OpQuo:
+	case ir.OpAnd, ir.OpOr, ir.OpXor, ir.OpAndNot, ir.OpAdd, ir.OpSub, ir.OpMul, ir.OpQuo, ir.OpRem:
 		if !isInt(args[0]) || !sameType(fc.prog, args[0], args[1]) || !sameType(fc.prog, args[0], dst) {
 			return fmt.Errorf("op %s requires matching integer operand and result types", op)
 		}

@@ -38,6 +38,10 @@ func (fb *funcBuilder) markAddresses(body *ast.BlockStmt) {
 			if addr, _ := recvMode(info, x); addr {
 				e = x.X
 			}
+		case *ast.SliceExpr:
+			if _, arr := info.TypeOf(x.X).Underlying().(*types.Array); arr {
+				e = x.X
+			}
 		}
 		if e != nil {
 			if id, ok := ast.Unparen(e).(*ast.Ident); ok {
@@ -69,7 +73,7 @@ func (fb *funcBuilder) effects(e ast.Expr) exprEffects {
 		}
 		switch x := n.(type) {
 		case *ast.CallExpr:
-			if f, _ := calleeFunc(info, x.Fun); f != nil && f.Pkg() == fb.l.pkg.Pkg {
+			if f, _ := calleeFunc(info, x.Fun); f != nil && f.Pkg() == fb.l.pkg.Pkg || builtinName(info, x.Fun) == "copy" {
 				fx.calls++
 			}
 		case *ast.UnaryExpr:
@@ -83,8 +87,10 @@ func (fb *funcBuilder) effects(e ast.Expr) exprEffects {
 		case *ast.StarExpr:
 			fx.read = true
 		case *ast.IndexExpr:
-			_, ptr := info.TypeOf(x.X).Underlying().(*types.Pointer)
-			fx.read = fx.read || ptr
+			switch info.TypeOf(x.X).Underlying().(type) {
+			case *types.Pointer, *types.Slice:
+				fx.read = true
+			}
 		case *ast.SelectorExpr:
 			if sel := info.Selections[x]; sel != nil {
 				if sel.Kind() == types.MethodVal {
@@ -243,6 +249,10 @@ func (fb *funcBuilder) callMayWrite(e ast.Expr, local types.Object) bool {
 		return false
 	}
 	info := fb.l.pkg.Info
+	var localArray *types.Array
+	if local != nil {
+		localArray, _ = local.Type().Underlying().(*types.Array)
+	}
 	reaches := func(arg ast.Expr, ty types.Type, implicitAddr bool) bool {
 		addr, explicit := ast.Unparen(arg).(*ast.UnaryExpr)
 		if explicit && addr.Op == token.AND {
@@ -250,6 +260,9 @@ func (fb *funcBuilder) callMayWrite(e ast.Expr, local types.Object) bool {
 			implicitAddr = true
 		}
 		for {
+			if sl, ok := types.Unalias(ty).(*types.Slice); ok {
+				return local == nil || localArray != nil && types.Identical(localArray.Elem(), sl.Elem())
+			}
 			ptr, ok := types.Unalias(ty).(*types.Pointer)
 			if !ok {
 				return false
@@ -276,6 +289,10 @@ func (fb *funcBuilder) callMayWrite(e ast.Expr, local types.Object) bool {
 		if info.Types[c.Fun].IsType() {
 			return true
 		}
+		if builtinName(info, c.Fun) == "copy" && len(c.Args) > 0 {
+			found = found || reaches(c.Args[0], info.TypeOf(c.Args[0]), false)
+			return !found
+		}
 		if _, sel := calleeFunc(info, c.Fun); sel != nil {
 			if s := info.Selections[sel]; s != nil && s.Kind() == types.MethodVal {
 				addr, _ := recvMode(info, sel)
@@ -288,4 +305,13 @@ func (fb *funcBuilder) callMayWrite(e ast.Expr, local types.Object) bool {
 		return !found
 	})
 	return found
+}
+
+func builtinName(info *types.Info, fun ast.Expr) string {
+	if id, ok := ast.Unparen(fun).(*ast.Ident); ok {
+		if b, ok := info.Uses[id].(*types.Builtin); ok {
+			return b.Name()
+		}
+	}
+	return ""
 }

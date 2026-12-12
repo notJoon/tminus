@@ -41,10 +41,22 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 		return nil
 	case *ast.SwitchStmt:
 		return fb.lowerSwitch(s)
+	case *ast.ForStmt:
+		return fb.lowerFor(s)
 	case *ast.LabeledStmt:
 		fb.emit(ir.Label{Origin: fb.at(s.Label), Target: fb.label(s.Label)})
 		return fb.lowerStmt(s.Stmt)
 	case *ast.BranchStmt:
+		if s.Label == nil {
+			if s.Tok == token.BREAK && fb.breakLoop {
+				fb.emit(ir.Break{Origin: fb.at(s)})
+				return nil
+			}
+			if s.Tok == token.CONTINUE && fb.inLoop {
+				fb.emit(ir.Continue{Origin: fb.at(s)})
+				return nil
+			}
+		}
 		if s.Tok != token.GOTO {
 			return fmt.Errorf("%s: unsupported %s statement", fb.l.pos(s), s.Tok)
 		}
@@ -105,8 +117,16 @@ func (fb *funcBuilder) lowerVarDecl(s *ast.DeclStmt) error {
 		}
 		for _, n := range v.Names {
 			if n.Name != "_" {
-				if _, err := fb.addLocal(fb.l.pkg.Info.Defs[n].(*types.Var), fb.l.spanOf(n)); err != nil {
+				locID, err := fb.addLocal(fb.l.pkg.Info.Defs[n].(*types.Var), fb.l.spanOf(n))
+				if err != nil {
 					return fmt.Errorf("%s: %w", fb.l.pos(n), err)
+				}
+				if fb.inLoop {
+					fb.emit(ir.Assign{
+						Origin: fb.at(n),
+						Dst:    ir.Local{Local: locID},
+						Src:    ir.Const{Type: fb.fn.Locals[locID].Type},
+					})
 				}
 			}
 		}
@@ -127,7 +147,7 @@ func (fb *funcBuilder) lowerAssign(s *ast.AssignStmt) error {
 		return err
 	}
 	// Capture destination addresses before evaluating the right side.
-	places := make([]ir.Place, len(s.Lhs))
+	places := make([]loweredPlace, len(s.Lhs))
 	for i, lhs := range s.Lhs {
 		if _, ok := ast.Unparen(lhs).(*ast.Ident); ok {
 			continue
@@ -148,9 +168,9 @@ func (fb *funcBuilder) lowerAssign(s *ast.AssignStmt) error {
 
 	stmtSpan := fb.l.spanOf(s)
 	for i, lhs := range s.Lhs {
-		if p := places[i]; p != nil {
+		if p := places[i]; p.Place != nil {
 			fb.placeTraps(lhs, p)
-			fb.emit(ir.Assign{Origin: fb.origin(stmtSpan), Dst: p, Src: rhsOps[i]})
+			fb.emit(ir.Assign{Origin: fb.origin(stmtSpan), Dst: p.Place, Src: rhsOps[i]})
 			continue
 		}
 		ident := ast.Unparen(lhs).(*ast.Ident)
@@ -191,7 +211,7 @@ func (fb *funcBuilder) update(n ast.Node, lhs ast.Expr, op ir.Op, rhs ast.Expr) 
 	if err != nil {
 		return fmt.Errorf("%s: %w", fb.l.pos(lhs), err)
 	}
-	old := fb.load(lhs, ty, place)
+	old := fb.load(lhs, ty, place.Place)
 	var v ir.Operand = ir.Const{Type: ty, Int: big.NewInt(1)}
 	if count, ok := fb.untypedShiftCount(op, rhs); ok {
 		v = count
@@ -202,7 +222,7 @@ func (fb *funcBuilder) update(n ast.Node, lhs ast.Expr, op ir.Op, rhs ast.Expr) 
 		}
 	}
 	v = fb.binary(n, op, ty, old, v)
-	fb.emit(ir.Assign{Origin: fb.at(n), Dst: place, Src: v})
+	fb.emit(ir.Assign{Origin: fb.at(n), Dst: place.Place, Src: v})
 	return nil
 }
 
@@ -252,6 +272,51 @@ func (fb *funcBuilder) shortCircuit(n ast.Node, left ir.Operand, or bool, right 
 	return fb.load(n, ty, tmp), nil
 }
 
+func (fb *funcBuilder) lowerFor(s *ast.ForStmt) error {
+	// Loop-local addresses need a fresh storage object on each iteration.
+	for v := range fb.addressed {
+		if v.Pos() >= s.Pos() && v.Pos() < s.End() {
+			return fmt.Errorf("%s: unsupported address of loop variable %s", fb.l.pos(s), v.Name())
+		}
+	}
+	if err := fb.lowerStmt(s.Init); err != nil {
+		return err
+	}
+	var cond ir.Operand = ir.Const{Type: fb.l.intern(ir.BoolType{}), Bool: true}
+	head, err := fb.capture(func() error {
+		if s.Cond == nil {
+			return nil
+		}
+		var err error
+		cond, err = fb.evalExpr(s.Cond)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	body, err := fb.capture(func() error {
+		inLoop, breakLoop := fb.inLoop, fb.breakLoop
+		fb.inLoop, fb.breakLoop = true, true
+		defer func() { fb.inLoop, fb.breakLoop = inLoop, breakLoop }()
+		return fb.lowerStmt(s.Body)
+	})
+	if err != nil {
+		return err
+	}
+	post, err := fb.capture(func() error { return fb.lowerStmt(s.Post) })
+	if err != nil {
+		return err
+	}
+	fb.emit(ir.Loop{
+		Origin: fb.at(s),
+		Head:   head,
+		Cond:   cond,
+		Body:   body,
+		Post:   post,
+	})
+	return nil
+}
+
 func (fb *funcBuilder) lowerSwitch(s *ast.SwitchStmt) error {
 	if err := fb.lowerStmt(s.Init); err != nil {
 		return err
@@ -264,6 +329,9 @@ func (fb *funcBuilder) lowerSwitch(s *ast.SwitchStmt) error {
 		}
 		tag = v
 	}
+	savedBreak := fb.breakLoop
+	fb.breakLoop = false
+	defer func() { fb.breakLoop = savedBreak }()
 	var cases []*ast.CaseClause
 	var fallback *ast.CaseClause
 	for _, stmt := range s.Body.List {

@@ -61,6 +61,16 @@
     {"id":"ShiftLiteral_correct","decls":[],"preconditions":[],"steps":[{"call":"Shift","args":["-65","2"],"returns":["a"]}],"postconditions":["(= post_a (- 17))"],"expect":"unsat"},
     {"id":"ShiftLiteral_wrong","decls":[],"preconditions":[],"steps":[{"call":"Shift","args":["-65","2"],"returns":["a"]}],"postconditions":["(not (= post_a (- 17)))"],"expect":"sat"},
     {"id":"AddLiteral_correct","decls":[],"preconditions":[],"steps":[{"call":"Add","args":["18446744073709551615","1","0"],"returns":["a","b"]}],"postconditions":["(= post_a 0)","(= post_b 1)"],"expect":"unsat"},
-    {"id":"AddLiteral_wrong","decls":[],"preconditions":[],"steps":[{"call":"Add","args":["18446744073709551615","1","0"],"returns":["a","b"]}],"postconditions":["(not (= post_a 0))"],"expect":"sat"}
+    {"id":"AddLiteral_wrong","decls":[],"preconditions":[],"steps":[{"call":"Add","args":["18446744073709551615","1","0"],"returns":["a","b"]}],"postconditions":["(not (= post_a 0))"],"expect":"sat"},
+    {"id":"Indexed_correct","decls":[{"name":"i","type":"int8"},{"name":"read","type":"bool"}],"preconditions":["(= pre_i 1)","pre_read"],"steps":[{"call":"Indexed","args":["i","read"],"returns":["r"]}],"postconditions":["(= post_r (- 7))"],"expect":"unsat"},
+    {"id":"Indexed_upper_trap","decls":[{"name":"i","type":"int8"},{"name":"read","type":"bool"}],"preconditions":["(= pre_i 2)","pre_read"],"steps":[{"call":"Indexed","args":["i","read"],"returns":["r"]}],"postconditions":["true"],"expect":"sat"},
+    {"id":"Indexed_negative_trap","decls":[{"name":"i","type":"int8"},{"name":"read","type":"bool"}],"preconditions":["(= pre_i (- 1))","pre_read"],"steps":[{"call":"Indexed","args":["i","read"],"returns":["r"]}],"postconditions":["true"],"expect":"sat"},
+    {"id":"Indexed_skipped","decls":[{"name":"i","type":"int8"},{"name":"read","type":"bool"}],"preconditions":["(= pre_i 2)","(not pre_read)"],"steps":[{"call":"Indexed","args":["i","read"],"returns":["r"]}],"postconditions":["(= post_r 0)"],"expect":"unsat"},
+    {"id":"FreshArrays_correct","decls":[],"preconditions":[],"steps":[{"call":"FreshArrays","args":[],"returns":["r"]}],"postconditions":["(= post_r 0)"],"expect":"unsat"},
+    {"id":"CopyOverlap_correct","decls":[],"preconditions":[],"steps":[{"call":"CopyOverlap","args":[],"returns":["r"]}],"postconditions":["(= post_r 323)"],"expect":"unsat"},
+    {"id":"LoopSum_correct","decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 3)"],"steps":[{"call":"LoopSum","args":["x"],"returns":["r"]}],"postconditions":["(= post_r 2)"],"expect":"unsat"},
+    {"id":"LoopSum_fuel_trap","max_loop_unroll":2,"check_safety":false,"decls":[{"name":"x","type":"int"}],"preconditions":["(= pre_x 3)"],"steps":[{"call":"LoopSum","args":["x"],"returns":["r"]}],"postconditions":["true"],"expect":"sat"},
+    {"id":"CopyOverlap_wrong","decls":[],"preconditions":[],"steps":[{"call":"CopyOverlap","args":[],"returns":["r"]}],"postconditions":["(= post_r 311)"],"expect":"sat"},
+    {"id":"LoopGuard_trap","decls":[],"preconditions":[],"steps":[{"call":"LoopGuard","args":["0"],"returns":["r"]}],"postconditions":["true"],"expect":"sat"}
   ]
 }

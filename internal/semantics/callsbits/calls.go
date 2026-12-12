@@ -93,3 +93,48 @@ func ConstantCount(x int8) int8 {
 	x >>= 2.0
 	return x >> 18446744073709551615
 }
+
+func Indexed(i int8, read bool) int64 {
+	var a [2]int8
+	a[1] = -7
+	if read {
+		return int64(a[i])
+	}
+	return 0
+}
+
+func FreshArrays() int {
+	a, b := &[1]int{}, &[1]int{}
+	a[0] = 7
+	return b[0]
+}
+
+func CopyOverlap() int {
+	var a [4]int
+	for i := 0; i < 4; i++ {
+		a[i] = i + 1
+	}
+	n := copy(a[1:], a[:])
+	return 100*n + 10*a[2] + a[3]
+}
+
+func LoopSum(stop int) int {
+	sum := 0
+	for i := 0; i < 4; i++ {
+		if i == stop {
+			break
+		}
+		if i == 1 {
+			continue
+		}
+		sum += i
+	}
+	return sum
+}
+
+func LoopGuard(d int) int {
+	for 1/d > 0 {
+		return 1
+	}
+	return 0
+}

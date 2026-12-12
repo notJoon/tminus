@@ -13,7 +13,7 @@ import (
 )
 
 var binaryOps = map[token.Token]ir.Op{
-	token.ADD: ir.OpAdd, token.SUB: ir.OpSub, token.MUL: ir.OpMul, token.QUO: ir.OpQuo,
+	token.ADD: ir.OpAdd, token.SUB: ir.OpSub, token.MUL: ir.OpMul, token.QUO: ir.OpQuo, token.REM: ir.OpRem,
 	token.AND: ir.OpAnd, token.OR: ir.OpOr, token.XOR: ir.OpXor, token.AND_NOT: ir.OpAndNot,
 	token.SHL: ir.OpShl, token.SHR: ir.OpShr,
 	token.EQL: ir.OpEq, token.NEQ: ir.OpNe,
@@ -47,7 +47,10 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 			return nil, err
 		}
 		fb.placeTraps(e, p)
-		return fb.load(e, tyID, p), nil
+		return fb.load(e, tyID, p.Place), nil
+
+	case *ast.SliceExpr:
+		return fb.arraySlice(e, tyID)
 
 	case *ast.CallExpr:
 		v, err := fb.call(e)
@@ -140,7 +143,7 @@ func (fb *funcBuilder) binary(e ast.Node, op ir.Op, tyID ir.TypeID, lhs, rhs ir.
 			fb.trap(e, ir.TrapNegativeShift, ir.OpLt, rhs, ir.Const{Type: ty, Int: big.NewInt(0)})
 		}
 	}
-	if op == ir.OpQuo {
+	if op == ir.OpQuo || op == ir.OpRem {
 		fb.trap(e, ir.TrapDivZero, ir.OpEq, rhs, ir.Const{Type: tyID, Int: big.NewInt(0)})
 	}
 	return fb.emitEval(e, op, tyID, lhs, rhs)
@@ -185,23 +188,84 @@ func (fb *funcBuilder) aggregateBase(at ast.Node, x ast.Expr) (ir.Place, error) 
 	return nil, fmt.Errorf("%s: unsupported aggregate base", fb.l.pos(at))
 }
 
-func (fb *funcBuilder) indexPlace(e *ast.IndexExpr) (ir.Index, error) {
+type loweredPlace struct {
+	ir.Place
+	arrayLen int64
+}
+
+func (fb *funcBuilder) indexPlace(e *ast.IndexExpr) (loweredPlace, error) {
 	t := fb.l.pkg.Info.TypeOf(e.X).Underlying()
-	if ptr, ok := t.(*types.Pointer); ok {
+	ptr, indirect := t.(*types.Pointer)
+	if indirect {
 		t = ptr.Elem().Underlying()
 	}
-	if _, ok := t.(*types.Array); !ok {
-		return ir.Index{}, fmt.Errorf("%s: unsupported index base", fb.l.pos(e))
+	array, ok := t.(*types.Array)
+	if !ok {
+		return loweredPlace{}, fmt.Errorf("%s: unsupported index base", fb.l.pos(e))
+	}
+	if indirect {
+		args, err := fb.orderedOperands([]ast.Expr{e.X, e.Index})
+		if err != nil {
+			return loweredPlace{}, err
+		}
+		return loweredPlace{ir.Index{Base: ir.Deref{Ptr: args[0]}, Index: args[1]}, array.Len()}, nil
 	}
 	base, err := fb.aggregateBase(e, e.X)
 	if err != nil {
-		return ir.Index{}, err
-	}
-	if fb.l.pkg.Info.Types[e.Index].Value == nil {
-		return ir.Index{}, fmt.Errorf("%s: nonconstant index is unsupported", fb.l.pos(e.Index))
+		return loweredPlace{}, err
 	}
 	idx, err := fb.evalExpr(e.Index)
-	return ir.Index{Base: base, Index: idx}, err
+	return loweredPlace{ir.Index{Base: base, Index: idx}, array.Len()}, err
+}
+
+// arraySlice handles two-index slices with statically checked array bounds.
+func (fb *funcBuilder) arraySlice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, error) {
+	base := fb.l.pkg.Info.TypeOf(e.X)
+	ptr, indirect := base.Underlying().(*types.Pointer)
+	if indirect {
+		base = ptr.Elem()
+	}
+	array, ok := base.Underlying().(*types.Array)
+	if !ok || e.Slice3 {
+		return nil, fmt.Errorf("%s: expected two-index array slice", fb.l.pos(e))
+	}
+	bounds := [2]constant.Value{constant.MakeInt64(0), constant.MakeInt64(array.Len())}
+	for i, expr := range []ast.Expr{e.Low, e.High} {
+		if expr != nil {
+			v := fb.l.pkg.Info.Types[expr].Value
+			if v == nil {
+				return nil, fmt.Errorf("%s: nonconstant slice bound", fb.l.pos(expr))
+			}
+			bounds[i] = v
+		}
+	}
+	ptrTy, err := fb.l.lowerType(types.NewPointer(base))
+	if err != nil {
+		return nil, err
+	}
+	var addr ir.Operand
+	if indirect {
+		addr, err = fb.evalExpr(e.X)
+		if err == nil {
+			fb.nilTrap(e, addr)
+		}
+	} else {
+		addr, err = fb.address(e.X, ptrTy)
+	}
+	if err != nil {
+		return nil, err
+	}
+	fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: ir.Const{Type: fb.l.intern(ir.BoolType{})}})
+	idx := fb.int64Type()
+	lo, err := fb.constOperand(idx, bounds[0])
+	if err != nil {
+		return nil, err
+	}
+	hi, err := fb.constOperand(idx, bounds[1])
+	if err != nil {
+		return nil, err
+	}
+	return fb.emitEval(e, ir.OpSlice, ty, addr, lo, hi), nil
 }
 
 func (fb *funcBuilder) fieldPlace(e *ast.SelectorExpr) (ir.Place, error) {
@@ -216,24 +280,26 @@ func (fb *funcBuilder) fieldPlace(e *ast.SelectorExpr) (ir.Place, error) {
 	return ir.FieldOf{Base: base, Field: sel.Index()[0]}, nil
 }
 
-func (fb *funcBuilder) place(e ast.Expr) (ir.Place, error) {
+func (fb *funcBuilder) place(e ast.Expr) (loweredPlace, error) {
 	switch x := ast.Unparen(e).(type) {
 	case *ast.Ident:
 		loc, err := fb.lookupLocal(x)
-		return ir.Local{Local: loc}, err
+		return loweredPlace{Place: ir.Local{Local: loc}}, err
 	case *ast.StarExpr:
 		v, err := fb.evalExpr(x.X)
-		return ir.Deref{Ptr: v}, err
+		return loweredPlace{Place: ir.Deref{Ptr: v}}, err
 	case *ast.SelectorExpr:
-		return fb.fieldPlace(x)
+		p, err := fb.fieldPlace(x)
+		return loweredPlace{Place: p}, err
 	case *ast.IndexExpr:
 		return fb.indexPlace(x)
 	default:
-		return nil, fmt.Errorf("%s: unsupported assignment target %T", fb.l.pos(e), e)
+		return loweredPlace{}, fmt.Errorf("%s: unsupported assignment target %T", fb.l.pos(e), e)
 	}
 }
 
-func (fb *funcBuilder) placeTraps(n ast.Node, p ir.Place) {
+func (fb *funcBuilder) placeTraps(n ast.Node, place loweredPlace) {
+	p := place.Place
 	if f, ok := p.(ir.FieldOf); ok {
 		p = f.Base
 	}
@@ -245,13 +311,40 @@ func (fb *funcBuilder) placeTraps(n ast.Node, p ir.Place) {
 		if d, ok := dst.Base.(ir.Deref); ok {
 			fb.nilTrap(n, d.Ptr)
 		}
-		// go/types checked this constant against the array length.
-		fb.emit(ir.Trap{Origin: fb.at(n), Kind: ir.TrapBounds, Cond: ir.Const{Type: boolTy}})
+		var cond ir.Operand = ir.Const{Type: boolTy}
+		if _, constant := dst.Index.(ir.Const); !constant {
+			// A negative Go index converts to a uint64 above any array length.
+			u64 := fb.l.intern(ir.IntType{Bits: 64})
+			idx := fb.emitEval(n, ir.OpConvert, u64, dst.Index)
+			cond = fb.emitEval(n, ir.OpGe, boolTy, idx, ir.Const{Type: u64, Int: big.NewInt(place.arrayLen)})
+		}
+		fb.emit(ir.Trap{Origin: fb.at(n), Kind: ir.TrapBounds, Cond: cond})
 	}
 }
 
 func (fb *funcBuilder) address(e ast.Expr, ty ir.TypeID) (ir.Operand, error) {
 	switch x := ast.Unparen(e).(type) {
+	case *ast.CompositeLit:
+		elem := fb.l.baseType(ty).(ir.PointerType).Elem
+		_, array := fb.l.baseType(elem).(ir.ArrayType)
+		if len(x.Elts) == 0 || array {
+			dst := fb.allocValue(ty)
+			fb.emit(ir.New{Origin: fb.at(e), Dst: dst, Type: elem})
+			if len(x.Elts) == 0 {
+				return ir.Value{ID: dst}, nil
+			}
+			values, err := fb.orderedOperands(x.Elts)
+			if err != nil {
+				return nil, err
+			}
+			idxTy := fb.int64Type()
+			for i, v := range values {
+				idx := ir.Const{Type: idxTy, Int: big.NewInt(int64(i))}
+				p := ir.Index{Base: ir.Deref{Ptr: ir.Value{ID: dst}}, Index: idx}
+				fb.emit(ir.Assign{Origin: fb.at(x.Elts[i]), Dst: p, Src: v})
+			}
+			return ir.Value{ID: dst}, nil
+		}
 	case *ast.Ident:
 		loc, err := fb.lookupLocal(x)
 		if err != nil {
@@ -266,7 +359,7 @@ func (fb *funcBuilder) address(e ast.Expr, ty ir.TypeID) (ir.Operand, error) {
 			return nil, err
 		}
 		fb.placeTraps(x, p)
-		return p.(ir.Deref).Ptr, nil
+		return p.Place.(ir.Deref).Ptr, nil
 	}
 	return nil, fmt.Errorf("%s: unsupported addressable expression %T", fb.l.pos(e), e)
 }
@@ -301,6 +394,16 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 			return nil, fmt.Errorf("%s: unsupported conversion", fb.l.pos(c))
 		}
 		return []ir.Operand{fb.emitEval(c, ir.OpConvert, ty, v)}, nil
+	}
+
+	if builtinName(info, c.Fun) == "copy" {
+		args, err := fb.orderedOperands(c.Args)
+		if err != nil {
+			return nil, err
+		}
+		dst := fb.allocValue(fb.int64Type())
+		fb.emit(ir.Call{Origin: fb.at(c), Callee: ir.Callee{Kind: ir.CalleeBuiltin, Name: "copy"}, Args: args, Dsts: []ir.ValueID{dst}})
+		return []ir.Operand{ir.Value{ID: dst}}, nil
 	}
 
 	f, sel := calleeFunc(info, c.Fun)

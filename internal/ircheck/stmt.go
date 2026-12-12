@@ -66,6 +66,7 @@ type funcChecker struct {
 	pending   map[ir.LabelID]incoming
 	blocks    []int
 	nextBlock int
+	loopDepth int
 	defined   []bool // Available on every incoming path.
 }
 
@@ -219,7 +220,30 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 			delete(fc.pending, s.Target)
 		}
 		return checkSpan(fc.prog, s.Span)
+	case ir.Loop:
+		before := slices.Clone(fc.defined)
+		if err := fc.block(s.Head); err != nil {
+			return err
+		}
+		if err := fc.checkBoolCond("loop", s.Span, s.Cond); err != nil {
+			return err
+		}
+		head := slices.Clone(fc.defined)
+		fc.loopDepth++
+		if err := fc.block(s.Body); err != nil {
+			return err
+		}
+		fc.loopDepth--
+		fc.defined = head
+		if err := fc.block(s.Post); err != nil {
+			return err
+		}
+		fc.defined = before
+		return nil
 	case ir.Break, ir.Continue:
+		if fc.loopDepth > 0 {
+			return nil
+		}
 		return fmt.Errorf("%T outside loop", s)
 	case ir.AddrOf:
 		if err := checkSpan(fc.prog, s.Span); err != nil {
@@ -327,6 +351,31 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 			return err
 		}
 
+		if s.Callee.Kind == ir.CalleeBuiltin && s.Callee.Name == "copy" {
+			if len(s.Args) != 2 || len(s.Dsts) != 1 {
+				return errors.New("invalid copy arity")
+			}
+			var elem ir.TypeID
+			for i, arg := range s.Args {
+				ty, err := fc.operandType(arg)
+				if err != nil {
+					return err
+				}
+				sl, ok := fc.underlying(ty).(ir.SliceType)
+				if !ok || i > 0 && !sameType(fc.prog, elem, sl.Elem) {
+					return errors.New("copy requires matching slices")
+				}
+				elem = sl.Elem
+			}
+			ty, err := fc.defineValue(s.Dsts[0])
+			if err != nil {
+				return err
+			}
+			if fc.underlying(ty) != (ir.IntType{Bits: 64, Signed: true}) {
+				return errors.New("copy requires int result")
+			}
+			return nil
+		}
 		if s.Callee.Kind == ir.CalleeIntrinsic {
 			return fc.checkIntrinsic(s)
 		}

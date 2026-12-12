@@ -313,7 +313,7 @@ func (sb *specBuilder) bindValue(field, name string, ty ir.TypeID, v ir.Value) e
 		return fmt.Errorf("spec %s %s: unsupported pointer binding", sb.spec.ID, field)
 	}
 	elems := sb.loadAt(sb.specOrigin(field), ptr.Elem, ir.Deref{Ptr: v})
-	intTy := sb.l.intern(ir.IntType{Bits: 64, Signed: true})
+	intTy := sb.int64Type()
 	sb.binds = append(sb.binds,
 		ir.Bind{Name: name + "_ptr", Val: v},
 		ir.Bind{Name: name + "_elems_arr", Val: elems},
