@@ -8,10 +8,12 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
 	"slices"
 	"strings"
 
 	"github.com/notJoon/tminus/internal/frontend"
+	"github.com/notJoon/tminus/internal/ir"
 )
 
 type syntaxVisitor func(ast.Node) ast.Visitor
@@ -25,7 +27,7 @@ func (v syntaxVisitor) Visit(node ast.Node) ast.Visitor {
 
 type specSelection struct {
 	pre, post   []*frontend.Predicate
-	contracts   map[string][]*frontend.Predicate
+	contracts   map[*types.Func][]*frontend.Predicate
 	postSymbols map[string]bool
 	paths       map[string]resolvedPath
 	symbols     map[string]bool
@@ -33,22 +35,25 @@ type specSelection struct {
 
 // Selection lists source declarations and their required initializers in execution order.
 type Selection struct {
-	expressions    sourceExpressions
-	methods        methodUses
-	worlds         worldCache
-	usesInterfaces bool
-	basics         map[*types.Basic]bool
-	specs          []specSelection
-	fields         fieldUses
-	bodies         map[types.Object]bool
-	Decls          []types.Object
-	InitOrder      []*types.Initializer
-	nodes          map[types.Object]ast.Node
+	contractIDs     map[*types.Func]*ir.ContractID
+	contractTargets []string
+	expressions     sourceExpressions
+	methods         methodUses
+	worlds          worldCache
+	usesInterfaces  bool
+	basics          map[*types.Basic]bool
+	specs           []specSelection
+	fields          fieldUses
+	bodies          map[types.Object]bool
+	Decls           []types.Object
+	InitOrder       []*types.Initializer
+	nodes           map[types.Object]ast.Node
 }
 
 // Select follows each spec's dependencies before merging its declarations into the suite.
 func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, error) {
 	result := Selection{
+		contractIDs: map[*types.Func]*ir.ContractID{},
 		expressions: sourceExpressions{},
 		basics:      map[*types.Basic]bool{},
 		fields:      fieldUses{byType: map[*types.Struct][]int{}, byShape: map[string][]*types.Struct{}},
@@ -116,7 +121,8 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 	}
 	result.worlds = worldCache{explicit: explicit, inferred: map[string]inferredWorld{}}
 	var expand []func() (bool, error)
-	var externs map[string]bool
+	var externs map[string]*types.Func
+	resolved := map[string]*types.Func{}
 	// Track seen declarations per spec so a skip_init spec does not suppress
 	// package init functions for a later spec that touches the same global.
 	for _, spec := range suite.Specs {
@@ -124,11 +130,37 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 		if err != nil {
 			return Selection{}, err
 		}
-
+		for _, name := range slices.Sorted(maps.Keys(spec.Contracts)) {
+			f := resolved[name]
+			if f == nil {
+				if externs == nil {
+					externs = map[string]*types.Func{}
+					for _, obj := range pkg.Info.Uses {
+						if f, ok := obj.(*types.Func); ok && f.Pkg() != pkg.Pkg {
+							externs[callName(pkg, f)] = f.Origin()
+						}
+					}
+				}
+				f = resolveContract(pkg, name, externs)
+				if f == nil {
+					return Selection{}, fmt.Errorf("spec %s: unknown contract function %q", spec.ID, name)
+				}
+				resolved[name] = f
+			}
+			predicates := make([]*frontend.Predicate, 0, len(spec.Contracts[name]))
+			for _, text := range spec.Contracts[name] {
+				p, err := spec.Predicate(text)
+				if err != nil {
+					return Selection{}, fmt.Errorf("spec %s: %w", spec.ID, err)
+				}
+				predicates = append(predicates, p)
+			}
+			selected.contracts[f] = predicates
+		}
 		result.specs = append(result.specs, selected)
 		marked := map[*types.Func]bool{}
-		markContract := func(f *types.Func, name string) {
-			if predicates := selected.contracts[name]; len(predicates) > 0 && !marked[f] {
+		markContract := func(f *types.Func) {
+			if predicates := selected.contracts[f.Origin()]; len(predicates) > 0 && !marked[f] {
 				for _, p := range predicates {
 					markContractFields(&result.fields, f, p.Symbols)
 				}
@@ -165,19 +197,6 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 						return Selection{}, fmt.Errorf("%s: %s receiver: %w", where, name, err)
 					}
 				}
-			}
-		}
-		for name := range spec.Contracts {
-			if externs == nil {
-				externs = map[string]bool{}
-				for _, obj := range pkg.Info.Uses {
-					if f, ok := obj.(*types.Func); ok && f.Pkg() != pkg.Pkg {
-						externs[callName(pkg, f)] = true
-					}
-				}
-			}
-			if !knownContract(pkg, name, externs) {
-				return Selection{}, fmt.Errorf("spec %s: unknown contract function %q", spec.ID, name)
 			}
 		}
 		var pendingTypes []types.Type
@@ -254,7 +273,7 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 					}
 				}
 				if f, _ := calleeFunc(pkg.Info, n.Fun); f != nil && len(spec.Contracts) > 0 {
-					markContract(f, callName(pkg, f))
+					markContract(f)
 				}
 				if builtinName(pkg.Info, n.Fun) == "panic" {
 					if inspectErr == nil {
@@ -391,7 +410,7 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 				return Selection{}, fmt.Errorf("spec %s steps[%d]: unknown function %q", spec.ID, i, step.Call)
 			}
 			sig := f.Type().(*types.Signature)
-			markContract(f, step.Call)
+			markContract(f)
 			for i, name := range step.Returns {
 				if i < sig.Results().Len() && selected.symbols["post_"+name] {
 					result.fields.whole(sig.Results().At(i).Type())
@@ -418,7 +437,7 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 						}
 						result.fields.mark(t, indices[:len(indices)-1])
 						f := method.(*types.Func)
-						markContract(f, callName(pkg, f))
+						markContract(f)
 						visit(f)
 					}
 				}
@@ -457,6 +476,11 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 		}
 	}
 	result.fields.finish()
+	result.contractTargets = slices.Sorted(maps.Keys(resolved))
+	for i, name := range result.contractTargets {
+		id := ir.ContractID(i)
+		result.contractIDs[resolved[name]] = &id
+	}
 	return result, nil
 }
 
@@ -521,16 +545,16 @@ func resolveCall(pkg *frontend.TypedPackage, call string) *types.Func {
 	return nil
 }
 
-func knownContract(pkg *frontend.TypedPackage, name string, externs map[string]bool) bool {
+func resolveContract(pkg *frontend.TypedPackage, name string, externs map[string]*types.Func) *types.Func {
 	if f := resolveCall(pkg, name); f != nil && callName(pkg, f) == name {
-		return true
+		return f.Origin()
 	}
 	// Imported functions and methods are keyed by go/types.Func.FullName.
 	for _, imp := range pkg.Pkg.Imports() {
 		if member, ok := strings.CutPrefix(name, imp.Path()+"."); ok {
 			f, _ := imp.Scope().Lookup(member).(*types.Func)
 			if f != nil && f.Exported() {
-				return true
+				return f.Origin()
 			}
 		}
 	}

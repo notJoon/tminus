@@ -19,7 +19,7 @@ func selectPredicates(spec *frontend.VerificationSpec) (specSelection, error) {
 		paths:       map[string]resolvedPath{},
 		symbols:     map[string]bool{},
 		postSymbols: map[string]bool{},
-		contracts:   map[string][]*frontend.Predicate{},
+		contracts:   map[*types.Func][]*frontend.Predicate{},
 	}
 	parse := func(texts []string) ([]*frontend.Predicate, error) {
 		var out []*frontend.Predicate
@@ -51,12 +51,6 @@ func selectPredicates(spec *frontend.VerificationSpec) (specSelection, error) {
 	maps.Copy(selected.symbols, selected.postSymbols)
 	for _, p := range selected.pre {
 		maps.Copy(selected.symbols, p.Symbols)
-	}
-	for name, texts := range spec.Contracts {
-		selected.contracts[name], err = parse(texts)
-		if err != nil {
-			return specSelection{}, err
-		}
 	}
 	return selected, nil
 }
@@ -169,11 +163,12 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 	for i, text := range spec.SMTDefs {
 		defs = append(defs, ir.RawDef{Text: text, Spec: ir.SpecPath{Spec: spec.ID, Field: fmt.Sprintf("smt_defs[%d]", i)}})
 	}
-	contracts := make(map[string][]ir.Predicate)
-	for name, predicates := range selected.contracts {
-		contracts[name] = make([]ir.Predicate, len(predicates))
+	contracts := make(map[ir.ContractID][]ir.Predicate)
+	for f, predicates := range selected.contracts {
+		id := *l.contractIDs[f]
+		contracts[id] = make([]ir.Predicate, len(predicates))
 		for i, p := range predicates {
-			contracts[name][i] = ir.Predicate{Text: p.Text, Symbols: slices.Sorted(maps.Keys(p.Symbols))}
+			contracts[id][i] = ir.Predicate{Text: p.Text, Symbols: slices.Sorted(maps.Keys(p.Symbols))}
 		}
 	}
 	l.prog.Specs = append(l.prog.Specs, ir.Spec{

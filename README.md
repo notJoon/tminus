@@ -50,7 +50,13 @@ file, for example, write `"preconditions": ["(= pre_path \"home\")"]`.
 Go and spec literals with identical bytes share a value. Distinct byte
 sequences denote distinct values. The empty literal is the Go zero value.
 
-In version 2 of the lowered IR, a raw predicate carries its SMT text and
+The lowerer resolves each user contract key to its Go declaration. In the IR,
+`contract_targets` stores the suite's distinct display keys in lexical order.
+A local function's optional `contract` indexes that table. Imported calls
+and interface summaries carry the index on the callee. Each spec's
+`contracts` maps those indices to its own predicates.
+
+In version 3 of the lowered IR, a raw predicate carries its SMT text and
 bindings. Each binding records whether the predicate references its symbol.
 The roles `pre`, `post`, `snapshot`, `pre_observe`, and `observe` identify
 values for counterexamples. The `literal` role identifies an encoded string constant.
@@ -181,7 +187,7 @@ the interface to a summary. In the IR, `open` marks a summary world and
 same list as its complete set. Version 2 includes only selected methods.
 Each entry carries its index in the complete Go interface method set.
 The `method` on a call refers to that index. Regenerate older IR from
-the suite spec to obtain the version 2 schema. When the bound is exceeded,
+the suite spec to obtain the version 3 schema. When the bound is exceeded,
 the summary assumption includes `implementor_limit`. An open interface tag is an opaque nonnegative
 integer, with zero still denoting nil. Each executed summary method call
 uses the opaque-call heap and fresh-result semantics. Its report includes

@@ -3,16 +3,17 @@ package ir
 import "encoding/json"
 
 type Func struct {
-	Name    string      `json:"name"` // "F", "T.M", "init#1" or a harness spec ID
-	Recv    *Receiver   `json:"recv,omitempty"`
-	Params  []LocalID   `json:"params"` // receiver first for methods
-	Results []TypeID    `json:"results"`
-	Locals  []LocalDecl `json:"locals"`
-	Values  []TypeID    `json:"values"` // type of each ValueID
-	Labels  int         `json:"labels"` // LabelIDs are 0 to Labels-1
-	Body    Block       `json:"body"`
-	Span    *Span       `json:"span,omitempty"` // nil for synthetic funcs
-	Hash    string      `json:"hash,omitempty"` // SHA-256 of the formatted decl, for drift detection
+	Contract *ContractID `json:"contract,omitempty"`
+	Name     string      `json:"name"` // "F", "T.M", "init#1" or a harness spec ID
+	Recv     *Receiver   `json:"recv,omitempty"`
+	Params   []LocalID   `json:"params"` // receiver first for methods
+	Results  []TypeID    `json:"results"`
+	Locals   []LocalDecl `json:"locals"`
+	Values   []TypeID    `json:"values"` // type of each ValueID
+	Labels   int         `json:"labels"` // LabelIDs are 0 to Labels-1
+	Body     Block       `json:"body"`
+	Span     *Span       `json:"span,omitempty"` // nil for synthetic funcs
+	Hash     string      `json:"hash,omitempty"` // SHA-256 of the formatted decl, for drift detection
 }
 
 type Receiver struct {

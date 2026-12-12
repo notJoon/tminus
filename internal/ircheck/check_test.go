@@ -208,16 +208,18 @@ func TestClosedInterfaceConvert(t *testing.T) {
 func TestInterfaceCandidatesMustBeConcrete(t *testing.T) {
 	for _, tc := range []struct {
 		field string
+		want  string
 		iface ir.InterfaceType
 	}{
-		{"implementors", ir.InterfaceType{Implementors: []ir.TypeID{2}}},
-		{"open", ir.InterfaceType{Open: true, Implementors: []ir.TypeID{4}}},
+		{"implementors", "types[2].implementors[0]: type 2 must be concrete", ir.InterfaceType{Implementors: []ir.TypeID{2}}},
+		{"out of range", "types[2].implementors[0]: invalid type 99", ir.InterfaceType{Implementors: []ir.TypeID{99}}},
+		{"open", "types[2].implementors[0]: type 4 must be concrete", ir.InterfaceType{Open: true, Implementors: []ir.TypeID{4}}},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			d := validDraft()
 			d.Types = append(d.Types, tc.iface, ir.NamedType{Underlying: 2}, ir.NamedType{Underlying: 3})
 			_, err := ircheck.Check(d)
-			if err == nil || !strings.Contains(err.Error(), "types[2].implementors[0]") || !strings.Contains(err.Error(), "must be concrete") {
+			if err == nil || err.Error() != tc.want {
 				t.Fatalf("unexpected diagnostic: %v", err)
 			}
 		})

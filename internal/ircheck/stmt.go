@@ -376,6 +376,11 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		return fc.checkEvalOp(s.Op, argTys, dstTy)
 
 	case ir.Call:
+		if id := s.Callee.Contract; id != nil {
+			if (s.Callee.Kind != ir.CalleeExtern && s.Callee.Kind != ir.CalleeIface) || !inRange(*id, len(fc.prog.ContractTargets)) || fc.prog.ContractTargets[*id] != s.Callee.Name {
+				return fmt.Errorf("invalid contract target %d", *id)
+			}
+		}
 		if err := checkSpan(fc.prog, s.Span); err != nil {
 			return err
 		}

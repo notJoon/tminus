@@ -10,29 +10,31 @@
 package ir
 
 // Version is the JSON format version written to Program.Version.
-const Version = 2
+const Version = 3
 
 type (
-	FileID   int
-	TypeID   int
-	FuncID   int
-	GlobalID int
-	LocalID  int // assignable storage, may be written many times
-	ValueID  int // evaluated temporary, defined once
-	LabelID  int // valid inside one func
-	StmtID   int // unique inside one func, assigned in preorder
+	ContractID int
+	FileID     int
+	TypeID     int
+	FuncID     int
+	GlobalID   int
+	LocalID    int // assignable storage, may be written many times
+	ValueID    int // evaluated temporary, defined once
+	LabelID    int // valid inside one func
+	StmtID     int // unique inside one func, assigned in preorder
 )
 
 // Program holds every table of one lowered suite.
 type Program struct {
-	Version    int          `json:"version"`
-	Files      []File       `json:"files"`
-	Types      []Type       `json:"types"`
-	Funcs      []Func       `json:"funcs"`       // source declaration order, then spec harnesses
-	Globals    []GlobalDecl `json:"globals"`     // source declaration order
-	GlobalInit FuncID       `json:"global_init"` // synthetic func running global initializers in init order
-	InitFuncs  []FuncID     `json:"init_funcs"`  // package init() funcs in execution order
-	Specs      []Spec       `json:"specs"`       // spec input order
+	Version         int          `json:"version"`
+	ContractTargets []string     `json:"contract_targets,omitempty"`
+	Files           []File       `json:"files"`
+	Types           []Type       `json:"types"`
+	Funcs           []Func       `json:"funcs"`       // source declaration order, then spec harnesses
+	Globals         []GlobalDecl `json:"globals"`     // source declaration order
+	GlobalInit      FuncID       `json:"global_init"` // synthetic func running global initializers in init order
+	InitFuncs       []FuncID     `json:"init_funcs"`  // package init() funcs in execution order
+	Specs           []Spec       `json:"specs"`       // spec input order
 }
 
 type File struct {
@@ -68,20 +70,20 @@ type Predicate struct {
 }
 
 type Spec struct {
-	OpaqueFunction []string               `json:"opaque_function,omitempty"`
-	Opaque         []string               `json:"opaque,omitempty"`
-	Contracts      map[string][]Predicate `json:"contracts,omitempty"`
-	RecursionDepth *int                   `json:"recursion_depth,omitempty"`
-	AllowPanic     bool                   `json:"allow_panic,omitempty"`
-	ID             string                 `json:"id"` // VerificationSpec.ID
-	Description    string                 `json:"description"`
-	Harness        FuncID                 `json:"harness"`
-	Expect         string                 `json:"expect"` // "sat" or "unsat"
-	CheckSafety    bool                   `json:"check_safety"`
-	SkipInit       bool                   `json:"skip_init"`
-	LoopFuel       int                    `json:"loop_fuel"`
-	FuncLoopFuel   map[FuncID]int         `json:"func_loop_fuel"`
-	SMTDefs        []RawDef               `json:"smt_defs"` // suite defs, then spec defs
+	OpaqueFunction []string                   `json:"opaque_function,omitempty"`
+	Opaque         []string                   `json:"opaque,omitempty"`
+	Contracts      map[ContractID][]Predicate `json:"contracts,omitempty"`
+	RecursionDepth *int                       `json:"recursion_depth,omitempty"`
+	AllowPanic     bool                       `json:"allow_panic,omitempty"`
+	ID             string                     `json:"id"` // VerificationSpec.ID
+	Description    string                     `json:"description"`
+	Harness        FuncID                     `json:"harness"`
+	Expect         string                     `json:"expect"` // "sat" or "unsat"
+	CheckSafety    bool                       `json:"check_safety"`
+	SkipInit       bool                       `json:"skip_init"`
+	LoopFuel       int                        `json:"loop_fuel"`
+	FuncLoopFuel   map[FuncID]int             `json:"func_loop_fuel"`
+	SMTDefs        []RawDef                   `json:"smt_defs"` // suite defs, then spec defs
 }
 
 // RawDef is a raw SMT `define-fun` or `define-sort` from a spec.

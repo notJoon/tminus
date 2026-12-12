@@ -506,6 +506,9 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		return nil, fmt.Errorf("%s: unsupported call to %s", fb.l.pos(c), f.FullName())
 	}
 
+	if callee.Kind == ir.CalleeIface || callee.Kind == ir.CalleeExtern {
+		callee.Contract = fb.l.contractIDs[f.Origin()]
+	}
 	args := []ir.Operand{}
 	if recvSel != nil {
 		v, err := fb.evalReceiver(c, recvSel, sig.Recv().Type())

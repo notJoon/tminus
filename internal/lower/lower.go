@@ -39,6 +39,7 @@ func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*CoreDraft, e
 // LowerSelected translates the declarations selected for a validated suite.
 func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, selection Selection) (*CoreDraft, error) {
 	l := &lowerer{
+		contractIDs:      selection.contractIDs,
 		fields:           selection.fields,
 		expressions:      selection.expressions,
 		basics:           selection.basics,
@@ -60,6 +61,7 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 	// Lowering can encounter fresh, structurally identical Go types. Cache them locally.
 	l.fields.byType = maps.Clone(selection.fields.byType)
 	l.worlds.inferred = maps.Clone(selection.worlds.inferred)
+	l.prog.ContractTargets = selection.contractTargets
 	l.prog.Version = ir.Version
 	l.prog.Funcs = append(l.prog.Funcs, ir.Func{Name: "global_init"})
 
@@ -120,6 +122,7 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 }
 
 type lowerer struct {
+	contractIDs      map[*types.Func]*ir.ContractID
 	expressions      sourceExpressions
 	basics           map[*types.Basic]bool
 	goTypes          map[ir.TypeID]types.Type
@@ -351,6 +354,7 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 	}
 
 	fb := l.newFuncBuilder(name, l.spanOf(decl))
+	fb.fn.Contract = l.contractIDs[obj.Origin()]
 	fb.resultTypes = sig.Results()
 	if body {
 		fb.markAddresses(decl.Body)
