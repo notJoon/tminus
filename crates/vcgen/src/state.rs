@@ -7,7 +7,7 @@ id!(MapId, HasherId);
 
 /// Symbolic value. Arrays and structs copy on assignment, everything else
 /// shares storage by ID.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Val {
     Scalar(TermId),
     Array(TermId),
@@ -26,7 +26,7 @@ pub enum Val {
     Hasher(HasherId),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct SliceHeader {
     /// Object index and selection condition for each possible backing array.
     pub backing: Vec<(usize, TermId)>,
@@ -66,6 +66,7 @@ impl Frame {
 #[derive(Clone, Debug, Default)]
 pub struct Storage {
     pub objects: Vec<Object>,
+    pub(crate) field_objects: std::collections::HashMap<(usize, usize), usize>,
     pub buffers: Vec<Buffer>,
     pub maps: Vec<MapState>,
     pub hashers: Vec<HasherState>,
@@ -78,7 +79,7 @@ pub struct Object {
     pub data: ObjectData,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ObjectData {
     Owned(Val),
     Field { parent: usize, index: usize },

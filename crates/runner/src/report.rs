@@ -5,7 +5,7 @@ pub struct SpecResult {
     #[serde(default)]
     pub assumptions: Vec<ReportedAssumption>,
     #[serde(default)]
-    pub conditional_unsat: bool,
+    pub conditional: bool,
     pub id: String,
     pub expect: String,
     pub verdict: String,

@@ -1,6 +1,7 @@
 //! Symbolic execution of a spec harness into verification conditions.
 
 use num_bigint::BigInt;
+use std::collections::{HashMap, HashSet};
 
 use crate::ir::{self, CalleeKind, Func, FuncId, Op, Operand, Place, Program, Stmt, Type, TypeId};
 use crate::state::{Frame, Object, ObjectData, SliceHeader, Storage, Val};
@@ -12,6 +13,22 @@ use crate::{
 
 /// Generates verification conditions by symbolically executing the harness of `spec`.
 pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationConditions, VcError> {
+    const EXECUTION_STACK_BYTES: usize = 512 * 1024 * 1024;
+    std::thread::scope(|scope| {
+        let worker = std::thread::Builder::new()
+            .stack_size(EXECUTION_STACK_BYTES)
+            .spawn_scoped(scope, || generate_on_stack(program, spec))
+            .map_err(|e| VcError::Unsupported(format!("allocate execution stack: {e}")))?;
+        worker.join().expect("VC generation thread panicked")
+    })
+}
+
+const MAX_INLINE_DEPTH: usize = 12;
+
+fn generate_on_stack(
+    program: &Program,
+    spec: &ir::Spec,
+) -> Result<VerificationConditions, VcError> {
     if program.version != 1 {
         return Err(VcError::UnsupportedVersion(program.version));
     }
@@ -36,7 +53,9 @@ pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationCondit
         raws: Vec::new(),
         assumptions: Vec::new(),
         obligations: Vec::new(),
-        call_stack: Vec::new(),
+        call_counts: HashMap::new(),
+        opaque: spec.opaque.iter().map(String::as_str).collect(),
+        seen_assumptions: HashSet::new(),
         call_assumptions: Vec::new(),
         choose_count: 0,
         explicit_panic: false_term,
@@ -63,6 +82,13 @@ pub fn generate(program: &Program, spec: &ir::Spec) -> Result<VerificationCondit
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum CallLocation<'a> {
+    Source(&'a str, u32, u32),
+    Spec(&'a str, &'a str),
+    Statement(FuncId, ir::StmtId),
+}
+
 struct Executor<'a> {
     program: &'a Program,
     spec: &'a ir::Spec,
@@ -73,7 +99,9 @@ struct Executor<'a> {
     raws: Vec<RawSmt>,
     assumptions: Vec<Assumption>,
     obligations: Vec<Obligation>,
-    call_stack: Vec<FuncId>,
+    call_counts: HashMap<FuncId, usize>,
+    opaque: HashSet<&'a str>,
+    seen_assumptions: HashSet<(CallLocation<'a>, &'static str, &'a str, Option<&'a str>)>,
     call_assumptions: Vec<CallAssumption>,
     choose_count: u32,
     explicit_panic: TermId,
@@ -182,11 +210,7 @@ impl<'a> Executor<'a> {
             for stmt in block {
                 match stmt {
                     Stmt::AddrOf { src, .. } => {
-                        let mut root = src;
-                        while let Place::FieldOf { base, .. } = root {
-                            root = base
-                        }
-                        let Place::Local { local } = root else {
+                        let Place::Local { local } = src.root() else {
                             continue;
                         };
                         let value = at(locals, local.0, "local")?;
@@ -230,9 +254,13 @@ impl<'a> Executor<'a> {
             results: Vec::new(),
         };
 
-        self.call_stack.push(func_id);
+        *self.call_counts.entry(func_id).or_default() += 1;
         let exec_res = self.exec_block(func, &mut frame, &func.body);
-        self.call_stack.pop();
+        let count = self.call_counts.get_mut(&func_id).unwrap();
+        *count -= 1;
+        if *count == 0 {
+            self.call_counts.remove(&func_id);
+        }
         exec_res?;
         if frame.jumped.iter().any(Option::is_some) {
             return Err(VcError::InvalidIr(format!(
@@ -261,7 +289,7 @@ impl<'a> Executor<'a> {
         &mut self,
         func: &Func,
         frame: &mut Frame,
-        block: &[Stmt],
+        block: &'a [Stmt],
     ) -> Result<(), VcError> {
         for stmt in block {
             if frame.returned == self.true_term {
@@ -272,7 +300,7 @@ impl<'a> Executor<'a> {
         Ok(())
     }
 
-    fn exec_stmt(&mut self, func: &Func, frame: &mut Frame, stmt: &Stmt) -> Result<(), VcError> {
+    fn exec_stmt(&mut self, func: &Func, frame: &mut Frame, stmt: &'a Stmt) -> Result<(), VcError> {
         let active = self.active(frame);
         if let Stmt::Label { target, .. } = stmt {
             *at_mut(&mut frame.jumped, target.0, "LabelId")? = None;
@@ -376,7 +404,10 @@ impl<'a> Executor<'a> {
                 dst,
                 op: Op::Panicked,
                 ..
-            } if frame.func == self.harness => {
+            } => {
+                if frame.func != self.harness {
+                    return Err(VcError::InvalidIr("panicked outside harness".into()));
+                }
                 set_value(frame, *dst, Val::Scalar(self.explicit_panic))
             }
             Stmt::Eval {
@@ -439,13 +470,9 @@ impl<'a> Executor<'a> {
                     CalleeKind::Extern => Some(("extern", callee.name.as_str())),
                     CalleeKind::Func => {
                         let target = at(&self.program.funcs, callee.func.0, "FuncId")?;
-                        if self.spec.opaque.contains(&target.name) {
+                        if self.opaque.contains(target.name.as_str()) {
                             Some(("opaque", target.name.as_str()))
-                        } else if self
-                            .call_stack
-                            .iter()
-                            .filter(|&&id| id == callee.func)
-                            .count()
+                        } else if self.call_counts.get(&callee.func).copied().unwrap_or(0)
                             > self.spec.recursion_depth.unwrap_or(2)
                         {
                             Some(("recursion_cutoff", target.name.as_str()))
@@ -456,8 +483,7 @@ impl<'a> Executor<'a> {
                     _ => None,
                 };
                 if let Some(boundary) = boundary {
-                    let site = to_origin(frame.func, origin);
-                    return self.abstract_call(frame, args, dsts, boundary, site, active);
+                    return self.abstract_call(frame, args, dsts, boundary, origin, active);
                 }
                 if callee.kind != CalleeKind::Func {
                     return Err(VcError::Unsupported(format!(
@@ -466,16 +492,7 @@ impl<'a> Executor<'a> {
                     )));
                 }
                 // The harness calls the first source function at depth zero.
-                const MAX_INLINE_DEPTH: usize = 12;
-                if self.call_stack.len() > MAX_INLINE_DEPTH + 1
-                    && self
-                        .call_stack
-                        .iter()
-                        .collect::<std::collections::HashSet<_>>()
-                        .len()
-                        .saturating_sub(1)
-                        > MAX_INLINE_DEPTH
-                {
+                if self.call_counts.len() > MAX_INLINE_DEPTH + 1 {
                     let location = if let Some(span) = origin.span {
                         let file = at(&self.program.files, span.file.0, "file")?;
                         format!("{}:{}:{}", file.path, span.line, span.col)
@@ -490,25 +507,7 @@ impl<'a> Executor<'a> {
                     .iter()
                     .map(|arg| self.eval_operand(frame, arg))
                     .collect::<Result<Vec<_>, _>>()?;
-                // Each segment has its own native stack. Only recursive paths can
-                // grow past the ordinary inlining limit.
-                let (results, panicked) =
-                    if self.call_stack.len().is_multiple_of(MAX_INLINE_DEPTH + 2) {
-                        std::thread::scope(|scope| {
-                            let worker = std::thread::Builder::new()
-                                .spawn_scoped(scope, || {
-                                    self.run_func(callee.func, arg_vals, active)
-                                })
-                                .map_err(|e| {
-                                    VcError::Unsupported(format!("allocate recursion stack: {e}"))
-                                })?;
-                            worker
-                                .join()
-                                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-                        })?
-                    } else {
-                        self.run_func(callee.func, arg_vals, active)?
-                    };
+                let (results, panicked) = self.run_func(callee.func, arg_vals, active)?;
                 frame.panicked = self.or(frame.panicked, panicked);
                 if results.len() != dsts.len() {
                     return Err(VcError::InvalidIr(format!(
@@ -517,19 +516,8 @@ impl<'a> Executor<'a> {
                         dsts.len()
                     )));
                 }
-                for (&dst, val) in dsts.iter().zip(results) {
-                    let val = if self.spec.allow_panic
-                        && frame.func == self.harness
-                        && frame.panicked != self.false_term
-                    {
-                        let zero = self.zero_val(func.values[dst.0 as usize])?;
-                        self.mux(frame.panicked, &zero, &val)?
-                    } else {
-                        val
-                    };
-                    set_value(frame, dst, val)?;
-                }
-                Ok(())
+                let mut results = results.into_iter();
+                self.bind_results(frame, dsts, active, |_, _| Ok(results.next().unwrap()))
             }
 
             Stmt::Choose {
@@ -840,48 +828,70 @@ impl<'a> Executor<'a> {
         Ok(n)
     }
 
-    fn abstract_call(
+    fn bind_results(
         &mut self,
         frame: &mut Frame,
-        args: &[Operand],
         dsts: &[ir::ValueId],
-        (kind, name): (&'static str, &str),
-        site: Origin,
         active: TermId,
+        mut result: impl FnMut(&mut Self, TypeId) -> Result<Val, VcError>,
     ) -> Result<(), VcError> {
         let func = at(&self.program.funcs, frame.func.0, "FuncId")?;
-        for dst in dsts {
-            let id = *at(&func.values, dst.0, "ValueId")?;
-            let val = if active == self.false_term {
-                self.zero_val(id)?
+        for &dst in dsts {
+            let ty = *at(&func.values, dst.0, "ValueId")?;
+            let value = if active == self.false_term {
+                self.zero_val(ty)?
             } else {
-                let value = self.choose(id, site.clone(), true)?;
-                if frame.func == self.harness && frame.panicked != self.false_term {
-                    let zero = self.zero_val(id)?;
+                let value = result(self, ty)?;
+                if self.spec.allow_panic
+                    && frame.func == self.harness
+                    && frame.panicked != self.false_term
+                {
+                    let zero = self.zero_val(ty)?;
                     self.mux(frame.panicked, &zero, &value)?
                 } else {
                     value
                 }
             };
-            set_value(frame, *dst, val)?;
+            set_value(frame, dst, value)?;
         }
+        Ok(())
+    }
+
+    fn abstract_call(
+        &mut self,
+        frame: &mut Frame,
+        args: &[Operand],
+        dsts: &[ir::ValueId],
+        (kind, name): (&'static str, &'a str),
+        origin: &'a ir::Origin,
+        active: TermId,
+    ) -> Result<(), VcError> {
+        let site = to_origin(frame.func, origin);
+        self.bind_results(frame, dsts, active, |exec, id| {
+            exec.choose(id, site.clone(), true)
+        })?;
         if active == self.false_term {
             return Ok(());
         }
-        self.call_assumptions.push(CallAssumption {
-            kind,
-            target: name.into(),
-            origin: site.clone(),
-            predicate: None,
-        });
+        let location = if let Some(span) = origin.span {
+            let path = self
+                .program
+                .files
+                .get(span.file.0 as usize)
+                .map_or("<unknown>", |f| f.path.as_str());
+            CallLocation::Source(path, span.line, span.col)
+        } else if let Some(spec) = &origin.spec {
+            CallLocation::Spec(&spec.spec, &spec.field)
+        } else {
+            CallLocation::Statement(frame.func, origin.stmt)
+        };
+        self.record_call_assumption(location, kind, name, None, &site);
         if let Some(predicates) = self.spec.contracts.get(name) {
             let mut names = Vec::new();
             let mut terms = Vec::new();
+            let symbols = predicate_symbols(predicates);
             let mut bind = |name: String, operand: &Operand| -> Result<(), VcError> {
-                if predicates.iter().any(|p| {
-                    p.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '|'))
-                        .any(|s| s == name)
-                }) {
+                if symbols.contains(name.as_str()) {
                     terms.push(self.binding(frame, operand)?);
                     names.push(name);
                 }
@@ -907,15 +917,31 @@ impl<'a> Executor<'a> {
                     term,
                     origin: site.clone(),
                 });
-                self.call_assumptions.push(CallAssumption {
-                    kind: "contract",
-                    target: name.into(),
-                    origin: site.clone(),
-                    predicate: Some(text.clone()),
-                });
+                self.record_call_assumption(location, "contract", name, Some(text), &site);
             }
         }
         Ok(())
+    }
+
+    fn record_call_assumption(
+        &mut self,
+        location: CallLocation<'a>,
+        kind: &'static str,
+        name: &'a str,
+        predicate: Option<&'a str>,
+        site: &Origin,
+    ) {
+        if self
+            .seen_assumptions
+            .insert((location, kind, name, predicate))
+        {
+            self.call_assumptions.push(CallAssumption {
+                kind,
+                target: name.into(),
+                origin: site.clone(),
+                predicate: predicate.map(String::from),
+            });
+        }
     }
 
     fn active(&mut self, frame: &Frame) -> TermId {
@@ -1120,10 +1146,9 @@ impl<'a> Executor<'a> {
                         index: *field as usize,
                     };
                     // Repeated addresses of the same embedded field share an object ID.
-                    let id=self.storage.objects.iter().position(|o| {
- matches!(o.data, ObjectData::Field {parent: owner,index} if owner==*parent && index==*field as usize)
- });
-                    *parent = if let Some(id) = id {
+                    let pair = (*parent, *field as usize);
+                    *parent = if let Some(&id) = self.storage.field_objects.get(&pair) {
+                        debug_assert!(self.storage.objects[id].data == key);
                         id
                     } else {
                         let Type::Struct { fields } =
@@ -1135,7 +1160,9 @@ impl<'a> Executor<'a> {
                             ty: at(fields, *field, "field")?.ty,
                             data: key,
                         });
-                        self.storage.objects.len() - 1
+                        let id = self.storage.objects.len() - 1;
+                        self.storage.field_objects.insert(pair, id);
+                        id
                     };
                 }
                 Ok(objects)
@@ -1645,6 +1672,15 @@ fn convert_type(program: &Program, id: TypeId) -> Result<Ty, VcError> {
     }
 }
 
+// Keep token boundaries in sync with symbols in internal/lower/spec.go.
+fn predicate_symbols(predicates: &[String]) -> HashSet<&str> {
+    predicates
+        .iter()
+        .flat_map(|p| p.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '|')))
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 fn to_origin(func: FuncId, o: &ir::Origin) -> Origin {
     Origin {
         func,
@@ -1703,6 +1739,37 @@ mod tests {
                 "{block}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn returns_keeps_the_same_post_result_across_call_boundaries() {
+        let mut wire: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../testdata/quotient/quotient.program.golden.json"
+        ))
+        .unwrap();
+        // Both callees return a fresh boolean after the same symbolic panic.
+        wire["funcs"][1]["results"][0] = 1.into();
+        wire["funcs"][1]["values"][0] = 1.into();
+        wire["funcs"][2]["values"][3] = 1.into();
+        wire["funcs"][2]["body"][6]["text"] = "post_r".into();
+        wire["funcs"][1]["body"] = serde_json::json!([
+            {"kind":"choose","stmt":0,"dst":0},
+            {"kind":"return","stmt":1,"vals":[{"kind":"value","id":0}]}
+        ]);
+        wire["funcs"][2]["body"][3] = serde_json::json!({
+            "kind":"trap","stmt":3,"trap":"no_panic","cond":{"kind":"value","id":1}
+        });
+        let mut p: Program = serde_json::from_value(wire).unwrap();
+        let post_result = |p: &Program| {
+            let vc = generate(p, &p.specs[0]).unwrap();
+            let post = vc.obligations.last().unwrap().predicate;
+            let result = vc.terms[post.0 as usize].args[1]; // post_r
+            vc.terms[result.0 as usize].clone()
+        };
+        let inline = post_result(&p);
+        assert!(matches!(inline.op, TermOp::Var(_)));
+        p.specs[0].opaque.push("Quotient".into());
+        assert_eq!(post_result(&p), inline);
     }
 
     #[test]

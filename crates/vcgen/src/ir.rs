@@ -341,6 +341,16 @@ pub enum Place {
     Deref { ptr: Operand },
 }
 
+impl Place {
+    pub fn root(&self) -> &Self {
+        let mut root = self;
+        while let Self::FieldOf { base, .. } = root {
+            root = base;
+        }
+        root
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Operand {

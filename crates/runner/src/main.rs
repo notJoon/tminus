@@ -102,8 +102,8 @@ fn verify() -> Result<bool, Box<dyn std::error::Error>> {
                 "fail"
             }
         );
-        if row.conditional_unsat {
-            println!("  unsat under assumptions");
+        if row.conditional {
+            println!("  {} under assumptions", row.verdict);
         }
         for a in &row.assumptions {
             println!(
@@ -132,7 +132,7 @@ fn verify_spec(
     let mut result = SpecResult {
         id: spec.id.clone(),
         assumptions: vec![],
-        conditional_unsat: false,
+        conditional: false,
         expect: expect.into(),
         verdict: "error".into(),
         elapsed_ms: 0,
@@ -148,18 +148,16 @@ fn verify_spec(
                 message: e.to_string(),
             })
         }
-        Ok(vc) => {
-            for site in &vc.call_assumptions {
-                let a = ReportedAssumption {
+        Ok(mut vc) => {
+            for site in vc.call_assumptions.drain(..) {
+                result.assumptions.push(ReportedAssumption {
                     kind: site.kind.into(),
-                    target: site.target.clone(),
-                    predicate: site.predicate.clone(),
+                    target: site.target,
+                    predicate: site.predicate,
                     location: format_origin_location(&program.files, &site.origin),
-                };
-                if !result.assumptions.contains(&a) {
-                    result.assumptions.push(a);
-                }
+                });
             }
+            result.conditional = !result.assumptions.is_empty();
             let cfg = EncoderConfig {
                 use_bounds: false,
                 check_safety: spec.check_safety,
@@ -175,8 +173,6 @@ fn verify_spec(
                 Ok(query) => {
                     let outcome = run(&query, spec.expect, timeout);
                     result.verdict = verdict_label(&outcome.verdict);
-                    result.conditional_unsat =
-                        result.verdict == "unsat" && !result.assumptions.is_empty();
                     included = outcome.obligations;
                     lines = format_obligations(&program.files, &vc.obligations, &included);
                 }

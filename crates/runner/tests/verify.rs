@@ -132,11 +132,34 @@ fn reports_assumptions_only_at_executed_call_sites() {
         "{text}\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    assert!(text.contains("unsat under assumptions"));
+    for (id, verdict) in [("External_free", "sat"), ("External_contract", "unsat")] {
+        let mut lines = text
+            .lines()
+            .skip_while(|line| line.split_whitespace().next() != Some(id));
+        assert!(lines.next().is_some(), "{id}");
+        assert_eq!(
+            lines.next().unwrap().trim(),
+            format!("{verdict} under assumptions")
+        );
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .starts_with("  extern example.org/dep.Identity at ")
+        );
+    }
     let rows: Vec<serde_json::Value> =
         serde_json::from_slice(&fs::read(scratch.join("report.json")).unwrap()).unwrap();
     fs::remove_dir_all(scratch).unwrap();
     let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    let free = row("External_free");
+    assert_eq!(free["verdict"], "sat");
+    assert_eq!(free["conditional"], true);
+    assert_eq!(free["assumptions"].as_array().unwrap().len(), 1);
+    assert_eq!(free["assumptions"][0]["kind"], "extern");
+    for r in &rows {
+        assert!(r.get("conditional_sat").is_none() && r.get("conditional_unsat").is_none());
+    }
     for id in [
         "Inside",
         "Mutual_inside",
@@ -145,7 +168,7 @@ fn reports_assumptions_only_at_executed_call_sites() {
         "Field_unsat",
     ] {
         assert_eq!(row(id)["assumptions"], serde_json::json!([]), "{id}");
-        assert_eq!(row(id)["conditional_unsat"], false);
+        assert_eq!(row(id)["conditional"], false);
     }
     for (id, kind, target) in [
         ("External_contract", "extern", "example.org/dep.Identity"),
@@ -153,7 +176,7 @@ fn reports_assumptions_only_at_executed_call_sites() {
         ("Cut_contract", "recursion_cutoff", "CountDown"),
     ] {
         let r = row(id);
-        assert_eq!(r["conditional_unsat"], true);
+        assert_eq!(r["conditional"], true);
         let sites = r["assumptions"].as_array().unwrap();
         assert_eq!(sites.len(), 2);
         assert_eq!(sites[0]["kind"], kind);
