@@ -200,7 +200,7 @@ func (fb *funcBuilder) dispatch(c *ast.CallExpr, sel *types.Selection) (ir.Calle
 		return ir.Callee{}, err
 	}
 	name := sel.Obj().Name()
-	callee := ir.Callee{Kind: ir.CalleeIface, Iface: iface, Name: types.TypeString(t, func(*types.Package) string { return "" }) + "." + name}
+	callee := ir.Callee{Kind: ir.CalleeIface, Iface: iface, Name: callName(l.pkg, sel.Obj().(*types.Func))}
 	methods := l.baseType(iface).(ir.InterfaceType).Methods
 	method := &methods[sel.Index()[len(sel.Index())-1]]
 	if method.SignatureOmitted {

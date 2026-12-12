@@ -501,10 +501,10 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	} else if f.Pkg() != nil && f.Pkg().Path() == "math/bits" {
 		callee = ir.Callee{Kind: ir.CalleeIntrinsic, Name: "bits." + f.Name()}
 		if _, ok := ir.BitsSignature(callee.Name); !ok {
-			callee = ir.Callee{Kind: ir.CalleeExtern, Name: f.FullName()}
+			callee = ir.Callee{Kind: ir.CalleeExtern, Name: callName(fb.l.pkg, f)}
 		}
 	} else if f.Pkg() != nil && f.Pkg() != fb.l.pkg.Pkg {
-		callee = ir.Callee{Kind: ir.CalleeExtern, Name: f.FullName()}
+		callee = ir.Callee{Kind: ir.CalleeExtern, Name: callName(fb.l.pkg, f)}
 	} else {
 		return nil, fmt.Errorf("%s: unsupported call to %s", fb.l.pos(c), f.FullName())
 	}

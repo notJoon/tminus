@@ -1,0 +1,8 @@
+{
+  "suite_name": "read the supported field through a concrete pointer result",
+  "package_dir": "../lowering",
+  "specs": [
+    {"id":"ReadCount_correct","decls":[{"name":"v","type":"*list"}],"observe":["v.Count"],"steps":[{"call":"ReadCount","args":["v"],"returns":["r"]}],"postconditions":["(= post_r pre_v.Count)"]},
+    {"id":"ReadCount_wrong","decls":[{"name":"v","type":"*list"}],"observe":["v.Count"],"steps":[{"call":"ReadCount","args":["v"],"returns":["r"]}],"postconditions":["(distinct post_r pre_v.Count)"],"expect":"sat"}
+  ]
+}

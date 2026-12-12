@@ -89,20 +89,36 @@ the local module in `testdata/boundaries`:
   except for intrinsics with existing models such as supported `math/bits`
   operations.
 - An abstract call assumes normal return and an unchanged heap, including
-  objects reachable through pointer arguments. Each result gets a fresh
+  objects reachable through pointer arguments. In the default mode each result gets a fresh
   choice at every invocation. Integers respect their Go range. Booleans,
   scalar-element arrays and projected structs use the existing choice model.
   Symbolic pointer results and slice headers require heap models beyond this
   boundary and produce an unsupported-feature error when needed.
+- `"opaque_function": ["Hidden", "Cell.Read"]` selects deterministic, read-only
+  abstractions per declaring function or method. Use this for calls whose only
+  inputs are their arguments (including the receiver) and reachable memory.
+  Inputs include scalar values, array elements, all struct fields, and pointer
+  identities together with their pointee snapshots at the call. Changes to a
+  separate object therefore leave the application unchanged. This mode requires
+  a finite input layout. Recursive types, interfaces and slice inputs are
+  rejected. Use `opaque` for fresh results, including calls that depend on
+  unmodeled state. A target can occur in only one mode.
 - `contracts` maps a callee name to a list of Boolean SMT-LIB expressions.
   Imported functions use their full import path followed by `.F`. Imported
   methods use Go's full method name, e.g. `(*example.org/dep.T).M`.
   A contract applies each time that target is abstracted, including at a
   recursion cutoff. Its expressions are assumed on the calling path.
+  For `opaque_function`, they constrain applications of the same function
+  at reached inputs. A contract with no applied predicate fails the spec.
   `arg0`, `arg1`, … and `result0`, `result1`, … are local to that call.
   For methods the receiver is `arg0`. Values have the same SMT representation
   as harness bindings. An omitted contract leaves the results unconstrained
   within their types.
+- On `sat`, each obligation that fails in the returned model carries its
+  location and the relevant input, snapshot and abstract call values. The CLI
+  prints `name = value`; JSON places the same SMT values (strings) in the
+  obligation's `model` object. Repeated executions of a call site are numbered.
+  `unknown` and `timeout` report the reason in `model_unavailable`.
 - `recursion_depth` is the number of additional active invocations allowed
   per function on one call path. The default is 2. Zero executes the initial
   invocation and abstracts the first re-entry. This also bounds mutual

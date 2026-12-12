@@ -63,6 +63,7 @@ type Origin struct {
 
 // Spec is one verification spec. Its harness is a synthetic func with Assume and Assert.
 type Spec struct {
+	OpaqueFunction []string            `json:"opaque_function,omitempty"`
 	Opaque         []string            `json:"opaque,omitempty"`
 	Contracts      map[string][]string `json:"contracts,omitempty"`
 	RecursionDepth *int                `json:"recursion_depth,omitempty"`

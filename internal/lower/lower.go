@@ -252,7 +252,7 @@ func (l *lowerer) typeID(t types.Type) (ir.TypeID, error) {
 			switch f.Type().Underlying().(type) {
 			case *types.Basic, *types.Array, *types.Struct, *types.Pointer, *types.Interface, *types.Signature:
 			default:
-				return 0, fmt.Errorf("unsupported struct field %s", f)
+				return 0, fmt.Errorf("%s: unsupported struct field %s", l.pkg.Fset.PositionFor(f.Pos(), false), f)
 			}
 			id, err := l.lowerType(f.Type())
 			if err != nil {
@@ -364,7 +364,7 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 		named.Methods = append(named.Methods, ir.FuncID(len(l.prog.Funcs)))
 		l.prog.Types[id] = named
 		fb.fn.Recv = &ir.Receiver{Type: id, Ptr: isPtr}
-		name = named.Name + "." + name
+		name = callName(l.pkg, obj)
 		fb.fn.Name = name
 		fields = append(slices.Clone(decl.Recv.List), fields...)
 	}

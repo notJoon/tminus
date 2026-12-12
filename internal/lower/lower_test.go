@@ -417,11 +417,34 @@ func TestUnknownContractTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"Hiddden", "example.net/dep.Identity"} {
+	for _, key := range []string{"Hiddden", "example.net/dep.Identity", "Reader.ReadValue"} {
 		spec := frontend.VerificationSpec{ID: "bad_contract", Contracts: map[string][]string{key: {"true"}}}
 		_, err := lower.Select(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
 		if want := fmt.Sprintf("spec bad_contract: unknown contract function %q", key); err == nil || err.Error() != want {
 			t.Errorf("got %v, want %s", err, want)
+		}
+	}
+}
+
+func TestOpaqueFunctionInputErrors(t *testing.T) {
+	pkg, err := frontend.Load("../../testdata/boundaries", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		opaque []string
+		reason string
+	}{
+		{"Missing", nil, "unknown opaque function"},
+		{"Hidden", []string{"Hidden"}, "duplicate opaque target"},
+		{"ReadValue", nil, "cannot snapshot reachable"},
+		{"Record.Read", nil, "field Other"},
+	} {
+		spec := frontend.VerificationSpec{ID: "bad", Opaque: tc.opaque, OpaqueFunction: []string{tc.name}}
+		_, err := lower.Select(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+		if err == nil || !strings.Contains(err.Error(), "spec bad opaque_function[0]") || !strings.Contains(err.Error(), tc.reason) {
+			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
 }
@@ -467,6 +490,7 @@ func TestSelectedDeclarationDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ call, want string }{
+		{"FirstValue", "lazy.go:39:2: unsupported struct field field Values []int"},
 		{"Invoke", "lazy.go:29:24: call through lowering.Visitor is unsupported: function values model equality only"},
 		{"Register", "lazy.go:31:26: method Events: unsupported Go type chan int"},
 		{"Outside", "comparison.go:30:36: comparison type lowering.Second outside implementors of lowering.Kind"},

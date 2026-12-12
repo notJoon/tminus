@@ -48,3 +48,12 @@ func Odd(n int) bool {
 	}
 	return Even(n - 1)
 }
+
+type Reader = dep.Reader
+
+func ReadValue(r Reader) int { return r.ReadValue() }
+
+type Cell struct{ Value int }
+
+func (p *Cell) Read() int { return p.Value }
+func Change(p *Cell)      { p.Value++ }

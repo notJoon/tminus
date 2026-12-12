@@ -128,7 +128,7 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 		defs = append(defs, ir.RawDef{Text: text, Spec: ir.SpecPath{Spec: spec.ID, Field: fmt.Sprintf("smt_defs[%d]", i)}})
 	}
 	l.prog.Specs = append(l.prog.Specs, ir.Spec{
-		Opaque: spec.Opaque, Contracts: spec.Contracts, RecursionDepth: spec.RecursionDepth,
+		OpaqueFunction: spec.OpaqueFunction, Opaque: spec.Opaque, Contracts: spec.Contracts, RecursionDepth: spec.RecursionDepth,
 		AllowPanic:  spec.Outcome == "panics" || spec.Outcome == "any",
 		SMTDefs:     defs,
 		ID:          spec.ID,

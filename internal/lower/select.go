@@ -146,12 +146,34 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 			}
 			opaque[f] = true
 		}
+		for i, name := range spec.OpaqueFunction {
+			f := resolveCall(pkg, name)
+			where := fmt.Sprintf("spec %s opaque_function[%d]", spec.ID, i)
+			if f == nil || f.Pkg() != pkg.Pkg || name != localFuncName(f) || result.nodes[f] == nil {
+				return Selection{}, fmt.Errorf("%s: unknown opaque function %q", where, name)
+			}
+			if opaque[f] {
+				return Selection{}, fmt.Errorf("%s: duplicate opaque target %q", where, name)
+			}
+			sig := f.Type().(*types.Signature)
+			for arg := range sig.Params().Variables() {
+				if err := result.fields.functionInput(arg.Type(), map[types.Type]bool{}); err != nil {
+					return Selection{}, fmt.Errorf("%s: %s parameter %s: %w", where, name, arg.Name(), err)
+				}
+			}
+			if r := sig.Recv(); r != nil {
+				if err := result.fields.functionInput(r.Type(), map[types.Type]bool{}); err != nil {
+					return Selection{}, fmt.Errorf("%s: %s receiver: %w", where, name, err)
+				}
+			}
+			opaque[f] = true
+		}
 		for name := range spec.Contracts {
 			if externs == nil {
 				externs = map[string]bool{}
 				for _, obj := range pkg.Info.Uses {
 					if f, ok := obj.(*types.Func); ok && f.Pkg() != pkg.Pkg {
-						externs[f.FullName()] = true
+						externs[callName(pkg, f)] = true
 					}
 				}
 			}
@@ -212,11 +234,7 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 						}
 					}
 					if f, _ := calleeFunc(pkg.Info, n.Fun); f != nil && len(spec.Contracts) > 0 {
-						name := f.FullName()
-						if f.Pkg() == pkg.Pkg {
-							name = localFuncName(f)
-						}
-						markContract(f, name)
+						markContract(f, callName(pkg, f))
 					}
 					if builtinName(pkg.Info, n.Fun) == "panic" {
 						if inspectErr == nil {
@@ -369,7 +387,7 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 						}
 						result.fields.mark(t, method.Index()[:len(method.Index())-1])
 						f := method.Obj().(*types.Func)
-						markContract(f, localFuncName(f))
+						markContract(f, callName(pkg, f))
 						visit(f)
 					}
 				}
@@ -518,7 +536,7 @@ func resolveCall(pkg *frontend.TypedPackage, call string) *types.Func {
 }
 
 func knownContract(pkg *frontend.TypedPackage, name string, externs map[string]bool) bool {
-	if f := resolveCall(pkg, name); f != nil && (localFuncName(f) == name || types.IsInterface(f.Type().(*types.Signature).Recv().Type())) {
+	if f := resolveCall(pkg, name); f != nil && callName(pkg, f) == name {
 		return true
 	}
 	// Imported functions and methods are keyed by go/types.Func.FullName.
@@ -555,6 +573,13 @@ func declType(pkg *frontend.TypedPackage, text string) (types.Type, []*types.Typ
 		}
 	}
 	return tv.Type, names, nil
+}
+
+func callName(pkg *frontend.TypedPackage, f *types.Func) string {
+	if f.Pkg() != nil && f.Pkg() != pkg.Pkg {
+		return f.FullName()
+	}
+	return localFuncName(f)
 }
 
 func localFuncName(f *types.Func) string {
