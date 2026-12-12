@@ -95,10 +95,16 @@ Gaps, each worth its own issue:
 - **9, vacuity.** Unsatisfiable preconditions currently yield `unsat`, which
   reads as a proof. The solver can answer this directly by checking the
   assumptions alone before the obligations.
-- **16, independent discovery.** Every defect found in this project so far came
-  from reading code or from differential enumeration, not from the verifier.
-  Reaching this needs enough of the language supported that a real decision
-  function lowers, which is what the interface, string and heap work is for.
+- **16, independent discovery.** Partly met. Given one property derived from a
+  language specification, and no hint about where to look, the tool produced
+  counterexamples against an unmodified package that turned out to be three
+  real defects, each carrying a witness readable from its model alone. Two
+  things keep this from being settled. The defects were already known to this
+  project from reading code, so the run is a rediscovery rather than a
+  discovery. And an earlier attempt at the same property returned five
+  counterexamples that were not real, which only an external oracle rejected;
+  the contract and model work since then removed them, but the rate was not
+  visible from the tool's own output at the time.
 
 ## How much of this a machine can decide
 
