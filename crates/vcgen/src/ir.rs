@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer};
 
+pub const VERSION: u32 = 3;
+
 // Go encodes nil slices and maps as null.
 fn null_as_empty<'de, T, D>(deserializer: D) -> Result<T, D::Error>
 where
@@ -14,15 +16,17 @@ where
 }
 
 id!(
-    FileId, TypeId, FuncId, GlobalId, LocalId, ValueId, LabelId, StmtId
+    ContractId, FileId, TypeId, FuncId, GlobalId, LocalId, ValueId, LabelId, StmtId
 );
 
 #[derive(Debug, Deserialize)]
 pub struct Program {
     pub version: u32,
+    #[serde(default)]
+    pub contract_targets: Vec<String>,
     #[serde(deserialize_with = "null_as_empty")]
     pub files: Vec<File>,
-    #[serde(deserialize_with = "read_types")]
+    #[serde(deserialize_with = "null_as_empty")]
     pub types: Vec<Type>,
     #[serde(deserialize_with = "null_as_empty")]
     pub funcs: Vec<Func>,
@@ -33,31 +37,6 @@ pub struct Program {
     pub init_funcs: Vec<FuncId>,
     #[serde(deserialize_with = "null_as_empty")]
     pub specs: Vec<Spec>,
-}
-
-fn read_types<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Type>, D::Error> {
-    let types: Vec<Type> = null_as_empty(deserializer)?;
-    for (i, ty) in types.iter().enumerate() {
-        let Type::Interface { implementors, .. } = ty else {
-            continue;
-        };
-        for (j, id) in implementors.iter().enumerate() {
-            let candidate = match types.get(id.0 as usize) {
-                Some(Type::Named { underlying, .. }) => types.get(underlying.0 as usize),
-                other => other,
-            };
-            if matches!(
-                candidate,
-                None | Some(Type::Interface { .. } | Type::Named { .. })
-            ) {
-                return Err(serde::de::Error::custom(format!(
-                    "types[{i}].implementors[{j}]: type {} must be concrete",
-                    id.0
-                )));
-            }
-        }
-    }
-    Ok(types)
 }
 
 #[derive(Debug, Deserialize)]
@@ -101,7 +80,7 @@ pub struct Spec {
     #[serde(default)]
     pub opaque_function: Vec<String>,
     #[serde(default)]
-    pub contracts: BTreeMap<String, Vec<Predicate>>,
+    pub contracts: BTreeMap<ContractId, Vec<Predicate>>,
     pub recursion_depth: Option<usize>,
     #[serde(default)]
     pub allow_panic: bool,
@@ -205,6 +184,7 @@ pub struct IfaceMethod {
 
 #[derive(Debug, Deserialize)]
 pub struct Func {
+    pub contract: Option<ContractId>,
     pub name: String,
     pub recv: Option<Receiver>,
     #[serde(deserialize_with = "null_as_empty")]
@@ -500,6 +480,7 @@ impl TrapKind {
 
 #[derive(Debug, Deserialize)]
 pub struct Callee {
+    pub contract: Option<ContractId>,
     #[serde(default)]
     pub method: Option<usize>,
     pub kind: CalleeKind,

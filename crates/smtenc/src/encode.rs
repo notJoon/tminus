@@ -19,6 +19,10 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
             *uses.entry(arg).or_default() += 1;
         }
     }
+    let mut contracts = HashMap::<_, Vec<_>>::new();
+    for &(result, predicate) in vc.applied_contracts.values().flatten() {
+        contracts.entry(result).or_default().push(predicate);
+    }
     let mut state = EncodeState {
         uses,
         sorts: BTreeSet::new(),
@@ -31,7 +35,7 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
             decls: Vec::new(),
         },
         functions: HashSet::new(),
-        contracts: HashMap::new(),
+        contracts,
         raw_bindings: BTreeMap::new(),
         binding_defs: Vec::new(),
     };
@@ -43,20 +47,19 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut ob_exprs = Vec::with_capacity(vc.obligations.len());
-    let mut included_obligations = Vec::with_capacity(vc.obligations.len());
     for (idx, ob) in vc.obligations.iter().enumerate() {
         // Unchecked queries skip traps and keep model bounds and postconditions.
         if !config.check_safety && matches!(ob.kind, ObligationKind::Trap(_)) {
             continue;
         }
         let pred = state.encode_term(ob.predicate)?;
-        if matches!(state.term_at(ob.guard)?.op, TermOp::Bool(true)) {
-            ob_exprs.push(pred);
+        let expr = if matches!(state.term_at(ob.guard)?.op, TermOp::Bool(true)) {
+            pred
         } else {
             let guard = state.encode_term(ob.guard)?;
-            ob_exprs.push(format!("(=> {guard} {pred})"));
-        }
-        included_obligations.push(ObligationId(idx as u32));
+            format!("(=> {guard} {pred})")
+        };
+        ob_exprs.push((ObligationId(idx as u32), expr));
     }
 
     let mut probes = IndexSet::new();
@@ -84,8 +87,8 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
         work.model_indices.entry(value.term).or_default().push(i);
     }
     let mut witnesses = Vec::new();
-    for (&id, expr) in included_obligations.iter().zip(&ob_exprs) {
-        witnesses.push(state.witness(id, expr, &mut probes, &mut work)?);
+    for (id, expr) in ob_exprs {
+        witnesses.push(state.witness(id, &expr, &mut probes, &mut work)?);
     }
 
     // Declarations come first because term encoding appends declare-consts and
@@ -109,15 +112,36 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
     for expr in &assumptions {
         writeln!(body, "(assert {expr})").unwrap();
     }
-    writeln!(body, "(assert (not {}))", nary("and", "true", ob_exprs)).unwrap();
+
+    let occupied: HashSet<_> = std::iter::once(body.as_str())
+        .chain(probes.iter().map(|(expr, _)| expr.as_str()))
+        .flat_map(|text| text.split(|c: char| !c.is_ascii_alphanumeric() && c != '$' && c != '.'))
+        .filter(|s| s.starts_with("$witness."))
+        .collect();
+    let probe_names: Vec<_> = (0..)
+        .map(|i| format!("$witness.{i}"))
+        .filter(|name| !occupied.contains(name.as_str()))
+        .take(probes.len())
+        .collect();
+    for ((expr, sort), name) in probes.into_iter().zip(&probe_names) {
+        writeln!(
+            body,
+            "(declare-const {name} {sort})\n(assert (= {name} {expr}))"
+        )
+        .unwrap();
+    }
+    let holds = witnesses
+        .iter()
+        .map(|w| probe_names[w.holds].clone())
+        .collect();
+    writeln!(body, "(assert (not {}))", nary("and", "true", holds)).unwrap();
 
     Ok(SmtQuery {
         spec: vc.spec.clone(),
         logic: "ALL".into(),
         body,
-        probes: probes.into_iter().collect(),
+        probes: probe_names,
         witnesses,
-        obligations: included_obligations,
         assumptions: (0..vc.assumptions.len())
             .map(|i| AssumptionId(i as u32))
             .collect(),
@@ -152,7 +176,7 @@ impl<'a> EncodeState<'a> {
         &mut self,
         id: ObligationId,
         expr: &str,
-        probes: &mut IndexSet<String>,
+        probes: &mut IndexSet<(String, String)>,
         work: &mut WitnessWork,
     ) -> Result<crate::Witness, EncodeError> {
         let ob = &self.vc.obligations[id.0 as usize];
@@ -200,7 +224,10 @@ impl<'a> EncodeState<'a> {
                 values.push(crate::WitnessValue {
                     name,
                     probe: probes
-                        .insert_full(self.enc.memo[&(term, Repr::Natural)].clone())
+                        .insert_full((
+                            self.enc.memo[&(term, Repr::Natural)].clone(),
+                            smt_sort(&self.term_at(term)?.ty)?,
+                        ))
                         .0,
                     guard: None,
                 });
@@ -211,12 +238,22 @@ impl<'a> EncodeState<'a> {
             let value = &self.vc.model_values[i];
             values.push(crate::WitnessValue {
                 name: work.model_names[i].clone(),
-                probe: probes.insert_full(self.encode_term(value.term)?).0,
-                guard: Some(probes.insert_full(self.encode_term(value.active)?).0),
+                probe: probes
+                    .insert_full((
+                        self.encode_term(value.term)?,
+                        smt_sort(&self.term_at(value.term)?.ty)?,
+                    ))
+                    .0,
+                guard: Some(
+                    probes
+                        .insert_full((self.encode_term(value.active)?, "Bool".into()))
+                        .0,
+                ),
             });
         }
         Ok(crate::Witness {
-            holds: probes.insert_full(expr.to_owned()).0,
+            obligation: id,
+            holds: probes.insert_full((expr.to_owned(), "Bool".into())).0,
             values,
         })
     }
@@ -402,16 +439,7 @@ impl<'a> EncodeState<'a> {
                     format!("({name} {})", args.join(" "))
                 }
             }
-            TermOp::Raw(raw_id) => {
-                let expr = self.encode_raw(*raw_id, &term.args)?;
-                let raw = &self.vc.raws[raw_id.0 as usize];
-                for (bind, arg) in raw.binds.iter().zip(&term.args) {
-                    if bind.role == BindRole::Result && bind.referenced {
-                        self.contracts.entry(*arg).or_default().push(id);
-                    }
-                }
-                expr
-            }
+            TermOp::Raw(raw_id) => self.encode_raw(*raw_id, &term.args)?,
         };
 
         let expr = if !term.args.is_empty()
@@ -726,6 +754,7 @@ mod tests {
             referenced: true,
         });
         let vc = VerificationConditions {
+            applied_contracts: Default::default(),
             model_values: vec![],
             call_assumptions: vec![],
             spec: "roles".into(),
@@ -751,6 +780,7 @@ mod tests {
         let r1 = intern(&mut terms, TermOp::Raw(RawId(1)), Ty::Bool, vec![t_two]);
 
         let vc = VerificationConditions {
+            applied_contracts: Default::default(),
             model_values: vec![],
             call_assumptions: vec![],
             smt_defs: vec![],
@@ -788,6 +818,7 @@ mod tests {
             let eq = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![res, want]);
 
             let vc = VerificationConditions {
+                applied_contracts: Default::default(),
                 model_values: vec![],
                 call_assumptions: vec![],
                 smt_defs: vec![],
@@ -824,6 +855,7 @@ mod tests {
         }
         let pred = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![value, one]);
         let vc = VerificationConditions {
+            applied_contracts: Default::default(),
             model_values: vec![],
             call_assumptions: vec![],
             spec: "shared".into(),
@@ -850,6 +882,7 @@ mod tests {
             let pred = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![result, zero]);
             let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
             let vc = VerificationConditions {
+                applied_contracts: Default::default(),
                 model_values: vec![],
                 call_assumptions: vec![],
                 smt_defs: vec![],
@@ -860,9 +893,13 @@ mod tests {
                 obligations: vec![post(guard, pred)],
             };
             let query = encode(&vc, CFG).unwrap();
-            let assertion = query.body.lines().last().unwrap();
+            let assertions: String = query
+                .body
+                .lines()
+                .filter(|line| line.starts_with("(assert "))
+                .collect();
             for name in ["arg_x", "arg_y", "arg_z", "arg_w"] {
-                assert_eq!(assertion.matches(name).count(), 1, "{name}");
+                assert_eq!(assertions.matches(name).count(), 1, "{name}");
             }
         }
     }
@@ -880,6 +917,7 @@ mod tests {
         };
 
         let vc = VerificationConditions {
+            applied_contracts: Default::default(),
             model_values: vec![],
             call_assumptions: vec![],
             smt_defs: vec![],
@@ -901,6 +939,13 @@ mod tests {
             ..CFG
         };
         let query = encode(&vc, unchecked).unwrap();
-        assert_eq!(query.obligations, vec![ObligationId(1), ObligationId(2)]);
+        assert_eq!(
+            query
+                .witnesses
+                .iter()
+                .map(|w| w.obligation)
+                .collect::<Vec<_>>(),
+            vec![ObligationId(1), ObligationId(2)]
+        );
     }
 }

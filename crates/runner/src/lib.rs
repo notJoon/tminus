@@ -5,7 +5,6 @@ mod scan;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
-use z3::ast::Ast;
 
 use smtenc::{EncoderConfig, SmtQuery};
 use vcgen::ir::Expect;
@@ -110,15 +109,15 @@ pub fn split_cli_script(script: &str) -> Result<CliScript<'_>, ScriptError> {
 ///
 /// The timeout bounds only `check()`, unlike the CLI `-T` process limit, so overall deadlines belong to the caller.
 pub fn check_body(logic: Option<&str>, body: &str, timeout: Duration) -> Verdict {
-    solve(logic, body, timeout, None, |_, _| Ok(()))
+    solve(logic, body, timeout, false, |_| Ok(()))
 }
 
 fn solve(
     logic: Option<&str>,
     body: &str,
     timeout: Duration,
-    query: Option<&SmtQuery>,
-    on_sat: impl FnOnce(&z3::Model, &[z3::ast::Bool]) -> Result<(), String> + Send + Sync,
+    need_model: bool,
+    on_sat: impl FnOnce(&z3::Model) -> Result<(), String> + Send + Sync,
 ) -> Verdict {
     let body_only = Scanner::new(body).try_for_each(|cmd| match cmd?.head {
         Head::Body(_) => Ok(()),
@@ -147,61 +146,21 @@ fn solve(
         };
 
         // The parser applies a logic's sort rules only through `set-logic` in the text.
-        let mut text = match logic {
+        let text = match logic {
             Some(l) => format!("(set-logic {l})\n{body}"),
             None => body.to_owned(),
         };
-        let probes = query.map_or(&[][..], |q| q.probes.as_slice());
-        if let Some(q) = query {
-            use std::fmt::Write;
-            let base = "$witness.";
-            let extra = body
-                .match_indices(base)
-                .map(|(i, _)| {
-                    1 + body[i + base.len()..]
-                        .bytes()
-                        .take_while(|&b| b == b'$')
-                        .count()
-                })
-                .max()
-                .unwrap_or(0);
-            let prefix = format!("{base}{}", "$".repeat(extra));
-            let flags: std::collections::HashSet<_> = q
-                .witnesses
-                .iter()
-                .flat_map(|w| {
-                    std::iter::once(w.holds).chain(w.values.iter().filter_map(|v| v.guard))
-                })
-                .collect();
-            for (i, expr) in probes.iter().enumerate() {
-                if flags.contains(&i) {
-                    // A quantified predicate need not simplify to a literal under Model::eval.
-                    writeln!(
-                        text,
-                        "(declare-const {prefix}{i} Bool)\n(assert (= {prefix}{i} {expr}))"
-                    )
-                    .unwrap();
-                } else {
-                    // Keep the parsed value expression available in the same solver context.
-                    writeln!(text, "(assert (let ((v {expr})) (= v v)))").unwrap();
-                }
-            }
-        }
         if let Err(err) = solver.load_smtlib2(text) {
             return Verdict::Error(err.to_string());
         }
 
         match solver.check() {
             z3::SatResult::Sat => {
-                if !probes.is_empty() {
+                if need_model {
                     let Some(model) = solver.get_model() else {
                         return Verdict::Error("Z3 returned sat without a model".into());
                     };
-                    let assertions = solver.get_assertions();
-                    let Some(start) = assertions.len().checked_sub(probes.len()) else {
-                        return Verdict::Error("Z3 omitted model expressions".into());
-                    };
-                    if let Err(reason) = on_sat(&model, &assertions[start..]) {
+                    if let Err(reason) = on_sat(&model) {
                         return Verdict::Error(reason);
                     }
                 }
@@ -224,13 +183,21 @@ pub fn run(query: &SmtQuery, expected: Expect, timeout: Duration) -> SolverOutco
     let start = Instant::now();
     let logic = Some(query.logic.as_str()).filter(|l| !l.is_empty());
     let mut models = BTreeMap::new();
-    let verdict = solve(logic, &query.body, timeout, Some(query), |model, probes| {
+    let verdict = solve(logic, &query.body, timeout, true, |model| {
+        let declarations: BTreeMap<_, _> = model
+            .iter()
+            .filter(|d| d.arity() == 0)
+            .map(|d| (d.name(), d))
+            .collect();
         let eval = |i: usize| {
-            probes
+            let name = query
+                .probes
                 .get(i)
-                .and_then(|eq| eq.nth_child(0))
-                .and_then(|arg| model.eval(&arg, true))
-                .ok_or_else(|| format!("spec {}: model expression unavailable", query.spec))
+                .ok_or_else(|| format!("spec {}: unknown probe {i}", query.spec))?;
+            declarations
+                .get(name)
+                .and_then(|d| model.get_const_interp(&d.apply(&[])))
+                .ok_or_else(|| format!("spec {}: missing model declaration {name}", query.spec))
         };
         let boolean = |i| {
             eval(i)?.as_bool().and_then(|b| b.as_bool()).ok_or_else(|| {
@@ -240,7 +207,7 @@ pub fn run(query: &SmtQuery, expected: Expect, timeout: Duration) -> SolverOutco
                 )
             })
         };
-        for (w, &id) in query.witnesses.iter().zip(&query.obligations) {
+        for w in &query.witnesses {
             if boolean(w.holds)? {
                 continue;
             }
@@ -253,7 +220,7 @@ pub fn run(query: &SmtQuery, expected: Expect, timeout: Duration) -> SolverOutco
                 }
                 values.insert(value.name.clone(), eval(value.probe)?.to_string());
             }
-            models.insert(id, values);
+            models.insert(w.obligation, values);
         }
         if models.is_empty() {
             return Err(format!(
@@ -268,7 +235,7 @@ pub fn run(query: &SmtQuery, expected: Expect, timeout: Duration) -> SolverOutco
         spec: query.spec.clone(),
         verdict,
         expected,
-        obligations: query.obligations.clone(),
+        obligations: query.witnesses.iter().map(|w| w.obligation).collect(),
         assumptions: query.assumptions.clone(),
         config: query.config,
         raw_smt: !query.raws.is_empty(),
@@ -407,7 +374,6 @@ mod tests {
             spec: "swap_ok".into(),
             logic: "ALL".into(),
             body: "(declare-const x Int) (assert (not (= x x)))".into(),
-            obligations: vec![ObligationId(0)],
             assumptions: vec![AssumptionId(1)],
             raws: vec![RawId(0)],
             config: EncoderConfig {
@@ -421,7 +387,7 @@ mod tests {
 
         let missing_witness = SmtQuery {
             body: "(assert true)".into(),
-            probes: vec!["true".into()],
+            probes: vec![],
             ..ok_query
         };
         assert_eq!(
@@ -435,7 +401,6 @@ mod tests {
             spec: "bv_only".into(),
             logic: "QF_BV".into(),
             body: "(declare-const x Int) (assert (> x 0))".into(),
-            obligations: vec![],
             assumptions: vec![],
             raws: vec![],
             config: EncoderConfig {

@@ -13,6 +13,8 @@ pub mod state;
 pub mod term;
 
 mod exec;
+mod validate;
+pub use validate::validate;
 
 use ir::{FuncId, Span, SpecPath, StmtId, TrapKind};
 use term::{TermId, TermTable};
@@ -24,6 +26,8 @@ id!(ObligationId, AssumptionId, RawId);
 /// Output of VC generation for one spec.
 #[derive(Debug)]
 pub struct VerificationConditions {
+    /// Applied contracts, including predicates without a result-to-predicate witness edge.
+    pub applied_contracts: std::collections::BTreeMap<ir::ContractId, Vec<(TermId, TermId)>>,
     pub model_values: Vec<ModelValue>,
     pub call_assumptions: Vec<CallAssumption>,
     pub spec: String,
@@ -57,10 +61,16 @@ impl Origin {
 }
 
 #[derive(Debug)]
+pub enum CallTarget {
+    Contract(ir::ContractId),
+    Named(String),
+}
+
+#[derive(Debug)]
 pub struct CallAssumption {
     pub implementor_limit: Option<usize>,
     pub kind: &'static str,
-    pub target: String,
+    pub target: CallTarget,
     pub origin: Origin,
     pub predicate: Option<String>,
 }

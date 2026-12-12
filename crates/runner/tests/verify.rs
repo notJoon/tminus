@@ -16,7 +16,7 @@ fn tminus_verify_cli_outputs_and_rejections() {
     let json_out = std::env::temp_dir().join(format!("tminus-verify-report-{pid}.json"));
 
     // Reject program with no specs.
-    let empty_prog = r#"{"version":2,"files":[],"types":[],"funcs":[{"name":"global_init","params":null,"results":null,"locals":null,"values":null,"labels":0,"body":null}],"globals":null,"global_init":0,"init_funcs":null,"specs":[]}"#;
+    let empty_prog = r#"{"version":3,"files":[],"types":[],"funcs":[{"name":"global_init","params":null,"results":null,"locals":null,"values":null,"labels":0,"body":null}],"globals":null,"global_init":0,"init_funcs":null,"specs":[]}"#;
     fs::write(&scratch, empty_prog).unwrap();
     let empty = Command::new(bin).arg(&scratch).output().unwrap();
     assert_eq!(empty.status.code(), Some(1));
@@ -41,7 +41,7 @@ fn tminus_verify_cli_outputs_and_rejections() {
     let rejected = Command::new(bin).arg(&scratch).output().unwrap();
     assert_eq!(rejected.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&rejected.stderr).contains(&format!(
-        "types[{id}].implementors[0]: type {id} must be concrete"
+        "invalid IR: types[{id}].implementors[0]: type {id} must be concrete"
     )));
 
     // A solver diagnostic reaches stderr and the structured report.
@@ -326,8 +326,10 @@ fn abstract_pointer_error_uses_the_source_call_and_unused_contract_is_an_error()
         err.contains("lazy.go:46:") && err.contains("listPointer: symbolic pointer result"),
         "{err}"
     );
+    let id = vcgen::ir::ContractId(p.contract_targets.len() as u32);
+    p.contract_targets.push("listPointer".into());
     p.specs[1].contracts.insert(
-        "listPointer".into(),
+        id,
         vec![vcgen::ir::Predicate {
             text: "true".into(),
             symbols: Default::default(),
@@ -337,6 +339,28 @@ fn abstract_pointer_error_uses_the_source_call_and_unused_contract_is_an_error()
     assert!(
         err.contains("ReadCount_wrong contracts[listPointer]: no predicate applied"),
         "{err}"
+    );
+}
+
+#[test]
+fn contract_without_a_result_binding_still_counts_as_applied() {
+    let mut p: Program =
+        serde_json::from_slice(&lower_spec("testdata/witness/witness.spec.json")).unwrap();
+    let index = p
+        .specs
+        .iter()
+        .position(|s| s.id == "Function_contract")
+        .unwrap();
+    let (&id, predicates) = p.specs[index].contracts.iter_mut().next().unwrap();
+    predicates[0].text = "true".into();
+    predicates[0].symbols.clear();
+    let vc = vcgen::generate(&p, &p.specs[index]).unwrap();
+    assert!(vc.applied_contracts[&id].is_empty());
+    assert!(
+        vc.call_assumptions
+            .iter()
+            .any(|a| a.predicate.as_deref() == Some("true")
+                && matches!(a.target, vcgen::CallTarget::Contract(target) if target == id))
     );
 }
 
@@ -367,7 +391,7 @@ fn shared_dispatch_preserves_call_sites_and_requires_a_selected_method() {
     let score = vc
         .call_assumptions
         .iter()
-        .find(|a| a.target == "Low.Score")
+        .find(|a| matches!(&a.target, vcgen::CallTarget::Named(name) if name == "Low.Score"))
         .unwrap();
     assert_eq!(score.origin.span.unwrap().line, 36);
     for ty in &mut p.types {
@@ -394,4 +418,37 @@ fn declaration_model_ignores_assignment_location_label() {
     }
     let vc = vcgen::generate(&p, spec).unwrap();
     assert!(vc.model_values.iter().any(|v| v.name == "pre_r (type tag)"));
+}
+
+#[test]
+fn model_probes_are_looked_up_by_declaration() {
+    let p: Program = serde_json::from_str(QUOTIENT_GOLDEN).unwrap();
+    let spec = &p.specs[1];
+    let mut vc = vcgen::generate(&p, spec).unwrap();
+    vc.smt_defs
+        .push("(define-fun |$witness.0| () Int 37)".into());
+    let mut query = smtenc::encode(
+        &vc,
+        smtenc::EncoderConfig {
+            use_bounds: false,
+            check_safety: spec.check_safety,
+        },
+    )
+    .unwrap();
+    query.body.push_str("(assert (= |$witness.0| 37))");
+    let solve =
+        |q: &smtenc::SmtQuery| runner::run(q, spec.expect, std::time::Duration::from_secs(5));
+    let outcome = solve(&query);
+    assert_eq!(outcome.verdict, runner::Verdict::Sat);
+    assert_eq!(outcome.models[&vcgen::ObligationId(1)]["post_r"], "4");
+
+    let holds = query.witnesses[1].holds;
+    query.probes[holds] = "missing_probe".into();
+    assert_eq!(
+        solve(&query).verdict,
+        runner::Verdict::Error(format!(
+            "spec {}: missing model declaration missing_probe",
+            spec.id
+        ))
+    );
 }

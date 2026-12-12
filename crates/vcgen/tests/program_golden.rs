@@ -83,3 +83,44 @@ fn reads_go_program() {
     assert_eq!(callee.func, program.global_init);
     assert_eq!(target, label);
 }
+
+#[test]
+fn validates_concrete_candidates_after_deserialization() {
+    let mut p: Program = serde_json::from_str(include_str!(
+        "../../../testdata/quotient/quotient.program.golden.json"
+    ))
+    .unwrap();
+    p.types.extend([
+        Type::Interface {
+            open: true,
+            exceeded_limit: 0,
+            methods: vec![],
+            implementors: vec![TypeId(4)],
+        },
+        Type::Named {
+            name: "I".into(),
+            underlying: TypeId(2),
+            methods: vec![],
+        },
+        Type::Named {
+            name: "J".into(),
+            underlying: TypeId(3),
+            methods: vec![],
+        },
+    ]);
+    assert_eq!(
+        vcgen::validate(&p),
+        Err(vcgen::VcError::InvalidIr(
+            "types[2].implementors[0]: type 4 must be concrete".into()
+        ))
+    );
+    if let Type::Interface { implementors, .. } = &mut p.types[2] {
+        implementors[0] = TypeId(99);
+    }
+    assert_eq!(
+        vcgen::validate(&p),
+        Err(vcgen::VcError::InvalidIr(
+            "types[2].implementors[0]: invalid type 99".into()
+        ))
+    );
+}

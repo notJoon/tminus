@@ -58,6 +58,7 @@ fn verify() -> Result<bool, Box<dyn std::error::Error>> {
         let raw = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
         let program: Program =
             serde_json::from_slice(&raw).map_err(|e| format!("parse {}: {e}", path.display()))?;
+        vcgen::validate(&program).map_err(|e| format!("{}: {e}", path.display()))?;
         if program.specs.is_empty() {
             return Err(format!("{}: program contains no specs", path.display()).into());
         }
@@ -161,7 +162,12 @@ fn verify_spec(
                 result.assumptions.push(ReportedAssumption {
                     kind: site.kind.into(),
                     implementor_limit: site.implementor_limit,
-                    target: site.target,
+                    target: match site.target {
+                        vcgen::CallTarget::Contract(id) => {
+                            program.contract_targets[id.0 as usize].clone()
+                        }
+                        vcgen::CallTarget::Named(name) => name,
+                    },
                     predicate: site.predicate,
                     location: site.origin.location(&program.files),
                 });

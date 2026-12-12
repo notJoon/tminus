@@ -53,8 +53,8 @@ pub struct SmtQuery {
     /// Declarations, definitions and asserts without `(check-sat)`.
     pub body: String,
     pub witnesses: Vec<Witness>,
+    /// Names of nullary declarations, indexed by the witnesses.
     pub probes: Vec<String>,
-    pub obligations: Vec<ObligationId>,
     pub assumptions: Vec<AssumptionId>,
     pub raws: Vec<RawId>,
     pub config: EncoderConfig,
@@ -62,6 +62,7 @@ pub struct SmtQuery {
 
 #[derive(Debug)]
 pub struct Witness {
+    pub obligation: ObligationId,
     pub holds: usize,
     pub values: Vec<WitnessValue>,
 }
