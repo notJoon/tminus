@@ -483,6 +483,11 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 			return err
 		}
 		for i, b := range s.Binds {
+			switch b.Role {
+			case ir.BindPre, ir.BindPost, ir.BindSnapshot, ir.BindPreObserve, ir.BindObserve, ir.BindLiteral:
+			default:
+				return fmt.Errorf("raw bind[%d]: invalid role %q", i, b.Role)
+			}
 			if b.Name == "" {
 				return fmt.Errorf("raw bind[%d]: empty name", i)
 			}
@@ -576,13 +581,15 @@ func (fc *funcChecker) checkIfaceCallee(s ir.Call) error {
 		return errors.New("expected interface receiver")
 	}
 	index := s.Callee.Method
-	if index == nil || !inRange(*index, len(iface.Methods)) {
+	if index == nil {
+		return errors.New("missing interface method")
+	}
+	i := slices.IndexFunc(iface.Methods, func(m ir.IfaceMethod) bool { return m.Index == *index })
+	if i < 0 {
 		return errors.New("unknown interface method")
 	}
-	method := iface.Methods[*index]
-	if method.SignatureOmitted {
-		return errors.New("interface call requires a lowered method signature")
-	}
+	method := iface.Methods[i]
+
 	params := append([]ir.TypeID{s.Callee.Iface}, method.Params...)
 	if len(s.Args) != len(params) || len(s.Dsts) != len(method.Results) {
 		return errors.New("interface method arity")

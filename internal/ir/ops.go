@@ -65,7 +65,7 @@ const (
 type Callee struct {
 	Kind   CalleeKind `json:"kind"`
 	Func   FuncID     `json:"func"`             // static target or interface dispatch body (zero for an interface summary)
-	Method *int       `json:"method,omitempty"` // index in the interface method table
+	Method *int       `json:"method,omitempty"` // index in the complete Go interface method set
 	Iface  TypeID     `json:"iface"`            // CalleeIface
 	Name   string     `json:"name"`             // method, builtin or intrinsic name
 }

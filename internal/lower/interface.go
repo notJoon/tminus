@@ -96,6 +96,35 @@ type dispatchKey struct {
 	method int
 }
 
+// Receiver identity matters for embedded methods and identical unnamed interfaces.
+type methodUses []receiverMethods
+
+type receiverMethods struct {
+	recv  types.Type
+	sites map[int]*ast.SelectorExpr
+}
+
+func (uses methodUses) sites(t types.Type) map[int]*ast.SelectorExpr {
+	for _, r := range uses {
+		if types.Identical(r.recv, t) {
+			return r.sites
+		}
+	}
+	return nil
+}
+
+func (uses *methodUses) selectMethod(sel *types.Selection, site *ast.SelectorExpr) {
+	sites := uses.sites(sel.Recv())
+	if sites == nil {
+		sites = make(map[int]*ast.SelectorExpr)
+		*uses = append(*uses, receiverMethods{sel.Recv(), sites})
+	}
+	index := sel.Index()[len(sel.Index())-1]
+	if prev := sites[index]; prev == nil || site.Pos() < prev.Pos() {
+		sites[index] = site
+	}
+}
+
 func (l *lowerer) lowerInterface(t types.Type, iface *types.Interface) (ir.TypeID, error) {
 	if other, ok := identicalKey(l.interfaces, t); ok {
 		return l.interfaces[other], nil
@@ -104,9 +133,6 @@ func (l *lowerer) lowerInterface(t types.Type, iface *types.Interface) (ir.TypeI
 	l.interfaces[t] = id
 	l.prog.Types = append(l.prog.Types, nil)
 	var out ir.InterfaceType
-	for m := range iface.Methods() {
-		out.Methods = append(out.Methods, ir.IfaceMethod{Name: m.Name(), SignatureOmitted: true})
-	}
 	world := l.worlds.implementors(t)
 	if _, configured := l.worlds.explicit[types.Unalias(t).String()]; !configured && iface.Empty() {
 		world = slices.Clone(world)
@@ -125,8 +151,50 @@ func (l *lowerer) lowerInterface(t types.Type, iface *types.Interface) (ir.TypeI
 			out.Implementors = append(out.Implementors, ty)
 		}
 	}
-	l.prog.Types[id] = out
+	l.ifaceWorlds[id] = out
+	l.goTypes[id] = t
 	return id, nil
+}
+
+// Resolve projected signatures after allocating the ordinary type graph. Interface
+// tags exposed in models use those type IDs, including for recursive interfaces.
+func (l *lowerer) finishInterfaces() error {
+	for i := 0; i < len(l.prog.Types); i++ {
+		id := ir.TypeID(i)
+		out, ok := l.ifaceWorlds[id]
+		if !ok {
+			continue
+		}
+		t := l.goTypes[id]
+		sites := l.methods.sites(t)
+		for _, index := range slices.Sorted(maps.Keys(sites)) {
+			m, err := l.lowerMethod(t.Underlying().(*types.Interface).Method(index), index, sites[index])
+			if err != nil {
+				return err
+			}
+			out.Methods = append(out.Methods, m)
+		}
+		l.prog.Types[id] = out
+	}
+	return nil
+}
+
+func (l *lowerer) lowerMethod(m *types.Func, index int, site ast.Node) (ir.IfaceMethod, error) {
+	method := ir.IfaceMethod{Index: index, Name: m.Name()}
+	sig := m.Type().(*types.Signature)
+	for _, part := range []struct {
+		tuple *types.Tuple
+		ids   *[]ir.TypeID
+	}{{sig.Params(), &method.Params}, {sig.Results(), &method.Results}} {
+		for v := range part.tuple.Variables() {
+			ty, err := l.lowerType(v.Type())
+			if err != nil {
+				return ir.IfaceMethod{}, fmt.Errorf("%s: method %s: %w", l.pos(site), m.Name(), err)
+			}
+			*part.ids = append(*part.ids, ty)
+		}
+	}
+	return method, nil
 }
 
 func (fb *funcBuilder) equality(n ast.Node, op ir.Op, result ir.TypeID, a, b ir.Operand) (ir.Operand, error) {
@@ -223,25 +291,11 @@ func (fb *funcBuilder) dispatch(c *ast.CallExpr, sel *types.Selection) (ir.Calle
 	}
 	name := sel.Obj().Name()
 	callee := ir.Callee{Kind: ir.CalleeIface, Iface: iface, Name: callName(l.pkg, sel.Obj().(*types.Func))}
-	methods := l.baseType(iface).(ir.InterfaceType).Methods
 	index := sel.Index()[len(sel.Index())-1]
 	callee.Method = &index
-	method := &methods[index]
-	if method.SignatureOmitted {
-		sig := sel.Obj().Type().(*types.Signature)
-		for _, part := range []struct {
-			tuple *types.Tuple
-			ids   *[]ir.TypeID
-		}{{sig.Params(), &method.Params}, {sig.Results(), &method.Results}} {
-			for v := range part.tuple.Variables() {
-				ty, err := l.lowerType(v.Type())
-				if err != nil {
-					return callee, fmt.Errorf("%s: method %s: %w", l.pos(c), name, err)
-				}
-				*part.ids = append(*part.ids, ty)
-			}
-		}
-		method.SignatureOmitted = false
+	method, err := l.lowerMethod(sel.Obj().(*types.Func), index, c)
+	if err != nil {
+		return callee, err
 	}
 	if l.baseType(iface).(ir.InterfaceType).Open {
 		return callee, nil

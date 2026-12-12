@@ -25,7 +25,8 @@ func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*CoreDraft, e
 	if suite == nil {
 		return nil, errors.New("nil SuiteSpec")
 	}
-	if err := frontend.ValidateSuite(suite); err != nil {
+	suite, err := suite.Validated()
+	if err != nil {
 		return nil, err
 	}
 	selection, err := Select(pkg, suite)
@@ -39,13 +40,16 @@ func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*CoreDraft, e
 func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, selection Selection) (*CoreDraft, error) {
 	l := &lowerer{
 		fields:           selection.fields,
+		expressions:      selection.expressions,
 		basics:           selection.basics,
 		worlds:           selection.worlds,
+		methods:          selection.methods,
 		dispatchIDs:      make(map[dispatchKey]ir.FuncID),
 		distinctBasicIDs: selection.usesInterfaces || len(selection.worlds.explicit) > 0,
 		goTypes:          map[ir.TypeID]types.Type{},
 		basicIDs:         map[types.BasicKind]ir.TypeID{},
 		interfaces:       map[types.Type]ir.TypeID{},
+		ifaceWorlds:      map[ir.TypeID]ir.InterfaceType{},
 		pkg:              pkg,
 		fileIDs:          make(map[*token.File]ir.FileID, len(pkg.Files)),
 		funcIDs:          make(map[*types.Func]ir.FuncID),
@@ -96,6 +100,9 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 		}
 	}
 
+	if err := l.finishInterfaces(); err != nil {
+		return nil, err
+	}
 	for t, id := range l.interfaces {
 		iface := l.prog.Types[id].(ir.InterfaceType)
 		if !iface.Open {
@@ -113,13 +120,16 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 }
 
 type lowerer struct {
+	expressions      sourceExpressions
 	basics           map[*types.Basic]bool
 	goTypes          map[ir.TypeID]types.Type
 	basicIDs         map[types.BasicKind]ir.TypeID
+	methods          methodUses
 	worlds           worldCache
 	dispatchIDs      map[dispatchKey]ir.FuncID
 	distinctBasicIDs bool
 	interfaces       map[types.Type]ir.TypeID
+	ifaceWorlds      map[ir.TypeID]ir.InterfaceType
 	dispatchers      []ir.Func
 	fields           fieldUses
 	pkg              *frontend.TypedPackage
@@ -172,7 +182,11 @@ func (l *lowerer) intern(t ir.Type) ir.TypeID {
 }
 
 func (l *lowerer) baseType(id ir.TypeID) ir.Type {
-	return l.prog.Types[l.prog.Underlying(id)]
+	base := l.prog.Underlying(id)
+	if world, ok := l.ifaceWorlds[base]; ok {
+		return world
+	}
+	return l.prog.Types[base]
 }
 
 func (l *lowerer) lowerType(t types.Type) (ir.TypeID, error) {

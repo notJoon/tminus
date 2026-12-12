@@ -71,7 +71,10 @@ func checkProgram(p *ir.Program) error {
 					return fmt.Errorf("types[%d].implementors[%d]: type %d must be concrete", i, j, id)
 				}
 			}
-			for _, method := range t.Methods {
+			for j, method := range t.Methods {
+				if method.Index < 0 || j > 0 && method.Index <= t.Methods[j-1].Index {
+					return fmt.Errorf("types[%d].methods[%d]: invalid method index %d", i, j, method.Index)
+				}
 				for _, ids := range [][]ir.TypeID{method.Params, method.Results} {
 					for _, id := range ids {
 						if !validTypeID(p, id) {

@@ -52,10 +52,10 @@ type InterfaceType struct {
 }
 
 type IfaceMethod struct {
-	SignatureOmitted bool     `json:"signature_omitted,omitempty"`
-	Name             string   `json:"name"`
-	Params           []TypeID `json:"params"`
-	Results          []TypeID `json:"results"`
+	Index   int      `json:"index"`
+	Name    string   `json:"name"`
+	Params  []TypeID `json:"params"`
+	Results []TypeID `json:"results"`
 }
 
 // NamedType keeps declaration identity separate from its underlying type.

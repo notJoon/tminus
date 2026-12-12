@@ -13,14 +13,6 @@ import (
 	"github.com/notJoon/tminus/internal/ir"
 )
 
-var binaryOps = map[token.Token]ir.Op{
-	token.ADD: ir.OpAdd, token.SUB: ir.OpSub, token.MUL: ir.OpMul, token.QUO: ir.OpQuo, token.REM: ir.OpRem,
-	token.AND: ir.OpAnd, token.OR: ir.OpOr, token.XOR: ir.OpXor, token.AND_NOT: ir.OpAndNot,
-	token.SHL: ir.OpShl, token.SHR: ir.OpShr,
-	token.EQL: ir.OpEq, token.NEQ: ir.OpNe,
-	token.LSS: ir.OpLt, token.LEQ: ir.OpLe, token.GTR: ir.OpGt, token.GEQ: ir.OpGe,
-}
-
 var unaryOps = map[token.Token]ir.Op{
 	token.SUB: ir.OpNeg,
 	token.XOR: ir.OpCom,
@@ -40,8 +32,9 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", fb.l.pos(expr), err)
 	}
-	if tv.Value != nil {
-		return fb.constOperand(tyID, tv.Value)
+	src := fb.l.expressions[expr]
+	if src.value != nil {
+		return fb.constOperand(tyID, src.value)
 	}
 
 	switch e := expr.(type) {
@@ -88,8 +81,8 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 			}
 			return fb.shortCircuit(e, lhs, e.Op == token.LOR, func() (ir.Operand, error) { return fb.evalExpr(e.Y) })
 		}
-		op, ok := binaryOps[e.Op]
-		if !ok {
+		op := src.op
+		if op == "" {
 			return nil, fmt.Errorf("%s: unsupported binary operator %s", fb.l.pos(e), e.Op)
 		}
 		if count, ok := fb.untypedShiftCount(op, e.Y); ok {
@@ -137,7 +130,7 @@ func (fb *funcBuilder) exprList(es []ast.Expr) ([]ir.Operand, error) {
 				return fb.assertion(a, true)
 			}
 		}
-		if c, ok := ast.Unparen(es[0]).(*ast.CallExpr); ok && fb.l.pkg.Info.Types[es[0]].Value == nil {
+		if c, ok := ast.Unparen(es[0]).(*ast.CallExpr); ok && fb.l.expressions[ast.Unparen(es[0])].value == nil {
 			return fb.call(c)
 		}
 	}
@@ -151,10 +144,11 @@ func (fb *funcBuilder) untypedShiftCount(op ir.Op, e ast.Expr) (ir.Operand, bool
 	}
 	tv := fb.l.pkg.Info.Types[e]
 	b, ok := tv.Type.(*types.Basic)
-	if !ok || b.Info()&types.IsUntyped == 0 || tv.Value == nil {
+	value := fb.l.expressions[ast.Unparen(e)].value
+	if !ok || b.Info()&types.IsUntyped == 0 || value == nil {
 		return nil, false
 	}
-	count, ok := constant.Uint64Val(constant.ToInt(tv.Value))
+	count, ok := constant.Uint64Val(constant.ToInt(value))
 	if !ok {
 		return nil, false
 	}
@@ -266,7 +260,7 @@ func (fb *funcBuilder) arraySlice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, e
 	bounds := [2]constant.Value{constant.MakeInt64(0), constant.MakeInt64(array.Len())}
 	for i, expr := range []ast.Expr{e.Low, e.High} {
 		if expr != nil {
-			v := fb.l.pkg.Info.Types[expr].Value
+			v := fb.l.expressions[ast.Unparen(expr)].value
 			if v == nil {
 				return nil, fmt.Errorf("%s: nonconstant slice bound", fb.l.pos(expr))
 			}
@@ -299,7 +293,7 @@ func (fb *funcBuilder) arraySlice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, e
 	if err != nil {
 		return nil, err
 	}
-	return fb.emitEval(e, ir.OpSlice, ty, addr, lo, hi), nil
+	return fb.emitEval(e, fb.l.expressions[e].op, ty, addr, lo, hi), nil
 }
 
 func (fb *funcBuilder) fieldPlace(e *ast.SelectorExpr) (ir.Place, error) {

@@ -44,11 +44,11 @@ func validDraft() *lower.CoreDraft {
 					Body: ir.Block{
 						ir.Choose{Origin: ir.Origin{Stmt: 0}, Dst: 0},
 						ir.Assign{Origin: ir.Origin{Stmt: 1}, Dst: ir.Local{Local: 0}, Src: ir.Value{ID: 0}},
-						ir.Raw{Origin: ir.Origin{Stmt: 2}, Dst: 1, Text: "(= pre_d 3)", Binds: []ir.Bind{{Name: "pre_d", Val: ir.Value{ID: 0}}}},
+						ir.Raw{Origin: ir.Origin{Stmt: 2}, Dst: 1, Text: "(= pre_d 3)", Binds: []ir.Bind{{Role: ir.BindPre, Referenced: true, Name: "pre_d", Val: ir.Value{ID: 0}}}},
 						ir.Assume{Origin: ir.Origin{Stmt: 3}, Cond: ir.Value{ID: 1}},
 						ir.Load{Origin: ir.Origin{Stmt: 4}, Dst: 2, Src: ir.Local{Local: 0}},
 						ir.Call{Origin: ir.Origin{Stmt: 5}, Dsts: []ir.ValueID{3}, Callee: ir.Callee{Kind: ir.CalleeFunc, Func: 1}, Args: []ir.Operand{ir.Value{ID: 2}}},
-						ir.Raw{Origin: ir.Origin{Stmt: 6}, Dst: 4, Text: "(= post_r 4)", Binds: []ir.Bind{{Name: "post_r", Val: ir.Value{ID: 3}}}},
+						ir.Raw{Origin: ir.Origin{Stmt: 6}, Dst: 4, Text: "(= post_r 4)", Binds: []ir.Bind{{Role: ir.BindPost, Referenced: true, Name: "post_r", Val: ir.Value{ID: 3}}}},
 						ir.Assert{Origin: ir.Origin{Stmt: 7}, Cond: ir.Value{ID: 4}},
 					},
 				},

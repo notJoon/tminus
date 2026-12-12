@@ -50,6 +50,18 @@ file, for example, write `"preconditions": ["(= pre_path \"home\")"]`.
 Go and spec literals with identical bytes share a value. Distinct byte
 sequences denote distinct values. The empty literal is the Go zero value.
 
+In version 2 of the lowered IR, a raw predicate carries its SMT text and
+bindings. Each binding records whether the predicate references its symbol.
+The roles `pre`, `post`, `snapshot`, `pre_observe`, and `observe` identify
+values for counterexamples. The `literal` role identifies an encoded string constant.
+Contract predicates carry their text and tokenized symbols for resolving
+arguments and results at each call. Quoted SMT symbols count as one name,
+including any spaces or quotes inside them.
+
+A harness assignment with `decl_init: true` initializes a declaration's
+local. Execution records the initial model value at that assignment. The
+spec field on the assignment supplies its diagnostic location.
+
 Step arguments and `field_value` also accept double-quoted Go string
 literals, including Go byte escapes. Use `observe` to bind an individual
 string field. Whole-struct SMT snapshots use integer arrays and cannot
@@ -166,8 +178,10 @@ step. The model supports interface comparisons with nil.
 An empty list, no inferred matches, or more than eight candidates opens
 the interface to a summary. In the IR, `open` marks a summary world and
 `implementors` lists its known concrete tags. A closed interface uses the
-same list as its complete set. Regenerate older interface IR to populate
-`open` and the method index on interface calls. When the bound is exceeded,
+same list as its complete set. Version 2 includes only selected methods.
+Each entry carries its index in the complete Go interface method set.
+The `method` on a call refers to that index. Regenerate older IR from
+the suite spec to obtain the version 2 schema. When the bound is exceeded,
 the summary assumption includes `implementor_limit`. An open interface tag is an opaque nonnegative
 integer, with zero still denoting nil. Each executed summary method call
 uses the opaque-call heap and fresh-result semantics. Its report includes

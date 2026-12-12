@@ -27,7 +27,8 @@ func LoadSuiteSpec(path string) (*SuiteSpec, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := ValidateSuite(suite); err != nil {
+	suite, err = suite.Validated()
+	if err != nil {
 		return nil, fmt.Errorf("validate spec %s: %w", path, err)
 	}
 	return suite, nil

@@ -4,16 +4,62 @@ import (
 	"encoding/hex"
 	"fmt"
 	"go/types"
+	"maps"
 	"math/big"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 )
+
+func selectPredicates(spec *frontend.VerificationSpec) (specSelection, error) {
+	selected := specSelection{
+		paths:       map[string]resolvedPath{},
+		symbols:     map[string]bool{},
+		postSymbols: map[string]bool{},
+		contracts:   map[string][]*frontend.Predicate{},
+	}
+	parse := func(texts []string) ([]*frontend.Predicate, error) {
+		var out []*frontend.Predicate
+		for _, text := range texts {
+			pred, err := spec.Predicate(text)
+			if err != nil {
+				return nil, fmt.Errorf("spec %s: %w", spec.ID, err)
+			}
+			out = append(out, pred)
+		}
+		return out, nil
+	}
+	var err error
+	selected.pre, err = parse(spec.Preconditions)
+	if err != nil {
+		return specSelection{}, err
+	}
+	posts := spec.Postconditions
+	if spec.Outcome == "panics" {
+		posts = append(slices.Clip(posts), "post_panicked")
+	}
+	selected.post, err = parse(posts)
+	if err != nil {
+		return specSelection{}, err
+	}
+	for _, p := range selected.post {
+		maps.Copy(selected.postSymbols, p.Symbols)
+	}
+	maps.Copy(selected.symbols, selected.postSymbols)
+	for _, p := range selected.pre {
+		maps.Copy(selected.symbols, p.Symbols)
+	}
+	for name, texts := range spec.Contracts {
+		selected.contracts[name], err = parse(texts)
+		if err != nil {
+			return specSelection{}, err
+		}
+	}
+	return selected, nil
+}
 
 type declSlot struct {
 	local ir.LocalID
@@ -80,33 +126,28 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 		return err
 	}
 	// Capped so later post_ appends never write into the precondition binds.
-	sb.lowerConds("preconditions", spec.Preconditions, slices.Clip(sb.binds),
+	sb.lowerConds("preconditions", selected.pre, slices.Clip(sb.binds),
 		func(o ir.Origin, c ir.Operand) ir.Stmt { return ir.Assume{Origin: o, Cond: c} })
 
-	posts := spec.Postconditions
-	if spec.Outcome == "panics" {
-		posts = append(slices.Clip(posts), "post_panicked")
-	}
-	postSymbols := symbols(posts)
 	for i := range spec.Steps {
 		if err := sb.lowerStep(i, &spec.Steps[i]); err != nil {
 			return err
 		}
 		if label := spec.Steps[i].Snapshot; label != "" {
-			if err := sb.snapshot(label, postSymbols); err != nil {
+			if err := sb.snapshot(label, selected.postSymbols); err != nil {
 				return err
 			}
 		}
 	}
-	if err := sb.snapshot("post", postSymbols); err != nil {
+	if err := sb.snapshot("post", selected.postSymbols); err != nil {
 		return err
 	}
 
-	if postSymbols["post_panicked"] {
+	if selected.postSymbols["post_panicked"] {
 		ty := l.intern(ir.BoolType{})
 		dst := sb.allocValue(ty)
 		sb.emit(ir.Eval{Origin: sb.specOrigin("outcome"), Op: ir.OpPanicked, Dst: dst, Type: ty, Args: []ir.Operand{}})
-		sb.binds = append(sb.binds, ir.Bind{Name: "post_panicked", Val: ir.Value{ID: dst}})
+		sb.binds = append(sb.binds, ir.Bind{Role: ir.BindPost, Name: "post_panicked", Val: ir.Value{ID: dst}})
 	}
 	names := make(map[string]bool)
 	for _, b := range sb.binds {
@@ -115,7 +156,7 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 		}
 		names[b.Name] = true
 	}
-	sb.lowerConds("postconditions", posts, sb.binds,
+	sb.lowerConds("postconditions", selected.post, sb.binds,
 		func(o ir.Origin, c ir.Operand) ir.Stmt { return ir.Assert{Origin: o, Cond: c} })
 
 	harnessID := ir.FuncID(len(l.prog.Funcs))
@@ -128,8 +169,15 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 	for i, text := range spec.SMTDefs {
 		defs = append(defs, ir.RawDef{Text: text, Spec: ir.SpecPath{Spec: spec.ID, Field: fmt.Sprintf("smt_defs[%d]", i)}})
 	}
+	contracts := make(map[string][]ir.Predicate)
+	for name, predicates := range selected.contracts {
+		contracts[name] = make([]ir.Predicate, len(predicates))
+		for i, p := range predicates {
+			contracts[name][i] = ir.Predicate{Text: p.Text, Symbols: slices.Sorted(maps.Keys(p.Symbols))}
+		}
+	}
 	l.prog.Specs = append(l.prog.Specs, ir.Spec{
-		OpaqueFunction: spec.OpaqueFunction, Opaque: spec.Opaque, Contracts: spec.Contracts, RecursionDepth: spec.RecursionDepth,
+		OpaqueFunction: spec.OpaqueFunction, Opaque: spec.Opaque, Contracts: contracts, RecursionDepth: spec.RecursionDepth,
 		AllowPanic:  spec.Outcome == "panics" || spec.Outcome == "any",
 		SMTDefs:     defs,
 		ID:          spec.ID,
@@ -161,7 +209,7 @@ func (sb *specBuilder) initDecl(field, name string, tyID ir.TypeID) ir.Value {
 		)
 		value = ir.Value{ID: p}
 	}
-	sb.emit(ir.Assign{Origin: sb.specOrigin(field), Dst: ir.Local{Local: locID}, Src: value})
+	sb.emit(ir.Assign{DeclInit: true, Origin: sb.specOrigin(field), Dst: ir.Local{Local: locID}, Src: value})
 	sb.decls[name] = declSlot{local: locID, ty: tyID}
 	return value
 }
@@ -248,7 +296,7 @@ func (sb *specBuilder) lowerStep(i int, step *frontend.CallStep) error {
 			return fmt.Errorf("spec %s steps[%d]: duplicate return binding %q", sb.spec.ID, i, name)
 		}
 		sb.returns[name] = true
-		if err := sb.bindValue(field, "post_"+name, calleeFn.Results[j], ir.Value{ID: dsts[j]}); err != nil {
+		if err := sb.bindValue(ir.BindPost, field, "post_"+name, calleeFn.Results[j], ir.Value{ID: dsts[j]}); err != nil {
 			return err
 		}
 	}
@@ -323,6 +371,10 @@ func intInRange(n *big.Int, ty ir.IntType) bool {
 }
 
 func (sb *specBuilder) bindObserved(label string) error {
+	role := ir.BindObserve
+	if label == "pre" {
+		role = ir.BindPreObserve
+	}
 	for i, path := range sb.spec.Observe {
 		field := fmt.Sprintf("observe[%d]", i)
 		p, err := sb.fieldPath(field, path, false)
@@ -334,7 +386,7 @@ func (sb *specBuilder) bindObserved(label string) error {
 		default:
 			return fmt.Errorf("spec %s %s: unsupported observed field type", sb.spec.ID, field)
 		}
-		sb.binds = append(sb.binds, ir.Bind{Name: label + "_" + p.name, Val: sb.loadAt(sb.specOrigin(field), p.ty, p.place)})
+		sb.binds = append(sb.binds, ir.Bind{Role: role, Name: label + "_" + p.name, Val: sb.loadAt(sb.specOrigin(field), p.ty, p.place)})
 	}
 	return nil
 }
@@ -350,7 +402,7 @@ func (sb *specBuilder) initDecls() error {
 		}
 		field := fmt.Sprintf("decls[%d]", i)
 		val := sb.initDecl(field, d.Name, ty)
-		if err := sb.bindValue(field, "pre_"+d.Name, ty, val); err != nil {
+		if err := sb.bindValue(ir.BindPre, field, "pre_"+d.Name, ty, val); err != nil {
 			return err
 		}
 	}
@@ -367,91 +419,72 @@ func (sb *specBuilder) snapshot(label string, postSymbols map[string]bool) error
 			continue
 		}
 		val := sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local})
-		if err := sb.bindValue(field, name, sb.decls[d.Name].ty, val); err != nil {
+		role := ir.BindSnapshot
+		if label == "post" {
+			role = ir.BindPost
+		}
+		if err := sb.bindValue(role, field, name, sb.decls[d.Name].ty, val); err != nil {
 			return err
 		}
 	}
 	return sb.bindObserved(label)
 }
 
-// SMT-LIB doubles embedded quotes. A quoted symbol may itself contain quotes.
-var quotedSMT = regexp.MustCompile(`"([^"]|"")*"|\|[^|]*\|`)
-
-func replaceStringLiterals(text string, replace func(string) string) string {
-	if !strings.Contains(text, `"`) {
-		return text
-	}
-	return quotedSMT.ReplaceAllStringFunc(text, func(token string) string {
-		if token[0] == '|' {
-			return token
-		}
-		return replace(strings.ReplaceAll(token[1:len(token)-1], `""`, `"`))
-	})
-}
-
-// lowerConds lowers raw spec conditions to Raw followed by the statement wrap builds.
-func (sb *specBuilder) lowerConds(kind string, conds []string, binds []ir.Bind, wrap func(ir.Origin, ir.Operand) ir.Stmt) {
+func (sb *specBuilder) lowerConds(kind string, conds []*frontend.Predicate, binds []ir.Bind, wrap func(ir.Origin, ir.Operand) ir.Stmt) {
 	boolTy := sb.l.intern(ir.BoolType{})
-	for j, text := range conds {
+	for j, p := range conds {
 		field := fmt.Sprintf("%s[%d]", kind, j)
 		dst := sb.allocValue(boolTy)
-		local := slices.Clip(binds)
+		local := slices.Clone(binds)
+		for i := range local {
+			local[i].Referenced = p.Symbols[local[i].Name]
+		}
+		var text strings.Builder
+		start := 0
 		seen := map[string]bool{}
-		text = replaceStringLiterals(text, func(value string) string {
-			literal := hex.EncodeToString([]byte(value))
+		for _, span := range p.Literals {
+			literal := hex.EncodeToString([]byte(span.Value))
 			name := "$str_" + literal
-			for strings.Contains(text, name) {
+			for sb.symbols[name] {
 				name += "$"
 			}
 			if !seen[name] {
-				local = append(local, ir.Bind{Name: name, Val: ir.Const{Type: sb.l.intern(ir.StringType{}), StringHex: literal}})
+				local = append(local, ir.Bind{Name: name, Role: ir.BindLiteral, Referenced: true, Val: ir.Const{Type: sb.l.intern(ir.StringType{}), StringHex: literal}})
 				seen[name] = true
 			}
-			return " " + name + " "
-		})
-		raw := ir.Raw{Origin: sb.specOrigin(field), Dst: dst, Text: text, Binds: local}
-		sb.emit(raw, wrap(sb.specOrigin(field), ir.Value{ID: dst}))
-	}
-}
-
-// Keep token boundaries in sync with predicate_symbols in crates/vcgen/src/exec.rs.
-func symbols(groups ...[]string) map[string]bool {
-	names := map[string]bool{}
-	for _, exprs := range groups {
-		for _, expr := range exprs {
-			expr = replaceStringLiterals(expr, func(string) string { return " " })
-			for _, word := range strings.FieldsFunc(expr, func(r rune) bool { return unicode.IsSpace(r) || r == '(' || r == ')' || r == '|' }) {
-				names[word] = true
-			}
+			text.WriteString(p.Text[start:span.Start])
+			text.WriteString(" " + name + " ")
+			start = span.End
 		}
+		text.WriteString(p.Text[start:])
+		sb.emit(ir.Raw{Origin: sb.specOrigin(field), Dst: dst, Text: text.String(), Binds: local}, wrap(sb.specOrigin(field), ir.Value{ID: dst}))
 	}
-	return names
 }
 
-func (sb *specBuilder) bindValue(field, name string, ty ir.TypeID, v ir.Value) error {
+func (sb *specBuilder) bindValue(role ir.BindRole, field, name string, ty ir.TypeID, v ir.Value) error {
 	if _, aggregate := sb.l.baseType(ty).(ir.StructType); aggregate && !sb.symbols[name] {
 		return nil
 	}
 	ptr, ok := sb.l.prog.Types[ty].(ir.PointerType)
 	if !ok {
-		sb.binds = append(sb.binds, ir.Bind{Name: name, Val: v})
+		sb.binds = append(sb.binds, ir.Bind{Role: role, Name: name, Val: v})
 		return nil
 	}
 	arr, ok := sb.l.baseType(ptr.Elem).(ir.ArrayType)
 	if !ok {
-		sb.binds = append(sb.binds, ir.Bind{Name: name, Val: v})
+		sb.binds = append(sb.binds, ir.Bind{Role: role, Name: name, Val: v})
 		return nil
 	}
 	// Older pointer-to-array specs use only the suffixed bindings.
 	if sb.symbols[name] {
-		sb.binds = append(sb.binds, ir.Bind{Name: name, Val: v})
+		sb.binds = append(sb.binds, ir.Bind{Role: role, Name: name, Val: v})
 	}
 	elems := sb.loadAt(sb.specOrigin(field), ptr.Elem, ir.Deref{Ptr: v})
 	intTy := sb.int64Type()
 	sb.binds = append(sb.binds,
-		ir.Bind{Name: name + "_ptr", Val: v},
-		ir.Bind{Name: name + "_elems_arr", Val: elems},
-		ir.Bind{Name: name + "_elems_len", Val: ir.Const{Type: intTy, Int: big.NewInt(arr.Len)}},
+		ir.Bind{Role: role, Name: name + "_ptr", Val: v},
+		ir.Bind{Role: role, Name: name + "_elems_arr", Val: elems},
+		ir.Bind{Role: role, Name: name + "_elems_len", Val: ir.Const{Type: intTy, Int: big.NewInt(arr.Len)}},
 	)
 	return nil
 }

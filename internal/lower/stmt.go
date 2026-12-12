@@ -26,7 +26,7 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 		if err := fb.lowerStmt(s.Init); err != nil {
 			return err
 		}
-		if v := fb.l.pkg.Info.Types[s.Cond].Value; v != nil {
+		if v := fb.l.expressions[ast.Unparen(s.Cond)].value; v != nil {
 			if constant.BoolVal(v) {
 				return fb.lowerStmt(s.Body)
 			}
@@ -155,9 +155,8 @@ func (fb *funcBuilder) lowerVarDecl(s *ast.DeclStmt) error {
 
 func (fb *funcBuilder) lowerAssign(s *ast.AssignStmt) error {
 	if s.Tok != token.DEFINE && s.Tok != token.ASSIGN {
-		// go/token lists x op= y tokens in the same order as the binary operators.
-		op, ok := binaryOps[s.Tok-token.ADD_ASSIGN+token.ADD]
-		if !ok {
+		op := fb.l.expressions[s].op
+		if op == "" {
 			return fmt.Errorf("%s: unsupported assignment operator %s", fb.l.pos(s), s.Tok)
 		}
 		return fb.update(s, s.Lhs[0], op, s.Rhs[0])

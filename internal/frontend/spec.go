@@ -14,6 +14,7 @@ type SuiteSpec struct {
 }
 
 type VerificationSpec struct {
+	predicates     map[string]*Predicate
 	OpaqueFunction []string            `json:"opaque_function,omitempty"`
 	Opaque         []string            `json:"opaque,omitempty"`
 	Contracts      map[string][]string `json:"contracts,omitempty"`

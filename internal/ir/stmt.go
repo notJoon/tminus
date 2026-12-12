@@ -39,6 +39,7 @@ func (o Origin) origin() Origin { return o }
 // Assign stores Src into Dst. Parallel assignment is already serialized
 // through temporaries.
 type Assign struct {
+	DeclInit bool `json:"decl_init,omitempty"`
 	Origin
 	Dst Place   `json:"dst"`
 	Src Operand `json:"src"`
@@ -132,9 +133,22 @@ type Raw struct {
 	Binds []Bind  `json:"binds"`
 }
 
+type BindRole string
+
+const (
+	BindPre        BindRole = "pre"
+	BindPost       BindRole = "post"
+	BindSnapshot   BindRole = "snapshot"
+	BindPreObserve BindRole = "pre_observe"
+	BindObserve    BindRole = "observe"
+	BindLiteral    BindRole = "literal"
+)
+
 type Bind struct {
-	Name string  `json:"name"`
-	Val  Operand `json:"val"`
+	Role       BindRole `json:"role"`
+	Referenced bool     `json:"referenced,omitempty"`
+	Name       string   `json:"name"`
+	Val        Operand  `json:"val"`
 }
 
 type Label struct {
