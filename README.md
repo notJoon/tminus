@@ -13,7 +13,11 @@ timus is an SMT-based verification tool. It checks whether a sequence of functio
 * Model external calls and interface dispatch with explicit assumptions
 
 
+## Specification
 
+Verifications specs are written in JSON with SMT-LIB predicates.
+
+See [spec](specification.md) documentation for the format and supported semantics.
 
 
 
