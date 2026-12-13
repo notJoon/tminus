@@ -1,0 +1,61 @@
+{
+  "suite_name": "time.Duration.Round",
+  "package_dir": "${GOROOT}/src/time",
+  "specs": [
+    {
+      "id": "Round_10ns",
+      "decls": [{"name": "d", "type": "Duration"}],
+      "steps": [{"call": "Duration.Round", "receiver": "d", "args": ["10"], "returns": ["r"]}],
+      "postconditions": ["(= post_r (let ((near (* 10 (div (+ (abs pre_d) 5) 10)))) (let ((n (ite (< pre_d 0) (- near) near))) (ite (< n (- 9223372036854775808)) (- 9223372036854775808) (ite (> n 9223372036854775807) 9223372036854775807 n)))))"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Round_nonpositive_unit",
+      "decls": [{"name": "d", "type": "Duration"}, {"name": "m", "type": "Duration"}],
+      "preconditions": ["(<= pre_m 0)"],
+      "steps": [{"call": "Duration.Round", "receiver": "d", "args": ["m"], "returns": ["r"]}],
+      "postconditions": ["(= post_r pre_d)"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Round_positive_unit",
+      "decls": [{"name": "d", "type": "Duration"}, {"name": "m", "type": "Duration"}],
+      "preconditions": ["(> pre_m 0)"],
+      "steps": [{"call": "Duration.Round", "receiver": "d", "args": ["m"], "returns": ["r"]}],
+      "postconditions": ["(= post_r (let ((a (abs pre_d))) (let ((rem (mod a pre_m))) (let ((lower (- a rem))) (let ((near (ite (< rem (- pre_m rem)) lower (+ lower pre_m)))) (let ((n (ite (< pre_d 0) (- near) near))) (ite (< n (- 9223372036854775808)) (- 9223372036854775808) (ite (> n 9223372036854775807) 9223372036854775807 n))))))))"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Wrong_positive_tie_to_zero",
+      "decls": [{"name": "d", "type": "Duration"}],
+      "preconditions": ["(= pre_d 5)"],
+      "steps": [{"call": "Duration.Round", "receiver": "d", "args": ["10"], "returns": ["r"]}],
+      "postconditions": ["(= post_r 0)"],
+      "expect": "sat"
+    },
+    {
+      "id": "Wrong_negative_tie_to_zero",
+      "decls": [{"name": "d", "type": "Duration"}],
+      "preconditions": ["(= pre_d (- 5))"],
+      "steps": [{"call": "Duration.Round", "receiver": "d", "args": ["10"], "returns": ["r"]}],
+      "postconditions": ["(= post_r 0)"],
+      "expect": "sat"
+    },
+    {
+      "id": "Wrong_upper_always_multiple",
+      "decls": [{"name": "d", "type": "Duration"}],
+      "preconditions": ["(= pre_d 9223372036854775806)"],
+      "steps": [{"call": "Duration.Round", "receiver": "d", "args": ["10"], "returns": ["r"]}],
+      "postconditions": ["(= (mod post_r 10) 0)"],
+      "expect": "sat"
+    },
+    {
+      "id": "Wrong_lower_always_multiple",
+      "decls": [{"name": "d", "type": "Duration"}],
+      "preconditions": ["(= pre_d (- 9223372036854775807))"],
+      "steps": [{"call": "Duration.Round", "receiver": "d", "args": ["10"], "returns": ["r"]}],
+      "postconditions": ["(= (mod post_r 10) 0)"],
+      "expect": "sat"
+    }
+  ]
+}
