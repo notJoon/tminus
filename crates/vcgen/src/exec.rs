@@ -72,6 +72,7 @@ fn generate_on_stack(
             )
             .collect(),
         seen_assumptions: HashSet::new(),
+        seen_implementors: HashSet::new(),
         model_values: Vec::new(),
         call_assumptions: Vec::new(),
         choose_count: 0,
@@ -159,6 +160,53 @@ enum Choice<'b> {
     },
 }
 
+/// Field path of the first pointer below the top level of a payload type, e.g. `Holder.P`.
+/// The heap model has no symbolic object for it, so defaulting it to nil would be unsound.
+fn nested_pointer_path(program: &Program, id: TypeId) -> Result<Option<String>, VcError> {
+    fn walk(program: &Program, id: TypeId, path: &str) -> Result<Option<String>, VcError> {
+        match underlying(program, id)? {
+            Type::Pointer { .. } => Ok(Some(path.to_owned())),
+            Type::Struct { fields } => {
+                for f in fields {
+                    if let Some(p) = walk(program, f.ty, &format!("{path}.{}", f.name))? {
+                        return Ok(Some(p));
+                    }
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+    let elem = match underlying(program, id)? {
+        Type::Pointer { elem } => *elem,
+        _ => id,
+    };
+    let label = type_label(program, elem);
+    match underlying(program, elem)? {
+        // The pointee of a pointer payload is itself a pointer, e.g. `**Low`.
+        Type::Pointer { .. } => Ok(Some(label)),
+        Type::Struct { fields } => {
+            for f in fields {
+                if let Some(p) = walk(program, f.ty, &format!("{label}.{}", f.name))? {
+                    return Ok(Some(p));
+                }
+            }
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}
+
+fn type_label(program: &Program, id: TypeId) -> String {
+    if let Some(label) = program.type_labels.get(&id) {
+        return label.clone();
+    }
+    match program.types.get(id.0 as usize) {
+        Some(Type::Named { name, .. }) => name.clone(),
+        _ => format!("type#{}", id.0),
+    }
+}
+
 // Dispatch bodies are shared, but inline-depth accounting follows source call sites.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ActiveCall {
@@ -188,6 +236,7 @@ struct Executor<'a> {
     call_counts: HashMap<ActiveCall, usize>,
     opaque: HashMap<&'a str, CallMode>,
     seen_assumptions: HashSet<(CallLocation<'a>, &'static str, &'a str, Option<&'a str>)>,
+    seen_implementors: HashSet<(TypeId, Option<ir::Span>, Option<ir::SpecPath>)>,
     model_values: Vec<crate::ModelValue>,
     call_assumptions: Vec<CallAssumption>,
     choose_count: u32,
@@ -219,6 +268,10 @@ impl ValueGenerator<'_, '_> {
 
     fn fresh(&mut self, id: TypeId, choice: Choice) -> Result<Val, VcError> {
         let origin = &self.context.origin;
+        let nested_pointer = match choice {
+            Choice::Payload => nested_pointer_path(self.exec.program, id)?,
+            _ => None,
+        };
         let source_ty = underlying(self.exec.program, id)?;
         match source_ty {
             Type::Interface {
@@ -238,6 +291,7 @@ impl ValueGenerator<'_, '_> {
                     });
                     tag
                 } else {
+                    self.exec.record_implementors(id, origin)?;
                     let mut tag = self.exec.math_int(0);
                     for t in implementors {
                         let selected = self.exec.choice(Ty::Bool);
@@ -259,6 +313,18 @@ impl ValueGenerator<'_, '_> {
                     payload: self.exec.math_int(self.exec.boxes.len()),
                 });
             }
+            Type::Pointer { .. } if self.context.call.is_some() => {
+                return Err(VcError::Unsupported("symbolic pointer result".into()));
+            }
+            Type::Struct { .. } | Type::Pointer { .. } if let Some(path) = nested_pointer => {
+                let created = match self.context.call {
+                    Some(_) => String::new(),
+                    None => format!(" created at {}", origin.location(&self.exec.program.files)),
+                };
+                return Err(VcError::Unsupported(format!(
+                    "symbolic interface payload{created} has unsupported pointer at {path}"
+                )));
+            }
             Type::Struct { fields } => {
                 return Ok(Val::Struct(
                     fields
@@ -266,9 +332,6 @@ impl ValueGenerator<'_, '_> {
                         .map(|f| self.fresh(f.ty, Choice::Component))
                         .collect::<Result<_, _>>()?,
                 ));
-            }
-            Type::Pointer { .. } if self.context.call.is_some() => {
-                return Err(VcError::Unsupported("symbolic pointer result".into()));
             }
             Type::Pointer { .. } if matches!(choice, Choice::Declaration) => {
                 return Err(VcError::Unsupported("symbolic pointer".into()));
@@ -652,7 +715,7 @@ impl<'a> Executor<'a> {
                 op: op @ (Op::TypeIs | Op::TypeAssert),
                 args,
                 ty,
-                ..
+                origin,
             } => {
                 let [receiver] = args.as_slice() else {
                     return Err(VcError::InvalidIr("type assertion arity".into()));
@@ -660,6 +723,8 @@ impl<'a> Executor<'a> {
                 let Val::Iface { tag, payload } = self.eval_operand(frame, receiver)? else {
                     return Err(VcError::InvalidIr("expected interface".into()));
                 };
+                // A cached match can be reused at several source locations.
+                self.record_implementors(*ty, &to_origin(frame, origin))?;
                 let matches = self.tag_matches(tag, *ty)?;
                 let value = if *op == Op::TypeIs {
                     Val::Scalar(matches)
@@ -1442,6 +1507,42 @@ impl<'a> Executor<'a> {
         Ok(())
     }
 
+    /// A closed interface's candidate list is a premise of the verdict, so report it once per site.
+    fn record_implementors(&mut self, ty: TypeId, site: &Origin) -> Result<(), VcError> {
+        let Type::Interface {
+            open: false,
+            inferred,
+            implementors,
+            ..
+        } = underlying(self.program, ty)?
+        else {
+            return Ok(());
+        };
+        // One report per source site, however many frames evaluate it.
+        if !self
+            .seen_implementors
+            .insert((ty, site.span, site.spec.clone()))
+        {
+            return Ok(());
+        }
+        let candidates: Vec<_> = implementors
+            .iter()
+            .map(|&id| type_label(self.program, id))
+            .collect();
+        self.call_assumptions.push(CallAssumption {
+            kind: if *inferred {
+                "inferred_implementors"
+            } else {
+                "implementors"
+            },
+            target: crate::CallTarget::Named(type_label(self.program, ty)),
+            origin: site.clone(),
+            predicate: Some(candidates.join(", ")),
+            implementor_limit: None,
+        });
+        Ok(())
+    }
+
     fn record_call_assumption(
         &mut self,
         location: CallLocation<'a>,
@@ -1560,12 +1661,12 @@ impl<'a> Executor<'a> {
     fn compute_tag_match(&mut self, tag: TermId, ty: TypeId) -> Result<TermId, VcError> {
         if let Type::Interface {
             implementors,
-            methods,
+            method_count,
             open,
             ..
         } = underlying(self.program, ty)?
         {
-            if methods.is_empty() && *open {
+            if *method_count == 0 && *open {
                 let zero = self.math_int(0);
                 let nil = self.fold_op(TermOp::Eq, Ty::Bool, vec![tag, zero]);
                 return Ok(self.not(nil));
@@ -1596,28 +1697,27 @@ impl<'a> Executor<'a> {
         Ok(self.fold_op(TermOp::Eq, Ty::Bool, vec![tag, literal]))
     }
 
+    /// Payloads are box IDs or selections between them. Following the selection
+    /// structure reuses its conditions and leaves unrelated deferred boxes untouched.
     fn unbox(&mut self, payload: TermId, ty: TypeId) -> Result<Val, VcError> {
-        if let TermOp::Int(id) = &self.terms[payload.0 as usize].op {
-            if let Ok(index) = usize::try_from(id)
-                && index > 0
-                && index <= self.boxes.len()
-                && let Some(value) = self.box_value(index - 1, ty)?
-            {
-                return Ok(value);
+        let node = &self.terms[payload.0 as usize];
+        match (&node.op, node.args.as_slice()) {
+            (TermOp::Int(id), []) => {
+                if let Some(i) = usize::try_from(id).ok().and_then(|id| id.checked_sub(1))
+                    && i < self.boxes.len()
+                    && let Some(value) = self.box_value(i, ty)?
+                {
+                    return Ok(value);
+                }
+                self.zero_val(ty)
             }
-            return self.zero_val(ty);
-        }
-        let mut result = self.zero_val(ty)?;
-        for i in 0..self.boxes.len() {
-            let id = self.math_int(i + 1);
-            let selected = self.fold_op(TermOp::Eq, Ty::Bool, vec![payload, id]);
-            if selected != self.false_term
-                && let Some(value) = self.box_value(i, ty)?
-            {
-                result = self.mux(selected, &value, &result)?
+            (TermOp::Ite, &[cond, yes, no]) => {
+                let yes = self.unbox(yes, ty)?;
+                let no = self.unbox(no, ty)?;
+                self.mux(cond, &yes, &no)
             }
+            _ => Err(VcError::InvalidIr("invalid interface payload term".into())),
         }
-        Ok(result)
     }
     fn box_value(&mut self, i: usize, ty: TypeId) -> Result<Option<Val>, VcError> {
         let value = if let Some(value) = self.boxes[i].get(&ty) {

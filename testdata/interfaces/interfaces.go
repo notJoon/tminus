@@ -111,3 +111,37 @@ func BoxedLow() Low {
 	v, _ := Box(0).(Low)
 	return v
 }
+
+type Holder struct{ P *int }
+
+func (h Holder) Score() int {
+	if h.P == nil {
+		return 0
+	}
+	return *h.P
+}
+
+func HolderScore(v Score) int { return v.Score() }
+
+func HasLowPointer(v any) bool {
+	p, ok := v.(*Low)
+	return ok && p != nil
+}
+
+func AnyAsScore(v any) bool {
+	_, ok := v.(Score)
+	return ok
+}
+
+func MergedHolder(b bool) bool {
+	var h Holder
+	var v any
+	if b {
+		v = h
+	} else {
+		n := 1
+		h.P = &n
+		v = h
+	}
+	return v.(Holder).P == nil
+}

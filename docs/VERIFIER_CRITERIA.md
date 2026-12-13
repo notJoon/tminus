@@ -53,9 +53,10 @@ Every mechanism needs an oracle that is not the mechanism itself.
 8. **Mutation sensitivity.** Mutating the function under verification makes at
    least one spec fail. A suite that survives a mutated target is pinning
    nothing. *Check:* not automated yet — see the gaps below.
-9. **Vacuity.** A spec whose preconditions cannot be satisfied is reported as
-   vacuous, not as `unsat`. Everything is provable about an unreachable state.
-   *Check:* not implemented yet — see the gaps below.
+9. **Vacuity.** A spec whose premises cannot be satisfied is reported as
+   `vacuous`. *Check:* `testdata/boundaries/vacuity.spec.json` covers
+   contradictory preconditions, an impossible contract, and the same contract
+   on an unreachable branch.
 10. **Determinism.** The same inputs produce the same verdict, the same
     obligation count and byte-identical lowered IR. *Check:* existing fixtures
     are compared byte for byte on every change.
@@ -85,16 +86,15 @@ Every mechanism needs an oracle that is not the mechanism itself.
 
 ## Where the tool stands against this
 
-Met: 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15.
+Met: 1, 2, 3, 4, 5, 6, 7, 9 (whole-spec vacuity), 10, 11, 12, 13, 14, 15.
 
 Gaps, each worth its own issue:
 
 - **8, mutation sensitivity.** Nothing stops a suite from passing against a
   broken target. The cheap version is a task that applies a small set of
   mutations to a fixture and requires a verdict to flip.
-- **9, vacuity.** Unsatisfiable preconditions currently yield `unsat`, which
-  reads as a proof. The solver can answer this directly by checking the
-  assumptions alone before the obligations.
+- **9, per-obligation vacuity.** Counting individual obligations on unreachable
+  paths remains open.
 - **16, independent discovery.** Partly met. Given one property derived from a
   language specification, and no hint about where to look, the tool produced
   counterexamples against an unmodified package that turned out to be three

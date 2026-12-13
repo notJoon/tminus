@@ -11,7 +11,7 @@ use vcgen::{AssumptionId, ObligationId, ObligationKind, RawId, VerificationCondi
 
 use crate::{EncodeError, Encoder, EncoderConfig, Repr, SmtQuery};
 
-/// Encodes `vc` into an SMT-LIB2 query body under logic `ALL`.
+/// Encodes `vc` into an SMT-LIB2 query under logic `ALL`.
 pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQuery, EncodeError> {
     let mut uses = HashMap::<TermId, usize>::new();
     for term in &vc.terms {
@@ -128,12 +128,13 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
         .iter()
         .map(|w| probe_names[w.holds].clone())
         .collect();
-    writeln!(body, "(assert (not {}))", nary("and", "true", holds)).unwrap();
+    let goal = format!("(assert (not {}))\n", nary("and", "true", holds));
 
     Ok(SmtQuery {
         spec: vc.spec.clone(),
         logic: "ALL".into(),
         body,
+        goal,
         probes: probe_names,
         witnesses,
         assumptions: (0..vc.assumptions.len())
@@ -976,7 +977,7 @@ mod tests {
             assert_eq!(query.logic, "ALL");
             let solver = z3::Solver::new_for_logic("ALL").unwrap();
             solver
-                .load_smtlib2(format!("(set-logic ALL)\n{}", query.body))
+                .load_smtlib2(format!("(set-logic ALL)\n{}{}", query.body, query.goal))
                 .unwrap();
             assert_eq!(
                 solver.check(),

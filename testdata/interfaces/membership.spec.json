@@ -1,0 +1,12 @@
+{
+  "suite_name": "Interface membership and merged concrete payloads",
+  "package_dir": ".",
+  "implementors": {"Score": [], "any": []},
+  "specs": [
+    {"id":"Open_score_correct","decls":[{"name":"s","type":"string"}],"steps":[{"call":"AnyAsScore","args":["s"],"returns":["ok"]}],"postconditions":["(not post_ok)"],"expect":"unsat"},
+    {"id":"Open_score_wrong","decls":[{"name":"s","type":"string"}],"steps":[{"call":"AnyAsScore","args":["s"],"returns":["ok"]}],"postconditions":["post_ok"],"expect":"sat"},
+    {"id":"Open_score_member","decls":[{"name":"x","type":"Low"}],"steps":[{"call":"AnyAsScore","args":["x"],"returns":["ok"]}],"postconditions":["post_ok"],"expect":"unsat"},
+    {"id":"Merged_holder_correct","decls":[{"name":"b","type":"bool"},{"name":"unused","type":"any"}],"steps":[{"call":"MergedHolder","args":["b"],"returns":["r"]}],"postconditions":["(= post_r pre_b)"],"expect":"unsat"},
+    {"id":"Merged_holder_wrong","decls":[{"name":"b","type":"bool"},{"name":"unused","type":"any"}],"steps":[{"call":"MergedHolder","args":["b"],"returns":["r"]}],"postconditions":["(not (= post_r pre_b))"],"expect":"sat"}
+  ]
+}

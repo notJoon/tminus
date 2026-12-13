@@ -48,6 +48,7 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 		dispatchIDs:      make(map[dispatchKey]ir.FuncID),
 		distinctBasicIDs: selection.usesInterfaces || len(selection.worlds.explicit) > 0,
 		goTypes:          map[ir.TypeID]types.Type{},
+		prog:             ir.Program{TypeLabels: map[ir.TypeID]string{}},
 		basicIDs:         map[types.BasicKind]ir.TypeID{},
 		interfaces:       map[types.Type]ir.TypeID{},
 		ifaceWorlds:      map[ir.TypeID]ir.InterfaceType{},

@@ -459,7 +459,7 @@ func TestOpaqueFunctionInputErrors(t *testing.T) {
 
 }
 
-func TestPanicArgumentCalls(t *testing.T) {
+func TestPanicArgumentEvaluation(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module fixture\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -468,12 +468,15 @@ func TestPanicArgumentCalls(t *testing.T) {
 import "fmt"
 type T int
 func (p *T) bump() int { *p++; return int(*p) }
-func local[A any](p *T) int { return p.bump() }
-func Nested(p *T) { panic(fmt.Sprint(local[int](p))) }
+func local(p *T) int { return p.bump() }
+func Nested(p *T) { panic(fmt.Sprint(local(p))) }
 func Method(p *T) { panic(p.bump()) }
 func External(p *T) { panic(fmt.Sprint(p)) }
 func Simple(p *T) { panic(1 / int(*p)) }
-func Strings(p *T) { panic(append([]string{}, "x")) }
+func Strings(p *T) { panic("stop") }
+func Nil(p *T) { panic(nil) }
+func Indirect(p *T) { panic((func() int { return 1 })()) }
+func Unsupported(p *T) { panic(1.5) }
 `
 	if err := os.WriteFile(filepath.Join(dir, "f.go"), []byte(src), 0600); err != nil {
 		t.Fatal(err)
@@ -482,16 +485,57 @@ func Strings(p *T) { panic(append([]string{}, "x")) }
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ name, want string }{
-		{"Nested", "f.go:6:38: panic argument calls target-package function local"},
-		{"Method", "f.go:7:27: panic argument calls target-package function T.bump"},
-		{"External", ""}, {"Simple", ""}, {"Strings", ""},
+	// payload matches the lowered statement that must precede the panic trap.
+	isBump := func(draft *lower.CoreDraft, s ir.Stmt) bool {
+		c, ok := s.(ir.Call)
+		return ok && c.Callee.Kind == ir.CalleeFunc && draft.Funcs[c.Callee.Func].Name == "T.bump"
+	}
+	isDivZero := func(_ *lower.CoreDraft, s ir.Stmt) bool {
+		trap, ok := s.(ir.Trap)
+		return ok && trap.Kind == ir.TrapDivZero && trap.Span != nil && src[trap.Span.Start:trap.Span.End] == "1 / int(*p)"
+	}
+	for _, tc := range []struct {
+		name, wantErr string
+		payload       func(*lower.CoreDraft, ir.Stmt) bool
+	}{
+		{name: "Nested"}, {name: "External"}, {name: "Strings"}, {name: "Nil"},
+		{name: "Method", payload: isBump},
+		{name: "Simple", payload: isDivZero},
+		{name: "Indirect", wantErr: "f.go:12:29: unsupported call target"},
+		{name: "Unsupported", wantErr: "f.go:13:32: unsupported Go type float64"},
 	} {
-		spec := frontend.VerificationSpec{ID: tc.name, Decls: []frontend.DeclSpec{{Name: "p", Type: "*T"}}, Steps: []frontend.CallStep{{Call: tc.name, Args: []string{"p"}}}, Postconditions: []string{"true"}}
-		_, err := lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
-		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
-			t.Errorf("%s: got %v, want %q", tc.name, err, tc.want)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			spec := frontend.VerificationSpec{ID: "test", Decls: []frontend.DeclSpec{{Name: "p", Type: "*T"}}, Steps: []frontend.CallStep{{Call: tc.name, Args: []string{"p"}}}, Postconditions: []string{"true"}}
+			draft, err := lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("got %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ircheck.Check(draft); err != nil {
+				t.Fatal(err)
+			}
+			if tc.payload == nil {
+				return
+			}
+			fn := slices.IndexFunc(draft.Funcs, func(f ir.Func) bool { return f.Name == tc.name })
+			if fn < 0 {
+				t.Fatalf("missing lowered function %s", tc.name)
+			}
+			body := draft.Funcs[fn].Body
+			panicAt := slices.IndexFunc(body, func(s ir.Stmt) bool {
+				trap, ok := s.(ir.Trap)
+				return ok && trap.Kind == ir.TrapPanic
+			})
+			payloadAt := slices.IndexFunc(body, func(s ir.Stmt) bool { return tc.payload(draft, s) })
+			if payloadAt < 0 || payloadAt >= panicAt {
+				t.Fatalf("payload statement at %d, panic trap at %d", payloadAt, panicAt)
+			}
+		})
 	}
 }
 

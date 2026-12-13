@@ -1,6 +1,24 @@
 use crate::VcError;
 use crate::ir::{Op, Operand, Program, Stmt, Type};
 
+/// Parses and validates a lowered program. A stale IR version is named before any
+/// schema error it would otherwise cause.
+pub fn parse_program(raw: &[u8]) -> Result<Program, VcError> {
+    #[derive(serde::Deserialize)]
+    struct Header {
+        version: u32,
+    }
+    if let Ok(header) = serde_json::from_slice::<Header>(raw)
+        && header.version != crate::ir::VERSION
+    {
+        return Err(VcError::UnsupportedVersion(header.version));
+    }
+    let program: Program =
+        serde_json::from_slice(raw).map_err(|e| VcError::InvalidIr(format!("parse: {e}")))?;
+    validate(&program)?;
+    Ok(program)
+}
+
 /// Checks semantic invariants at the CheckedProgram file boundary.
 pub fn validate(program: &Program) -> Result<(), VcError> {
     if program.version != crate::ir::VERSION {
@@ -8,7 +26,20 @@ pub fn validate(program: &Program) -> Result<(), VcError> {
     }
     for (i, ty) in program.types.iter().enumerate() {
         match ty {
-            Type::Interface { implementors, .. } => {
+            Type::Interface {
+                implementors,
+                methods,
+                method_count,
+                ..
+            } => {
+                for (j, method) in methods.iter().enumerate() {
+                    if method.index >= *method_count {
+                        return Err(VcError::InvalidIr(format!(
+                            "types[{i}].methods[{j}]: invalid method index {}",
+                            method.index
+                        )));
+                    }
+                }
                 for (j, id) in implementors.iter().enumerate() {
                     let Some(candidate) = program.types.get(id.0 as usize) else {
                         return Err(VcError::InvalidIr(format!(

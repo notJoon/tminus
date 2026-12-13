@@ -1,0 +1,40 @@
+{
+  "suite_name": "vacuity",
+  "package_dir": ".",
+  "specs": [
+    {
+      "id": "Contradiction_pre",
+      "decls": [{"name":"x","type":"int"}],
+      "preconditions": ["(= pre_x 1)", "(= pre_x 2)"],
+      "steps": [{"call":"Concrete","args":["x"],"returns":["v"]}],
+      "postconditions": ["false"],
+      "expect": "vacuous"
+    },
+    {
+      "id": "Contradiction_contract",
+      "opaque": ["Hidden"],
+      "contracts": {"Hidden":["false"]},
+      "steps": [{"call":"Wrapper","args":["7"],"returns":["v"]}],
+      "postconditions": ["false"],
+      "expect": "vacuous"
+    },
+    {
+      "id": "Dead_branch_contract",
+      "opaque": ["Hidden"],
+      "contracts": {"Hidden":["false"]},
+      "decls": [{"name":"x","type":"bool"}],
+      "preconditions": ["(not pre_x)"],
+      "steps": [{"call":"Sometimes","args":["x"],"returns":["v"]}],
+      "postconditions": ["(= post_v 0)"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Plain_unsat",
+      "decls": [{"name":"x","type":"int"}],
+      "preconditions": ["(= pre_x 1)"],
+      "steps": [{"call":"Concrete","args":["x"],"returns":["v"]}],
+      "postconditions": ["(= post_v 2)"],
+      "expect": "unsat"
+    }
+  ]
+}

@@ -275,12 +275,6 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 				if f, _ := calleeFunc(pkg.Info, n.Fun); f != nil && len(spec.Contracts) > 0 {
 					markContract(f)
 				}
-				if builtinName(pkg.Info, n.Fun) == "panic" {
-					if inspectErr == nil {
-						inspectErr = checkPanicArgument(pkg, n.Args[0], result.expressions)
-					}
-					return nil
-				}
 			case *ast.Ident:
 				visit(pkg.Info.Uses[n])
 			case *ast.SelectorExpr:
@@ -426,7 +420,7 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 			expand = append(expand, func() (bool, error) {
 				count := len(seen)
 				for _, sel := range calls {
-					world := result.worlds.implementors(sel.Recv())
+					world, _ := result.worlds.implementors(sel.Recv())
 					if open, _ := worldPolicy(world); open {
 						continue
 					}
@@ -490,38 +484,6 @@ func isString(t types.Type) bool {
 	}
 	b, ok := t.Underlying().(*types.Basic)
 	return ok && b.Info()&types.IsString != 0
-}
-
-func checkPanicArgument(pkg *frontend.TypedPackage, arg ast.Expr, exprs sourceExpressions) error {
-	var err error
-	ast.Inspect(arg, func(n ast.Node) bool {
-		if err == nil {
-			err = exprs.lower(pkg, n)
-		}
-		call, ok := n.(*ast.CallExpr)
-		if !ok || err != nil {
-			return err == nil
-		}
-		if pkg.Info.Types[call.Fun].IsType() || builtinName(pkg.Info, call.Fun) != "" {
-			return true
-		}
-		fun := ast.Unparen(call.Fun)
-		switch x := fun.(type) {
-		case *ast.IndexExpr:
-			fun = x.X
-		case *ast.IndexListExpr:
-			fun = x.X
-		}
-		f, _ := calleeFunc(pkg.Info, fun)
-		switch {
-		case f == nil:
-			err = fmt.Errorf("%s: panic argument has an unresolved call target", pkg.Fset.Position(call.Pos()))
-		case f.Pkg() == pkg.Pkg:
-			err = fmt.Errorf("%s: panic argument calls target-package function %s", pkg.Fset.Position(call.Pos()), localFuncName(f))
-		}
-		return err == nil
-	})
-	return err
 }
 
 // resolveCall finds the package function "F" or method "T.M" named by a spec step.

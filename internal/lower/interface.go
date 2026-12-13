@@ -61,14 +61,15 @@ type inferredWorld struct {
 	types   []types.Type
 }
 
-func (w *worldCache) implementors(t types.Type) []types.Type {
+// implementors returns the candidate dynamic types of t and whether the suite listed them.
+func (w *worldCache) implementors(t types.Type) ([]types.Type, bool) {
 	key := types.Unalias(t).String()
 	if world, ok := w.explicit[key]; ok {
-		return world
+		return world, true
 	}
 	entry := w.inferred[key]
 	if entry.checked == len(w.candidates) {
-		return entry.types
+		return entry.types, false
 	}
 	iface := t.Underlying().(*types.Interface)
 	for _, candidate := range w.candidates[entry.checked:] {
@@ -81,7 +82,7 @@ func (w *worldCache) implementors(t types.Type) []types.Type {
 	slices.SortFunc(entry.types, func(a, b types.Type) int { return strings.Compare(a.String(), b.String()) })
 	entry.checked = len(w.candidates)
 	w.inferred[key] = entry
-	return entry.types
+	return entry.types, false
 }
 
 func worldPolicy(world []types.Type) (open bool, exceededLimit int) {
@@ -132,9 +133,9 @@ func (l *lowerer) lowerInterface(t types.Type, iface *types.Interface) (ir.TypeI
 	id := ir.TypeID(len(l.prog.Types))
 	l.interfaces[t] = id
 	l.prog.Types = append(l.prog.Types, nil)
-	var out ir.InterfaceType
-	world := l.worlds.implementors(t)
-	if _, configured := l.worlds.explicit[types.Unalias(t).String()]; !configured && iface.Empty() {
+	world, configured := l.worlds.implementors(t)
+	out := ir.InterfaceType{Inferred: !configured, MethodCount: iface.NumMethods()}
+	if out.Inferred && iface.Empty() {
 		world = slices.Clone(world)
 		for b := range l.basics {
 			world = append(world, b)
@@ -156,6 +157,14 @@ func (l *lowerer) lowerInterface(t types.Type, iface *types.Interface) (ir.TypeI
 	return id, nil
 }
 
+func (l *lowerer) recordTypeLabel(id ir.TypeID, t types.Type) {
+	label := types.TypeString(t, types.RelativeTo(l.pkg.Pkg))
+	if named, ok := l.prog.Types[id].(ir.NamedType); ok && named.Name == label {
+		return
+	}
+	l.prog.TypeLabels[id] = label
+}
+
 // Resolve projected signatures after allocating the ordinary type graph. Interface
 // tags exposed in models use those type IDs, including for recursive interfaces.
 func (l *lowerer) finishInterfaces() error {
@@ -166,6 +175,16 @@ func (l *lowerer) finishInterfaces() error {
 			continue
 		}
 		t := l.goTypes[id]
+		if !out.Open {
+			target := id
+			if named, ok := t.(*types.Named); ok {
+				target = l.named[named]
+			}
+			l.recordTypeLabel(target, t)
+			for _, impl := range out.Implementors {
+				l.recordTypeLabel(impl, l.goTypes[impl])
+			}
+		}
 		sites := l.methods.sites(t)
 		for _, index := range slices.Sorted(maps.Keys(sites)) {
 			m, err := l.lowerMethod(t.Underlying().(*types.Interface).Method(index), index, sites[index])
@@ -334,7 +353,8 @@ func (fb *funcBuilder) dispatch(c *ast.CallExpr, sel *types.Selection) (ir.Calle
 		args = append(args, param(ty))
 	}
 	b.fn.Results = slices.Clone(method.Results)
-	for _, impl := range l.worlds.implementors(t) {
+	world, _ := l.worlds.implementors(t)
+	for _, impl := range world {
 		obj, indices, _ := types.LookupFieldOrMethod(impl, false, sel.Obj().Pkg(), name)
 		target := obj.(*types.Func)
 		fid, ok := l.funcIDs[target.Origin()]

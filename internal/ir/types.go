@@ -46,7 +46,9 @@ type PointerType struct {
 
 type InterfaceType struct {
 	Open          bool          `json:"open"`
+	Inferred      bool          `json:"inferred,omitempty"`
 	ExceededLimit int           `json:"exceeded_limit,omitempty"` // dispatch summarized after exceeding this bound
+	MethodCount   int           `json:"method_count"`             // full Go method set, including unselected methods
 	Methods       []IfaceMethod `json:"methods"`
 	Implementors  []TypeID      `json:"implementors"` // ordered known concrete dynamic types
 }

@@ -50,8 +50,11 @@ pub struct Encoder {
 pub struct SmtQuery {
     pub spec: String,
     pub logic: String,
-    /// Declarations, definitions and asserts without `(check-sat)`.
+    /// Premises and witness probe definitions, without `(check-sat)`. Callers may
+    /// append assertions; they constrain both the query and the vacuity recheck.
     pub body: String,
+    /// Assertion that at least one included obligation fails.
+    pub goal: String,
     pub witnesses: Vec<Witness>,
     /// Names of nullary declarations, indexed by the witnesses.
     pub probes: Vec<String>,

@@ -3,6 +3,7 @@
   "package_dir": ".",
   "specs": [
     {"id":"Inferred_value","decls":[{"name":"v","type":"Low"}],"steps":[{"call":"Read","args":["v"],"returns":["r"]}],"postconditions":["(= post_r 3)"]},
-    {"id":"Inferred_wrong","decls":[{"name":"v","type":"Low"}],"steps":[{"call":"Read","args":["v"],"returns":["r"]}],"postconditions":["(= post_r 7)"],"expect":"sat"}
+    {"id":"Inferred_wrong","decls":[{"name":"v","type":"Low"}],"steps":[{"call":"Read","args":["v"],"returns":["r"]}],"postconditions":["(= post_r 7)"],"expect":"sat"},
+    {"id":"Inferred_symbolic","decls":[{"name":"v","type":"Node"}],"steps":[{"call":"TestLow","args":["v"],"returns":["n","ok"]}],"postconditions":["(=> post_ok (not (= pre_v 0)))"],"expect":"unsat"}
   ]
 }

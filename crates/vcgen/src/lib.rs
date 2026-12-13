@@ -14,7 +14,7 @@ pub mod term;
 
 mod exec;
 mod validate;
-pub use validate::validate;
+pub use validate::{parse_program, validate};
 
 use ir::{FuncId, Span, SpecPath, StmtId, TrapKind};
 use term::{TermId, TermTable};
@@ -127,7 +127,9 @@ pub struct RawBind {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum VcError {
-    #[error("unsupported IR version {0}")]
+    #[error(
+        "unsupported IR version {0}; regenerate the program from its suite spec with tminus-lower"
+    )]
     UnsupportedVersion(u32),
     #[error("unsupported feature: {0}")]
     Unsupported(String),

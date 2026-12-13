@@ -27,7 +27,7 @@ func Embedded(x Op) Op {
 }
 func MayPanic(x Op) Op {
 	if x == 0 {
-		panic(1 / x)
+		panic(x)
 	}
 	return x
 }
@@ -93,3 +93,12 @@ func MakeOuter(x Op) Outer {
 }
 func ReturnedReceiver(x Op) Op { return MakeOuter(x).First() }
 func At(i int) Op              { var b Bytes; return b[i] }
+
+func PanicDivide(x int) { panic(1 / x) }
+
+func (m *Links) bump() Op {
+	m.Inner.X = 7
+	return m.Inner.X
+}
+
+func PanicBump(m *Links) { panic(m.bump()) }

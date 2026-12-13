@@ -1,0 +1,41 @@
+{
+  "suite_name": "panic payload",
+  "package_dir": ".",
+  "specs": [
+    {
+      "id": "PanicDivide_correct",
+      "outcome": "panics",
+      "decls": [{"name": "x", "type": "int"}],
+      "preconditions": ["(distinct pre_x 0)"],
+      "steps": [{"call": "PanicDivide", "args": ["x"]}],
+      "postconditions": ["post_panicked"],
+      "expect": "unsat"
+    },
+    {
+      "id": "PanicDivide_wrong",
+      "outcome": "panics",
+      "decls": [{"name": "x", "type": "int"}],
+      "steps": [{"call": "PanicDivide", "args": ["x"]}],
+      "postconditions": ["post_panicked"],
+      "expect": "sat"
+    },
+    {
+      "id": "PanicBump_correct",
+      "outcome": "panics",
+      "observe": ["m.Inner.X"],
+      "decls": [{"name": "m", "type": "*Links"}],
+      "steps": [{"call": "PanicBump", "args": ["m"]}],
+      "postconditions": ["(and post_panicked (= post_m.Inner.X 7))"],
+      "expect": "unsat"
+    },
+    {
+      "id": "PanicBump_wrong",
+      "outcome": "panics",
+      "observe": ["m.Inner.X"],
+      "decls": [{"name": "m", "type": "*Links"}],
+      "steps": [{"call": "PanicBump", "args": ["m"]}],
+      "postconditions": ["(not (and post_panicked (= post_m.Inner.X 7)))"],
+      "expect": "sat"
+    }
+  ]
+}

@@ -455,7 +455,9 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	}
 
 	if builtinName(info, c.Fun) == "panic" {
-		// Selection checks calls in the payload. Emit the trap without evaluating it.
+		if _, err := fb.evalExpr(c.Args[0]); err != nil {
+			return nil, err
+		}
 		fb.emit(ir.Trap{Origin: fb.at(c), Kind: ir.TrapPanic, Cond: ir.Const{Type: fb.l.intern(ir.BoolType{}), Bool: true}})
 		return nil, nil
 	}

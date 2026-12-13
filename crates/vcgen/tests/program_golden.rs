@@ -93,6 +93,8 @@ fn validates_concrete_candidates_after_deserialization() {
     p.types.extend([
         Type::Interface {
             open: true,
+            inferred: false,
+            method_count: 0,
             exceeded_limit: 0,
             methods: vec![],
             implementors: vec![TypeId(4)],
@@ -135,6 +137,8 @@ fn validates_type_test_membership() {
             .unwrap();
             p.types.push(Type::Interface {
                 open,
+                inferred: false,
+                method_count: 0,
                 methods: vec![],
                 implementors: vec![TypeId(1)],
                 exceeded_limit: 0,
@@ -162,6 +166,8 @@ fn interface_convert_requires_one_operand() {
     .unwrap();
     p.types.push(Type::Interface {
         open: true,
+        inferred: false,
+        method_count: 0,
         methods: vec![],
         implementors: vec![],
         exceeded_limit: 0,

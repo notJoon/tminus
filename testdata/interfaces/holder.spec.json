@@ -1,0 +1,9 @@
+{
+  "suite_name": "Symbolic interface payloads",
+  "package_dir": ".",
+  "implementors": {"Score": ["Holder"], "any": ["*Low"]},
+  "specs": [
+    {"id":"HolderZero_wrong","decls":[{"name":"v","type":"Score"}],"preconditions":["(not (= pre_v 0))"],"steps":[{"call":"HolderScore","args":["v"],"returns":["r"]}],"postconditions":["(= post_r 0)"],"expect":"error"},
+    {"id":"LowPointer_can_be_non_nil","decls":[{"name":"v","type":"any"}],"steps":[{"call":"HasLowPointer","args":["v"],"returns":["r"]}],"postconditions":["(not post_r)"],"expect":"sat"}
+  ]
+}

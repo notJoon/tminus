@@ -170,6 +170,19 @@ func TestValidateSMTIdent(t *testing.T) {
 	}
 }
 
+func TestValidateSpecExpect(t *testing.T) {
+	for expect, valid := range map[string]bool{
+		"": true, "sat": true, "unsat": true, "error": true, "vacuous": true,
+		"unknown": false, "timeout": false, "typo": false,
+	} {
+		spec := VerificationSpec{ID: "S", Expect: expect}
+		err := validateSpec(&spec)
+		if (err == nil) != valid {
+			t.Errorf("validateSpec(expect=%q) = %v, want valid=%t", expect, err, valid)
+		}
+	}
+}
+
 func TestValidateSpecAcceptsPrefixedKeywordNames(t *testing.T) {
 	spec := VerificationSpec{
 		Decls: []DeclSpec{{Name: "eval", Type: "int"}},

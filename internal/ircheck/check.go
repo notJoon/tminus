@@ -20,7 +20,11 @@ func Check(draft *lower.CoreDraft) (*CheckedProgram, error) {
 
 	prog := draft.Program
 	// Hand-built drafts may leave Version unset.
-	prog.Version = ir.Version
+	if prog.Version == 0 {
+		prog.Version = ir.Version
+	} else if prog.Version != ir.Version {
+		return nil, fmt.Errorf("unsupported IR version %d: regenerate the program with tminus-lower", prog.Version)
+	}
 	if err := checkProgram(&prog); err != nil {
 		return nil, err
 	}
@@ -63,6 +67,9 @@ func checkProgram(p *ir.Program) error {
 				return fmt.Errorf("types[%d]: invalid pointer", i)
 			}
 		case ir.InterfaceType:
+			if t.MethodCount < 0 {
+				return fmt.Errorf("types[%d]: negative interface method count", i)
+			}
 			for j, id := range t.Implementors {
 				if !validTypeID(p, id) {
 					return fmt.Errorf("types[%d].implementors[%d]: invalid type %d", i, j, id)
@@ -76,7 +83,7 @@ func checkProgram(p *ir.Program) error {
 				}
 			}
 			for j, method := range t.Methods {
-				if method.Index < 0 || j > 0 && method.Index <= t.Methods[j-1].Index {
+				if method.Index < 0 || method.Index >= t.MethodCount || j > 0 && method.Index <= t.Methods[j-1].Index {
 					return fmt.Errorf("types[%d].methods[%d]: invalid method index %d", i, j, method.Index)
 				}
 				for _, ids := range [][]ir.TypeID{method.Params, method.Results} {
@@ -136,7 +143,7 @@ func checkProgram(p *ir.Program) error {
 			return fmt.Errorf("specs[%d] (%s): harness FuncID %d out of range", i, h.ID, h.Harness)
 		}
 		harnesses[h.Harness] = true
-		if h.Expect != "sat" && h.Expect != "unsat" {
+		if !ir.ValidExpect(h.Expect) {
 			return fmt.Errorf("specs[%d] (%s): invalid expect %q", i, h.ID, h.Expect)
 		}
 		for fid := range h.FuncLoopFuel {

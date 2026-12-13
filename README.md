@@ -10,7 +10,8 @@ explicit panic then produces a counterexample. `"any"` checks postconditions
 on both return and explicit panic. `"panics"` also requires the Boolean
 `post_panicked`. Other traps, including bounds and division by zero, keep
 their usual safety obligations.
-Panic arguments are not evaluated. The lowerer rejects target-package calls inside them.
+The lowerer evaluates the panic argument in Go evaluation order before emitting the explicit panic.
+Writes in the argument take effect, and traps in it carry the usual safety obligations.
 
 A panic preserves earlier writes and skips subsequent steps. A call that
 panics and calls skipped afterwards bind their results to their Go zero
@@ -56,7 +57,11 @@ A local function's optional `contract` indexes that table. Imported calls
 and interface summaries carry the index on the callee. Each spec's
 `contracts` maps those indices to its own predicates.
 
-In version 3 of the lowered IR, a raw predicate carries its SMT text and
+The runner requires version 4 of the lowered IR. Regenerate previously saved
+programs from their original suite specs with `tminus-lower -spec suite.spec.json > program.json`.
+Older IR can omit the evaluation of panic arguments.
+
+A raw predicate carries its SMT text and
 bindings. Each binding records whether the predicate references its symbol.
 The roles `pre`, `post`, `snapshot`, `pre_observe`, and `observe` identify
 values for counterexamples. The `literal` role identifies an encoded string constant.
@@ -132,15 +137,27 @@ the local module in `testdata/boundaries`:
   For methods the receiver is `arg0`. Values have the same SMT representation
   as harness bindings. An omitted contract leaves the results unconstrained
   within their types.
+- `expect` accepts `unsat` (the default), `sat`, `error`, or `vacuous`.
+  A spec passes when its reported verdict matches `expect`. `error` matches
+  only a build failure (`error.stage` of `vc` or `encode`, such as an
+  unsupported feature), never a solver or witness failure. A timeout or
+  unknown verdict always fails.
 - On `sat`, each obligation that fails in the returned model carries its
   location and the relevant input, snapshot and abstract call values. The CLI
   prints `name = value`; JSON places the same SMT values (strings) in the
   obligation's `model` object. Repeated executions of a call site are numbered.
-  If witness extraction fails, the verdict stays `sat` and is compared with
-  `expect` as usual. The JSON row carries `error.stage = "witness"` and
-  `error.message`. Standard error prints the spec ID, stage and reason.
+  JSON records spec locations such as `Quotient_d3_is_5:postconditions[0]` in
+  the obligation's `spec` field and Go locations in `path`, `line` and `col`.
+  If witness extraction fails, the verdict is `error`. The JSON row carries
+  `error.stage = "witness"` and `error.message`, and standard error prints
+  the spec ID, stage and reason.
   Model objects and failed-obligation lines require successful extraction.
   `unknown` and `timeout` report model availability from the verdict.
+- When the solver answers `unsat` for a spec with assumptions, the runner also
+  checks the premises alone. If they are unsatisfiable the verdict is
+  `vacuous` in the CLI and JSON. The CLI adds `premises unsatisfiable` under
+  the row. Both checks share the spec's timeout. If the premises check returns
+  `timeout` or `unknown`, the runner reports that verdict.
 - `recursion_depth` is the number of additional active invocations allowed
   per function on one call path. The default is 2. Zero executes the initial
   invocation and abstracts the first re-entry. This also bounds mutual
@@ -154,8 +171,9 @@ the local module in `testdata/boundaries`:
   storage and executing package init functions remain unsupported.
 
 The runner prints `{verdict} under assumptions` when symbolic execution used
-a call boundary. JSON keeps the solver's `verdict` and sets `conditional` to
-true whenever the assumptions array is nonempty. The `assumptions` array identifies each boundary or contract by `kind`, `target` and `location`, with the SMT
+a call boundary. JSON sets `conditional` to true whenever the assumptions
+array is nonempty. The `assumptions` array identifies each boundary or
+contract by `kind`, `target` and `location`, with the SMT
 `predicate` for contracts. Locations refer to the source call or harness
 step. This records sites used to build the query, including guarded branches.
 
@@ -177,6 +195,11 @@ method sets, and sorts the matches by qualified Go type spelling. Empty
 interfaces also include the supported basic types used in selected declarations. Dispatch
 also selects the called concrete methods and their dependencies.
 
+For a closed interface, both `sat` and `unsat` over a symbolic interface input
+or an interface-typed assertion are reported as conditional on the listed candidates.
+The assumption lists the candidate types in order and uses the kind
+`implementors` for a suite entry or `inferred_implementors` for an inferred list.
+
 For one through eight candidates, calls dispatch to the matching method.
 The limit bounds the number of alternative method bodies per call site.
 Use `"observe":["r.Value"]` to bind an interface field directly. For example,
@@ -188,10 +211,9 @@ step. The model supports interface comparisons with nil.
 An empty list, no inferred matches, or more than eight candidates opens
 the interface to a summary. In the IR, `open` marks a summary world and
 `implementors` lists its known concrete tags. A closed interface uses the
-same list as its complete set. Version 2 includes only selected methods.
-Each entry carries its index in the complete Go interface method set.
-The `method` on a call refers to that index. Regenerate older IR from
-the suite spec to obtain the version 3 schema. When the bound is exceeded,
+same list as its complete set. The IR records the total Go method count and
+the selected methods. Each entry carries its index in the complete Go interface
+method set. The `method` on a call refers to that index. When the bound is exceeded,
 the summary assumption includes `implementor_limit`. An open interface tag is an opaque nonnegative
 integer, with zero still denoting nil. Each executed summary method call
 uses the opaque-call heap and fresh-result semantics. Its report includes

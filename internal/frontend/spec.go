@@ -23,7 +23,7 @@ type VerificationSpec struct {
 	Outcome        string              `json:"outcome,omitempty"`
 	ID             string              `json:"id"`
 	Description    string              `json:"description"`
-	Expect         string              `json:"expect,omitempty"`           // "unsat" (default) or "sat"
+	Expect         string              `json:"expect,omitempty"`           // defaults to "unsat"
 	MaxLoopUnroll  int                 `json:"max_loop_unroll,omitempty"`  // default 34
 	FuncLoopUnroll map[string]int      `json:"func_loop_unroll,omitempty"` // keyed by "F" or "T.M"
 	CheckSafety    *bool               `json:"check_safety,omitempty"`     // default true

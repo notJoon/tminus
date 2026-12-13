@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer};
 
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 // Go encodes nil slices and maps as null.
 fn null_as_empty<'de, T, D>(deserializer: D) -> Result<T, D::Error>
@@ -28,6 +28,8 @@ pub struct Program {
     pub files: Vec<File>,
     #[serde(deserialize_with = "null_as_empty")]
     pub types: Vec<Type>,
+    #[serde(default)]
+    pub type_labels: BTreeMap<TypeId, String>,
     #[serde(deserialize_with = "null_as_empty")]
     pub funcs: Vec<Func>,
     #[serde(deserialize_with = "null_as_empty")]
@@ -44,7 +46,7 @@ pub struct File {
     pub path: String,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct Span {
     pub file: FileId,
     pub start: u32,
@@ -53,7 +55,7 @@ pub struct Span {
     pub col: u32,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct SpecPath {
     pub spec: String,
     pub field: String,
@@ -102,6 +104,8 @@ pub struct Spec {
 pub enum Expect {
     Sat,
     Unsat,
+    Error,
+    Vacuous,
 }
 
 #[derive(Debug, Deserialize)]
@@ -147,6 +151,9 @@ pub enum Type {
     },
     Interface {
         open: bool,
+        method_count: usize,
+        #[serde(default)]
+        inferred: bool,
         #[serde(default)]
         exceeded_limit: usize,
         #[serde(deserialize_with = "null_as_empty")]

@@ -16,6 +16,8 @@ use scan::{Head, Scanner};
 pub enum Verdict {
     Sat,
     Unsat,
+    /// The premises themselves are unsatisfiable.
+    Vacuous,
     /// Keeps `get_reason_unknown()` verbatim.
     Unknown(String),
     /// Only an explicit solver timeout.
@@ -174,10 +176,9 @@ fn solve(
 /// Runs one encoded `SmtQuery` and records elapsed time and metadata.
 pub fn run(query: &SmtQuery, expected: Expect, timeout: Duration) -> SolverOutcome {
     let start = Instant::now();
-    let logic = Some(query.logic.as_str()).filter(|l| !l.is_empty());
     let mut models = BTreeMap::new();
     let mut witness_error = None;
-    let verdict = solve(logic, &query.body, timeout, |solver| {
+    let verdict = solve_query(query, timeout, |solver| {
         match solver
             .get_model()
             .ok_or_else(|| format!("spec {}: Z3 returned sat without a model", query.spec))
@@ -199,6 +200,27 @@ pub fn run(query: &SmtQuery, expected: Expect, timeout: Duration) -> SolverOutco
         config: query.config,
         raw_smt: !query.raws.is_empty(),
         elapsed: start.elapsed(),
+    }
+}
+
+/// Solves the full query. Unsat premises prove anything, so an unsat candidate with
+/// assumptions is rechecked without its goal, within the same budget.
+fn solve_query(
+    query: &SmtQuery,
+    timeout: Duration,
+    on_sat: impl FnOnce(&z3::Solver) + Send + Sync,
+) -> Verdict {
+    let start = Instant::now();
+    let logic = Some(query.logic.as_str()).filter(|l| !l.is_empty());
+    let full = format!("{}\n{}", query.body, query.goal);
+    let verdict = solve(logic, &full, timeout, on_sat);
+    if verdict != Verdict::Unsat || query.assumptions.is_empty() {
+        return verdict;
+    }
+    match check_body(logic, &query.body, timeout.saturating_sub(start.elapsed())) {
+        Verdict::Sat => Verdict::Unsat,
+        Verdict::Unsat => Verdict::Vacuous,
+        other => other,
     }
 }
 
@@ -261,6 +283,33 @@ mod tests {
     use super::*;
 
     const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn rechecks_premises_for_unsat_candidates_with_assumptions() {
+        // Without assumptions the premises are not rechecked, so `false` stays unsat.
+        for (premise, goal, assumptions, verdict) in [
+            ("false", "true", vec![AssumptionId(0)], Verdict::Vacuous),
+            ("true", "false", vec![AssumptionId(0)], Verdict::Unsat),
+            ("true", "true", vec![AssumptionId(0)], Verdict::Sat),
+            ("false", "true", vec![], Verdict::Unsat),
+        ] {
+            let query = SmtQuery {
+                spec: "vacuity".into(),
+                logic: "ALL".into(),
+                body: format!("(assert {premise})"),
+                goal: format!("(assert {goal})"),
+                assumptions,
+                witnesses: vec![],
+                probes: vec![],
+                raws: vec![],
+                config: EncoderConfig {
+                    use_bounds: false,
+                    check_safety: true,
+                },
+            };
+            assert_eq!(run(&query, Expect::Unsat, TEST_TIMEOUT).verdict, verdict);
+        }
+    }
 
     #[test]
     fn split_strips_single_final_check_sat() {
@@ -384,7 +433,8 @@ mod tests {
             probes: vec![],
             spec: "swap_ok".into(),
             logic: "ALL".into(),
-            body: "(declare-const x Int) (assert (not (= x x)))".into(),
+            body: "(declare-const x Int)".into(),
+            goal: "(assert (not (= x x)))".into(),
             assumptions: vec![AssumptionId(1)],
             raws: vec![RawId(0)],
             config: EncoderConfig {
@@ -397,7 +447,7 @@ mod tests {
         assert!(outcome.raw_smt);
 
         let missing_witness = SmtQuery {
-            body: "(assert true)".into(),
+            goal: "(assert true)".into(),
             probes: vec![],
             ..ok_query
         };
@@ -409,7 +459,8 @@ mod tests {
         );
 
         let partial = SmtQuery {
-            body: "(declare-const h Bool) (assert (not h))".into(),
+            body: "(declare-const h Bool)".into(),
+            goal: "(assert (not h))".into(),
             probes: vec!["h".into()],
             witnesses: [0, 1]
                 .map(|i| smtenc::Witness {
@@ -430,7 +481,8 @@ mod tests {
             probes: vec![],
             spec: "bv_only".into(),
             logic: "QF_BV".into(),
-            body: "(declare-const x Int) (assert (> x 0))".into(),
+            body: "(declare-const x Int)".into(),
+            goal: "(assert (> x 0))".into(),
             assumptions: vec![],
             raws: vec![],
             config: EncoderConfig {

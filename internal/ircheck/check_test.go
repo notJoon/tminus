@@ -80,6 +80,7 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 		name   string
 		mutate func(d *lower.CoreDraft)
 	}{
+		{"stale_version", func(d *lower.CoreDraft) { d.Version = 3 }},
 		{"unknown_intrinsic", func(d *lower.CoreDraft) {
 			d.Funcs[1].Body[0] = ir.Call{Callee: ir.Callee{Kind: ir.CalleeIntrinsic, Name: "bits.RotateLeft64"}, Dsts: []ir.ValueID{0}}
 		}},

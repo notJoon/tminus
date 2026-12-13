@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "files": [
     {
       "path": "init.go"
@@ -47,6 +47,7 @@
     {
       "kind": "interface",
       "open": false,
+      "method_count": 0,
       "methods": null,
       "implementors": [
         8

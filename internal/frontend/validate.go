@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/notJoon/tminus/internal/ir"
 )
 
 var forbiddenSMTExprHeads = func() map[string]bool {
@@ -302,6 +304,14 @@ func validateSpec(vs *VerificationSpec) error {
 			}
 		}
 	}
+	expect := strings.ToLower(strings.TrimSpace(vs.Expect))
+	if expect == "" {
+		expect = "unsat"
+	}
+	if !ir.ValidExpect(expect) {
+		return fmt.Errorf("spec %s: invalid expect %q", vs.ID, vs.Expect)
+	}
+	vs.Expect = expect
 	switch vs.Outcome {
 	case "", "returns", "any", "panics":
 	default:

@@ -15,8 +15,26 @@ fn tminus_verify_cli_outputs_and_rejections() {
     let scratch = std::env::temp_dir().join(format!("tminus-verify-{pid}.json"));
     let json_out = std::env::temp_dir().join(format!("tminus-verify-report-{pid}.json"));
 
+    // v3 can omit the evaluation of a panic argument and interface method counts.
+    let mut stale: serde_json::Value = serde_json::from_str(QUOTIENT_GOLDEN).unwrap();
+    stale["version"] = 3.into();
+    stale["types"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "kind": "interface", "open": true, "methods": [], "implementors": []
+        }));
+    fs::write(&scratch, stale.to_string()).unwrap();
+    let rejected = Command::new(bin).arg(&scratch).output().unwrap();
+    assert_eq!(rejected.status.code(), Some(1));
+    let reason = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+        reason.contains("unsupported IR version 3") && reason.contains("tminus-lower"),
+        "{reason}"
+    );
+
     // Reject program with no specs.
-    let empty_prog = r#"{"version":3,"files":[],"types":[],"funcs":[{"name":"global_init","params":null,"results":null,"locals":null,"values":null,"labels":0,"body":null}],"globals":null,"global_init":0,"init_funcs":null,"specs":[]}"#;
+    let empty_prog = r#"{"version":4,"files":[],"types":[],"funcs":[{"name":"global_init","params":null,"results":null,"locals":null,"values":null,"labels":0,"body":null}],"globals":null,"global_init":0,"init_funcs":null,"specs":[]}"#;
     fs::write(&scratch, empty_prog).unwrap();
     let empty = Command::new(bin).arg(&scratch).output().unwrap();
     assert_eq!(empty.status.code(), Some(1));
@@ -35,7 +53,7 @@ fn tminus_verify_cli_outputs_and_rejections() {
     let types = cyclic["types"].as_array_mut().unwrap();
     let id = types.len();
     types.push(
-        serde_json::json!({"kind":"interface", "open":false, "methods":[], "implementors":[id]}),
+        serde_json::json!({"kind":"interface", "open":false, "method_count":0, "methods":[], "implementors":[id]}),
     );
     fs::write(&scratch, cyclic.to_string()).unwrap();
     let rejected = Command::new(bin).arg(&scratch).output().unwrap();
@@ -63,6 +81,51 @@ fn tminus_verify_cli_outputs_and_rejections() {
     assert!(
         String::from_utf8_lossy(&failed.stderr)
             .contains(&format!("Quotient_d3_is_4: solver: {reason}"))
+    );
+
+    // The first postcondition fails, but Z3 leaves the second probe quantified.
+    let suite = serde_json::json!({
+        "package_dir": root.join("testdata/quotient"),
+        "specs": [{
+            "id": "Undetermined",
+            "expect": "sat",
+            "postconditions": ["false", "(forall ((x Int)) (= (* x x) x))"]
+        }]
+    });
+    // Lower the suite in place: the spec file becomes the program file.
+    fs::write(&scratch, suite.to_string()).unwrap();
+    fs::write(&scratch, lower_spec(scratch.to_str().unwrap())).unwrap();
+    let failed = Command::new(bin)
+        .arg("--json")
+        .arg(&json_out)
+        .arg(&scratch)
+        .output()
+        .unwrap();
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(&json_out).unwrap()).unwrap();
+    assert_eq!(rows[0]["error"]["stage"], "witness");
+    assert_eq!(rows[0]["verdict"], "error");
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&failed.stdout).lines().any(|line| {
+        line.split_whitespace()
+            .eq(["Undetermined", "sat", "error", "fail"])
+    }));
+    // `expect: "error"` covers build failures only, so a witness failure still fails.
+    let lowered = fs::read_to_string(&scratch).unwrap();
+    fs::write(
+        &scratch,
+        lowered.replacen("\"expect\": \"sat\"", "\"expect\": \"error\"", 1),
+    )
+    .unwrap();
+    let still_failed = Command::new(bin).arg(&scratch).output().unwrap();
+    assert_eq!(still_failed.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&still_failed.stdout)
+            .lines()
+            .any(|line| {
+                line.split_whitespace()
+                    .eq(["Undetermined", "error", "error", "fail"])
+            })
     );
 
     // Fail with exit code 1 on verdict mismatch.
@@ -136,13 +199,17 @@ fn tminus_verify_cli_outputs_and_rejections() {
 }
 
 fn suite_report(suite: &str) -> (String, Vec<serde_json::Value>) {
+    spec_report(&format!("testdata/{suite}/{suite}.spec.json"))
+}
+
+fn spec_report(path: &str) -> (String, Vec<serde_json::Value>) {
     let scratch = std::env::temp_dir().join(format!(
-        "tminus-{suite}-{}-{:?}",
+        "tminus-report-{}-{:?}",
         std::process::id(),
         std::thread::current().id()
     ));
     fs::create_dir_all(&scratch).unwrap();
-    let lowered = lower_spec(&format!("testdata/{suite}/{suite}.spec.json"));
+    let lowered = lower_spec(path);
     fs::write(scratch.join("program.json"), lowered).unwrap();
     let run = Command::new(env!("CARGO_BIN_EXE_tminus-verify"))
         .args(["--json", "report.json", "program.json"])
@@ -150,8 +217,9 @@ fn suite_report(suite: &str) -> (String, Vec<serde_json::Value>) {
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&run.stdout);
-    assert!(
-        run.status.success(),
+    assert_eq!(
+        run.status.code(),
+        Some(0),
         "{text}\n{}",
         String::from_utf8_lossy(&run.stderr)
     );
@@ -160,6 +228,50 @@ fn suite_report(suite: &str) -> (String, Vec<serde_json::Value>) {
     fs::remove_dir_all(scratch).unwrap();
     (text.into_owned(), rows)
 }
+
+#[test]
+fn evaluates_panic_payload_before_panicking() {
+    let (_, rows) = spec_report("testdata/structs/panic_payload.spec.json");
+    let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    for id in ["PanicDivide_correct", "PanicBump_correct"] {
+        assert_eq!(row(id)["verdict"], "unsat", "{id}");
+    }
+    for (id, kind, name, value) in [
+        ("PanicDivide_wrong", "div_zero", "pre_x", "0"),
+        ("PanicBump_wrong", "postcondition", "post_m.Inner.X", "7"),
+    ] {
+        let result = row(id);
+        assert_eq!(result["verdict"], "sat", "{id}");
+        assert!(
+            result["obligations"].as_array().unwrap().iter().any(|ob| {
+                ob["included"] == true && ob["kind"] == kind && ob["model"][name] == value
+            }),
+            "{id}: {result}"
+        );
+    }
+}
+
+#[test]
+fn reports_whole_spec_vacuity() {
+    let (text, rows) = spec_report("testdata/boundaries/vacuity.spec.json");
+    let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    for (id, verdict) in [
+        ("Contradiction_pre", "vacuous"),
+        ("Contradiction_contract", "vacuous"),
+        ("Dead_branch_contract", "unsat"),
+        ("Plain_unsat", "unsat"),
+    ] {
+        assert_eq!(row(id)["verdict"], verdict, "{id}");
+        let noted = text
+            .lines()
+            .skip_while(|line| line.split_whitespace().next() != Some(id))
+            .skip(1)
+            .take_while(|line| line.starts_with("  "))
+            .any(|line| line == "  premises unsatisfiable");
+        assert_eq!(noted, verdict == "vacuous", "{id}");
+    }
+}
+
 #[test]
 fn reports_assumptions_only_at_executed_call_sites() {
     let (text, rows) = suite_report("boundaries");
@@ -228,6 +340,7 @@ fn reports_interface_summaries_and_recursion() {
         ("SummaryFree", "interface_summary", "Unknown.Fetch"),
         ("OverCap_wrong", "interface_summary", "Score.Score"),
         ("Walk_cut", "recursion_cutoff", "Leaf.Walk"),
+        ("Dispatch1_correct", "implementors", "Node"),
     ] {
         let row = rows.iter().find(|r| r["id"] == id).unwrap();
         assert_eq!(row["conditional"], true);
@@ -251,11 +364,63 @@ fn reports_interface_summaries_and_recursion() {
         .map(|row| row["id"].as_str().unwrap())
         .collect();
     assert_eq!(capped, ["OverCap_correct", "OverCap_wrong"]);
-    let closed = rows
+    let basic = rows.iter().find(|r| r["id"] == "Basic1True").unwrap();
+    assert_eq!(basic["assumptions"][0]["predicate"], "int, int64, string");
+}
+
+#[test]
+fn checks_open_membership_and_reachable_interface_payloads() {
+    let (_, rows) = spec_report("testdata/interfaces/membership.spec.json");
+    for row in rows {
+        assert_eq!(row["verdict"], row["expect"], "{}", row["id"]);
+        assert_eq!(row["conditional"], false, "{}", row["id"]);
+    }
+}
+
+#[test]
+fn reports_closed_interface_implementors() {
+    let (_, rows) = spec_report("testdata/interfaces/world.spec.json");
+    let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    for (id, verdict) in [("Narrow_unsat", "unsat"), ("Narrow_sat", "sat")] {
+        let r = row(id);
+        assert_eq!(r["verdict"], verdict);
+        assert_eq!(r["conditional"], true, "{id}");
+        assert_eq!(
+            r["assumptions"],
+            serde_json::json!([{
+                "kind": "implementors", "target": "Node", "predicate": "Low",
+                "location": format!("{id}:decls[0]")
+            }])
+        );
+    }
+    let concrete = row("Concrete_low");
+    assert_eq!(concrete["verdict"], "unsat");
+    assert_eq!(concrete["conditional"], false);
+    assert_eq!(concrete["assumptions"], serde_json::json!([]));
+
+    let assertion = row("Assert_score");
+    assert_eq!(assertion["conditional"], true);
+    assert_eq!(
+        assertion["assumptions"],
+        serde_json::json!([{
+            "kind": "implementors", "target": "Score", "predicate": "Low, High",
+            "location": "testdata/interfaces/interfaces.go:132:11"
+        }])
+    );
+
+    let (_, rows) = spec_report("testdata/interfaces/inferred.spec.json");
+    let symbolic = rows
         .iter()
-        .find(|r| r["id"] == "Dispatch1_correct")
+        .find(|r| r["id"] == "Inferred_symbolic")
         .unwrap();
-    assert_eq!(closed["conditional"], false);
+    assert_eq!(symbolic["conditional"], true);
+    assert_eq!(
+        symbolic["assumptions"],
+        serde_json::json!([{
+            "kind": "inferred_implementors", "target": "Node", "predicate": "*Low, Low",
+            "location": "Inferred_symbolic:decls[0]"
+        }])
+    );
 }
 
 #[test]
@@ -285,7 +450,10 @@ fn witness_suite_reports_applied_contracts_and_dependent_values() {
 #[test]
 fn failing_obligations_report_their_witness() {
     let (text, rows) = suite_report("quotient");
-    let model = &rows[1]["obligations"][1]["model"];
+    let post = &rows[1]["obligations"][1];
+    assert_eq!(post["kind"], "postcondition");
+    assert_eq!(post["spec"], "Quotient_d3_is_5:postconditions[0]");
+    let model = &post["model"];
     assert_eq!(model["pre_d"], "3");
     assert_eq!(model["post_r"], "4");
     assert!(text.contains("pre_d = 3"));
@@ -363,6 +531,23 @@ fn contract_without_a_result_binding_still_counts_as_applied() {
             .any(|a| a.predicate.as_deref() == Some("true")
                 && matches!(a.target, vcgen::CallTarget::Contract(target) if target == id))
     );
+}
+
+#[test]
+fn symbolic_interface_payload_rejects_nested_pointers() {
+    let (_, rows) = spec_report("testdata/interfaces/holder.spec.json");
+    let [holder, pointer] = rows.as_slice() else {
+        panic!("unexpected verification report: {rows:?}");
+    };
+    assert_eq!(holder["id"], "HolderZero_wrong");
+    assert_eq!(holder["verdict"], "error");
+    assert_eq!(holder["error"]["stage"], "vc");
+    let message = holder["error"]["message"].as_str().unwrap();
+    for detail in ["unsupported", "HolderZero_wrong:decls[0]", "Holder.P"] {
+        assert!(message.contains(detail), "{message}");
+    }
+    assert_eq!(pointer["id"], "LowPointer_can_be_non_nil");
+    assert_eq!(pointer["verdict"], "sat");
 }
 
 #[test]

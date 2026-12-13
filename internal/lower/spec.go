@@ -85,14 +85,6 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 		return fmt.Errorf("spec %s: postconditions must not be empty", spec.ID)
 	}
 
-	expect := strings.ToLower(strings.TrimSpace(spec.Expect))
-	if expect == "" {
-		expect = "unsat"
-	}
-	if expect != "unsat" && expect != "sat" {
-		return fmt.Errorf("spec %s: invalid expect %q", spec.ID, spec.Expect)
-	}
-
 	checkSafety := true
 	if spec.CheckSafety != nil {
 		checkSafety = *spec.CheckSafety
@@ -178,7 +170,7 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 		ID:          spec.ID,
 		Description: spec.Description,
 		Harness:     harnessID,
-		Expect:      expect,
+		Expect:      spec.Expect,
 		CheckSafety: checkSafety,
 		SkipInit:    spec.SkipInit,
 		LoopFuel:    loopFuel,

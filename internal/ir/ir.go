@@ -10,7 +10,7 @@
 package ir
 
 // Version is the JSON format version written to Program.Version.
-const Version = 3
+const Version = 4
 
 type (
 	ContractID int
@@ -35,6 +35,9 @@ type Program struct {
 	GlobalInit      FuncID       `json:"global_init"` // synthetic func running global initializers in init order
 	InitFuncs       []FuncID     `json:"init_funcs"`  // package init() funcs in execution order
 	Specs           []Spec       `json:"specs"`       // spec input order
+
+	// Go spellings lost during lowering, for reporting interface candidate sets.
+	TypeLabels map[TypeID]string `json:"type_labels,omitempty"`
 }
 
 type File struct {
@@ -78,12 +81,21 @@ type Spec struct {
 	ID             string                     `json:"id"` // VerificationSpec.ID
 	Description    string                     `json:"description"`
 	Harness        FuncID                     `json:"harness"`
-	Expect         string                     `json:"expect"` // "sat" or "unsat"
+	Expect         string                     `json:"expect"` // checked by ValidExpect
 	CheckSafety    bool                       `json:"check_safety"`
 	SkipInit       bool                       `json:"skip_init"`
 	LoopFuel       int                        `json:"loop_fuel"`
 	FuncLoopFuel   map[FuncID]int             `json:"func_loop_fuel"`
 	SMTDefs        []RawDef                   `json:"smt_defs"` // suite defs, then spec defs
+}
+
+// ValidExpect reports whether expect is an accepted spec expectation.
+func ValidExpect(expect string) bool {
+	switch expect {
+	case "sat", "unsat", "error", "vacuous":
+		return true
+	}
+	return false
 }
 
 // RawDef is a raw SMT `define-fun` or `define-sort` from a spec.

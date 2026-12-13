@@ -56,9 +56,7 @@ fn verify() -> Result<bool, Box<dyn std::error::Error>> {
     let mut rows = Vec::new();
     for path in paths {
         let raw = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
-        let program: Program =
-            serde_json::from_slice(&raw).map_err(|e| format!("parse {}: {e}", path.display()))?;
-        vcgen::validate(&program).map_err(|e| format!("{}: {e}", path.display()))?;
+        let program = vcgen::parse_program(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
         if program.specs.is_empty() {
             return Err(format!("{}: program contains no specs", path.display()).into());
         }
@@ -86,23 +84,28 @@ fn verify() -> Result<bool, Box<dyn std::error::Error>> {
         .max()
         .unwrap_or(7)
         .max("verdict".len());
+    let expect_w = results
+        .iter()
+        .map(|r| r.expect.len())
+        .max()
+        .unwrap_or(6)
+        .max("expect".len());
 
     println!(
-        "{:<spec_w$}  {:<6}  {:<verdict_w$}  pass/fail",
+        "{:<spec_w$}  {:<expect_w$}  {:<verdict_w$}  pass/fail",
         "spec", "expect", "verdict"
     );
     for (row, lines) in results.iter().zip(rows) {
         println!(
-            "{:<spec_w$}  {:<6}  {:<verdict_w$}  {}",
+            "{:<spec_w$}  {:<expect_w$}  {:<verdict_w$}  {}",
             row.id,
             row.expect,
             row.verdict,
-            if row.expect == row.verdict {
-                "pass"
-            } else {
-                "fail"
-            }
+            if passes(row) { "pass" } else { "fail" }
         );
+        if row.verdict == "vacuous" {
+            println!("  premises unsatisfiable");
+        }
         if row.conditional {
             println!("  {} under assumptions", row.verdict);
         }
@@ -128,7 +131,18 @@ fn verify() -> Result<bool, Box<dyn std::error::Error>> {
         }
     }
 
-    Ok(results.iter().all(|r| r.expect == r.verdict))
+    Ok(results.iter().all(passes))
+}
+
+/// `expect: "error"` means the spec could not be built, never that the solver or
+/// witness extraction failed on a query that was built.
+fn passes(row: &SpecResult) -> bool {
+    row.expect == row.verdict
+        && (row.verdict != "error"
+            || row
+                .error
+                .as_ref()
+                .is_some_and(|e| matches!(e.stage.as_str(), "vc" | "encode")))
 }
 
 fn verify_spec(
@@ -195,6 +209,7 @@ fn verify_spec(
                             message: reason,
                         });
                     } else if let Some(message) = outcome.witness_error {
+                        result.verdict = "error".into();
                         result.error = Some(BuildError {
                             stage: "witness".into(),
                             message,
@@ -215,6 +230,11 @@ fn verify_spec(
                         .map(|f| f.path.clone()),
                     line: span.map(|s| s.line),
                     col: span.map(|s| s.col),
+                    spec: ob
+                        .origin
+                        .spec
+                        .as_ref()
+                        .map(|s| format!("{}:{}", s.spec, s.field)),
                     model: models.remove(&ObligationId(i as u32)),
                     included: included.contains(&ObligationId(i as u32)),
                 };
@@ -277,6 +297,8 @@ fn expect_label(e: Expect) -> &'static str {
     match e {
         Expect::Sat => "sat",
         Expect::Unsat => "unsat",
+        Expect::Error => "error",
+        Expect::Vacuous => "vacuous",
     }
 }
 
@@ -284,6 +306,7 @@ fn verdict_label(v: &Verdict) -> String {
     match v {
         Verdict::Sat => "sat".into(),
         Verdict::Unsat => "unsat".into(),
+        Verdict::Vacuous => "vacuous".into(),
         Verdict::Timeout => "timeout".into(),
         Verdict::Unknown(r) => format!("unknown({r})"),
         Verdict::Error(_) => "error".into(),
