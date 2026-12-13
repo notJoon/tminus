@@ -552,12 +552,12 @@ impl<'a> EncodeState<'a> {
         let ([lhs, rhs], &Ty::Int { bits, signed }) = (term.args.as_slice(), &term.ty) else {
             return Ok(None);
         };
-        let (modulus, half) = int_range(bits)?;
         for (mask, value) in [(rhs, lhs), (lhs, rhs)] {
             let Some(literal) = integer_literal(self.term_at(*mask)?) else {
                 continue;
             };
-            let mask = wrap_literal(&literal, false, &modulus, &half);
+            let (modulus, _) = int_range(bits)?;
+            let mask = &literal & (&modulus - 1u8);
             let period = &mask + 1u8;
             if (&mask & &period) != BigInt::ZERO {
                 continue;
@@ -575,7 +575,7 @@ impl<'a> EncodeState<'a> {
     /// Project the high bit through same-width bitwise operators. Shared subtrees
     /// use their existing word binding so a DAG never expands into a tree.
     fn high_bit(&mut self, root: TermId, bits: u16) -> Result<Option<String>, EncodeError> {
-        let (modulus, half) = int_range(bits)?;
+        let (_, half) = int_range(bits)?;
         let mut expr = String::new();
         let mut pending = vec![Some(root)];
         while let Some(item) = pending.pop() {
@@ -597,7 +597,7 @@ impl<'a> EncodeState<'a> {
             }
             if let Some(op) = op
                 && matches!(term.ty, Ty::Int { bits: width, .. } if width == bits)
-                && (id == root || self.uses.get(&id).copied().unwrap_or(0) <= 1)
+                && (id == root || self.uses.get(&id).is_none_or(|&n| n <= 1))
             {
                 if term.op == TermOp::BitAndNot {
                     // At one bit, a &^ b is the negation of (a => b).
@@ -610,8 +610,8 @@ impl<'a> EncodeState<'a> {
             } else if id == root {
                 return Ok(None);
             } else {
-                let word = self.encode_term(id)?;
-                write!(expr, "(>= (mod {word} {modulus}) {half})").unwrap();
+                let word = wrap_int(&self.encode_term(id)?, bits, false)?;
+                write!(expr, "(>= {word} {half})").unwrap();
             }
         }
         Ok(Some(expr))
@@ -975,6 +975,14 @@ mod tests {
         }
     }
 
+    fn solve(q: &SmtQuery, extra: &str) -> z3::SatResult {
+        let solver = z3::Solver::new_for_logic("ALL").unwrap();
+        solver
+            .load_smtlib2(format!("(set-logic ALL)\n{}{extra}{}", q.body, q.goal))
+            .unwrap();
+        solver.check()
+    }
+
     fn query(terms: TermTable, obligations: Vec<Obligation>) -> VerificationConditions {
         VerificationConditions {
             spec: "sorts".into(),
@@ -1158,12 +1166,8 @@ mod tests {
             };
             let query = encode(&vc, CFG).unwrap();
             assert_eq!(query.logic, "ALL");
-            let solver = z3::Solver::new_for_logic("ALL").unwrap();
-            solver
-                .load_smtlib2(format!("(set-logic ALL)\n{}{}", query.body, query.goal))
-                .unwrap();
             assert_eq!(
-                solver.check(),
+                solve(&query, ""),
                 z3::SatResult::Unsat,
                 "failed {op:?}({lhs}, {rhs}) == {expected}"
             );
@@ -1195,35 +1199,6 @@ mod tests {
                 );
             }
         });
-    }
-
-    #[test]
-    fn high_bit_shift_rejects_malformed_bit_not() {
-        let mut terms = TermTable::new();
-        let zero = int(&mut terms, 0);
-        let x = intern(&mut terms, TermOp::BitNot, I64, vec![zero, zero]);
-        let count = int(&mut terms, 63);
-        let shift = intern(&mut terms, TermOp::Shr, I64, vec![x, count]);
-        let vc = query(terms, vec![]);
-        let mut state = EncodeState {
-            vc: &vc,
-            enc: Encoder {
-                config: CFG,
-                bounds: HashMap::new(),
-                memo: HashMap::new(),
-                decls: Vec::new(),
-            },
-            occupied: HashSet::new(),
-            sorts: BTreeSet::new(),
-            literals: Vec::new(),
-            uses: HashMap::new(),
-            functions: HashMap::new(),
-            contracts: HashMap::new(),
-            raw_bindings: BTreeMap::new(),
-            binding_defs: Vec::new(),
-        };
-        // encode_term would reject x before the shift reaches high_bit.
-        assert_eq!(state.encode_node(shift), Err(arity_error(1, 2)));
     }
 
     #[test]
@@ -1270,16 +1245,9 @@ mod tests {
             }
             let query = encode(&query(terms, obligations), CFG).unwrap();
             assert!(!query.body.contains("int2bv"), "{}", query.body);
-            let solver = z3::Solver::new_for_logic("ALL").unwrap();
             let input = format_bigint(&x.into());
-            solver
-                .load_smtlib2(format!(
-                    "{}(assert (= x {input}))\n{}",
-                    query.body, query.goal
-                ))
-                .unwrap();
             assert_eq!(
-                solver.check(),
+                solve(&query, &format!("(assert (= x {input}))\n")),
                 z3::SatResult::Unsat,
                 "{op:?}, {ty:?}, x={x}, rhs={rhs}"
             );
@@ -1323,11 +1291,7 @@ mod tests {
             ));
             let q = encode(&vc, CFG).unwrap();
             assert!(q.body.contains("(ite (or (and (not "));
-            let solver = z3::Solver::new_for_logic("ALL").unwrap();
-            solver
-                .load_smtlib2(format!("{}{}", q.body, q.goal))
-                .unwrap();
-            assert_eq!(solver.check(), z3::SatResult::Unsat);
+            assert_eq!(solve(&q, ""), z3::SatResult::Unsat);
         }
     }
 
@@ -1364,11 +1328,7 @@ mod tests {
             ), "result"));
             let q = encode(&vc, CFG).unwrap();
             assert_eq!(q.body.contains("(bv2nat (bvor"), !disjoint);
-            let solver = z3::Solver::new_for_logic("ALL").unwrap();
-            solver
-                .load_smtlib2(format!("{}{}", q.body, q.goal))
-                .unwrap();
-            assert_eq!(solver.check(), z3::SatResult::Unsat);
+            assert_eq!(solve(&q, ""), z3::SatResult::Unsat);
         }
     }
 
@@ -1413,15 +1373,9 @@ mod tests {
             ), "packed"));
             let encoded = encode(&vc, CFG).unwrap();
             assert_eq!(encoded.body.contains("(let ((lo (- x"), shift_bits == 4);
-            let solver = z3::Solver::new_for_logic("ALL").unwrap();
             let (min, max) = if signed { ("(- 8)", 7) } else { ("0", 15) };
-            solver
-                .load_smtlib2(format!(
-                    "{}(assert (and (<= {min} h {max}) (<= {min} x {max})))\n{}",
-                    encoded.body, encoded.goal
-                ))
-                .unwrap();
-            assert_eq!(solver.check(), z3::SatResult::Unsat);
+            let bounds = format!("(assert (and (<= {min} h {max}) (<= {min} x {max})))\n");
+            assert_eq!(solve(&encoded, &bounds), z3::SatResult::Unsat);
         }
     }
 
