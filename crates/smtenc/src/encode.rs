@@ -563,6 +563,45 @@ impl<'a> EncodeState<'a> {
         Ok(None)
     }
 
+    /// Project the high bit through same-width bitwise operators. Shared subtrees
+    /// use their existing word binding so a DAG never expands into a tree.
+    fn high_bit(&mut self, root: TermId, bits: u16) -> Result<Option<String>, EncodeError> {
+        let (modulus, half) = int_range(bits)?;
+        let mut expr = String::new();
+        let mut pending = vec![Some(root)];
+        while let Some(item) = pending.pop() {
+            let Some(id) = item else {
+                expr.push(')');
+                continue;
+            };
+            let term = self.term_at(id)?;
+            let op = match term.op {
+                TermOp::BitAnd => Some("and"),
+                TermOp::BitOr => Some("or"),
+                TermOp::BitXor => Some("xor"),
+                TermOp::BitNot => Some("not"),
+                _ => None,
+            };
+            if id != root {
+                expr.push(' ');
+            }
+            if let Some(op) = op
+                && matches!(term.ty, Ty::Int { bits: width, .. } if width == bits)
+                && (id == root || self.uses.get(&id).copied().unwrap_or(0) <= 1)
+            {
+                write!(expr, "({op}").unwrap();
+                pending.push(None);
+                pending.extend(term.args.iter().rev().copied().map(Some));
+            } else if id == root {
+                return Ok(None);
+            } else {
+                let word = self.encode_term(id)?;
+                write!(expr, "(>= (mod {word} {modulus}) {half})").unwrap();
+            }
+        }
+        Ok(Some(expr))
+    }
+
     fn constant_shift(&mut self, term: &Term) -> Result<Option<String>, EncodeError> {
         let ([lhs, rhs], &Ty::Int { bits, signed }) = (term.args.as_slice(), &term.ty) else {
             return Ok(None);
@@ -570,6 +609,14 @@ impl<'a> EncodeState<'a> {
         let Some(shift) = shift_count(self.term_at(*rhs)?, bits) else {
             return Ok(None);
         };
+        if term.op == TermOp::Shr
+            && bits > 1
+            && shift == bits - 1
+            && let Some(high) = self.high_bit(*lhs, bits)?
+        {
+            let set = if signed { "(- 1)" } else { "1" };
+            return Ok(Some(format!("(ite {high} {set} 0)")));
+        }
         let value = self.encode_term(*lhs)?;
         let expr = if shift == 0 {
             wrap_int(&value, bits, signed)?
@@ -1192,6 +1239,51 @@ mod tests {
                 z3::SatResult::Unsat,
                 "{op:?}, {ty:?}, x={x}, rhs={rhs}"
             );
+        }
+    }
+
+    #[test]
+    fn high_bit_of_bitwise_expression_matches_bitvectors() {
+        for (signed, xor_width) in [(false, 4), (true, 4), (false, 3)] {
+            let mut terms = TermTable::new();
+            let word = Ty::Int { bits: 4, signed };
+            let [x, y, z] = ["x", "y", "z"]
+                .map(|name| intern(&mut terms, TermOp::Var(name.into()), word.clone(), vec![]));
+            let not_x = intern(&mut terms, TermOp::BitNot, word.clone(), vec![x]);
+            let left = intern(&mut terms, TermOp::BitAnd, word.clone(), vec![not_x, y]);
+            let xor_ty = Ty::Int {
+                bits: xor_width,
+                signed: false,
+            };
+            let xor = intern(&mut terms, TermOp::BitXor, xor_ty, vec![x, y]);
+            let right = intern(&mut terms, TermOp::BitAnd, word.clone(), vec![xor, z]);
+            let merged = intern(&mut terms, TermOp::BitOr, word.clone(), vec![left, right]);
+            let shift = int(&mut terms, 3);
+            let high = intern(&mut terms, TermOp::Shr, word, vec![merged, shift]);
+            let pred = intern(&mut terms, TermOp::Raw(RawId(0)), Ty::Bool, vec![high]);
+            let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+            let mut vc = query(terms, vec![post(guard, pred)]);
+            let xor = if xor_width == 4 {
+                "(bvxor a b)"
+            } else {
+                "(bvand (bvxor a b) #x7)"
+            };
+            let set = if signed { "(- 1)" } else { "1" };
+            vc.raws.push(raw(
+                &format!(
+                    "(let ((a ((_ int2bv 4) x)) (b ((_ int2bv 4) y)) (c ((_ int2bv 4) z)))
+                    (let ((v (bvor (bvand (bvnot a) b) (bvand {xor} c))))
+                        (= result (ite (= ((_ extract 3 3) v) #b1) {set} 0))))"
+                ),
+                "result",
+            ));
+            let q = encode(&vc, CFG).unwrap();
+            assert!(q.body.contains("(ite (or (and (not "));
+            let solver = z3::Solver::new_for_logic("ALL").unwrap();
+            solver
+                .load_smtlib2(format!("{}{}", q.body, q.goal))
+                .unwrap();
+            assert_eq!(solver.check(), z3::SatResult::Unsat);
         }
     }
 
