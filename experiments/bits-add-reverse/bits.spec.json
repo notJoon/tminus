@@ -1,0 +1,36 @@
+{
+  "suite_name": "math/bits.Add64 and ReverseBytes16",
+  "package_dir": "${GNO_DIR}/src/math/bits",
+  "specs": [
+    {
+      "id": "Add64_exact",
+      "decls": [{"name":"x","type":"uint64"},{"name":"y","type":"uint64"},{"name":"c","type":"uint64"}],
+      "preconditions": ["(<= pre_c 1)"],
+      "steps": [{"call":"Add64","args":["x","y","c"],"returns":["sum","carry"]}],
+      "postconditions": ["(= (+ post_sum (* 18446744073709551616 post_carry)) (+ pre_x pre_y pre_c))"],
+      "expect": "unsat"
+    },
+    {
+      "id": "Add64_no_carry_wrong",
+      "decls": [{"name":"x","type":"uint64"},{"name":"y","type":"uint64"},{"name":"c","type":"uint64"}],
+      "preconditions": ["(<= pre_c 1)"],
+      "steps": [{"call":"Add64","args":["x","y","c"],"returns":["sum","carry"]}],
+      "postconditions": ["(= post_carry 0)"],
+      "expect": "sat"
+    },
+    {
+      "id": "ReverseBytes16_exact",
+      "decls": [{"name":"x","type":"uint16"}],
+      "steps": [{"call":"ReverseBytes16","args":["x"],"returns":["z"]}],
+      "postconditions": ["(= post_z (+ (* (mod pre_x 256) 256) (div pre_x 256)))"],
+      "expect": "unsat"
+    },
+    {
+      "id": "ReverseBytes16_identity_wrong",
+      "decls": [{"name":"x","type":"uint16"}],
+      "steps": [{"call":"ReverseBytes16","args":["x"],"returns":["z"]}],
+      "postconditions": ["(= post_z pre_x)"],
+      "expect": "sat"
+    }
+  ]
+}
