@@ -43,7 +43,7 @@ GNO_DIR="$(go env GOROOT)" go run ./cmd/tminus-lower -spec experiments/utf16/sca
 "$CARGO_TARGET_DIR/release/tminus-verify" --timeout 3 --json /tmp/utf16.report.json /tmp/utf16.ir.json
 ```
 
-The spec comes from `experiment/unicode-utf16` at `ca38b20`. The IR SHA-256
+The spec is `experiments/utf16/scalars.spec.json` in this repository. The IR SHA-256
 was `e1cb2c93ed2e04d01acd07a59dfa4bda676a2d0ca6fe785975b80523659fb777`.
 The baseline CLI exits 1 when the expected `unsat` times out. For each repository
 suite, lower `testdata/<suite>/<suite>.spec.json` and run both binaries with
