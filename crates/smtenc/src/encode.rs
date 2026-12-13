@@ -584,12 +584,12 @@ impl<'a> EncodeState<'a> {
                 continue;
             };
             let term = self.term_at(id)?;
-            let op = match term.op {
-                TermOp::BitAnd => Some("and"),
-                TermOp::BitOr => Some("or"),
-                TermOp::BitXor => Some("xor"),
-                TermOp::BitAndNot => Some("=>"),
-                TermOp::BitNot => Some("not"),
+            let op = match (&term.op, term.args.len()) {
+                (TermOp::BitAnd, 2) => Some("and"),
+                (TermOp::BitOr, 2) => Some("or"),
+                (TermOp::BitXor, 2) => Some("xor"),
+                (TermOp::BitAndNot, 2) => Some("=>"),
+                (TermOp::BitNot, 1) => Some("not"),
                 _ => None,
             };
             if id != root {
@@ -1195,6 +1195,35 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn high_bit_shift_rejects_malformed_bit_not() {
+        let mut terms = TermTable::new();
+        let zero = int(&mut terms, 0);
+        let x = intern(&mut terms, TermOp::BitNot, I64, vec![zero, zero]);
+        let count = int(&mut terms, 63);
+        let shift = intern(&mut terms, TermOp::Shr, I64, vec![x, count]);
+        let vc = query(terms, vec![]);
+        let mut state = EncodeState {
+            vc: &vc,
+            enc: Encoder {
+                config: CFG,
+                bounds: HashMap::new(),
+                memo: HashMap::new(),
+                decls: Vec::new(),
+            },
+            occupied: HashSet::new(),
+            sorts: BTreeSet::new(),
+            literals: Vec::new(),
+            uses: HashMap::new(),
+            functions: HashMap::new(),
+            contracts: HashMap::new(),
+            raw_bindings: BTreeMap::new(),
+            binding_defs: Vec::new(),
+        };
+        // encode_term would reject x before the shift reaches high_bit.
+        assert_eq!(state.encode_node(shift), Err(arity_error(1, 2)));
     }
 
     #[test]
