@@ -6,8 +6,9 @@ package frontend
 type SuiteSpec struct {
 	Implementors map[string][]string `json:"implementors,omitempty"`
 	sourceRoot   string
+	stdlib       bool
 	SuiteName    string             `json:"suite_name"`
-	PackageDir   string             `json:"package_dir"` // supports `${GNO_DIR}` expansion
+	PackageDir   string             `json:"package_dir"` // relative to the spec, or rooted at ${GOROOT} or ${GNO_DIR}
 	Files        []string           `json:"files,omitempty"`
 	SMTDefs      []string           `json:"smt_defs,omitempty"` // prepended to every spec's SMTDefs
 	Specs        []VerificationSpec `json:"specs"`

@@ -418,6 +418,9 @@ impl<'a> EncodeState<'a> {
                     format!("(mod {a} {b})")
                 }
             }
+            TermOp::BitOr if let Some(expr) = self.shifted_digit_or(term)? => expr,
+            TermOp::BitAnd if let Some(expr) = self.constant_mask(term)? => expr,
+            TermOp::Shl | TermOp::Shr if let Some(expr) = self.constant_shift(term)? => expr,
             TermOp::BitAnd
             | TermOp::BitOr
             | TermOp::BitXor
@@ -430,29 +433,7 @@ impl<'a> EncodeState<'a> {
                         "bit operation requires integer".into(),
                     ));
                 };
-                let op = match term.op {
-                    TermOp::BitAnd | TermOp::BitAndNot => "bvand",
-                    TermOp::BitOr => "bvor",
-                    TermOp::BitXor => "bvxor",
-                    TermOp::Shl => "bvshl",
-                    _ if signed => "bvashr",
-                    _ => "bvlshr",
-                };
-                let count = if matches!(term.op, TermOp::Shl | TermOp::Shr) {
-                    format!("(ite (>= {b} {bits}) {bits} {b})")
-                } else {
-                    b
-                };
-                let mut rhs = format!("((_ int2bv {bits}) {count})");
-                if term.op == TermOp::BitAndNot {
-                    rhs = format!("(bvnot {rhs})");
-                }
-                let natural = format!("(bv2nat ({op} ((_ int2bv {bits}) {a}) {rhs}))");
-                if signed {
-                    wrap_for_type(natural, &term.ty)?
-                } else {
-                    natural
-                }
+                word_bit_op(&term.op, &a, &b, bits, signed)?
             }
             TermOp::BitNot => {
                 let [v] = self.encode_fixed(&term.args)?;
@@ -519,6 +500,154 @@ impl<'a> EncodeState<'a> {
         };
         self.enc.memo.insert((id, Repr::Natural), expr);
         Ok(())
+    }
+
+    fn shifted_digit_or(&mut self, term: &Term) -> Result<Option<String>, EncodeError> {
+        let ([a, b], &Ty::Int { bits, signed }) = (term.args.as_slice(), &term.ty) else {
+            return Ok(None);
+        };
+        for (hi, lo) in [(*a, *b), (*b, *a)] {
+            let shift = self.term_at(hi)?;
+            let low = self.term_at(lo)?;
+            if shift.op != TermOp::Shl || shift.ty != term.ty || low.ty != term.ty {
+                continue;
+            }
+            let [_, k] = shift.args.as_slice() else {
+                continue;
+            };
+            let Some(k) = shift_count(self.term_at(*k)?, bits).filter(|k| (1..bits).contains(k))
+            else {
+                continue;
+            };
+            if !signed
+                && low.op == TermOp::Shr
+                && let [_, r] = low.args.as_slice()
+                && shift_count(self.term_at(*r)?, bits).is_some_and(|r| r >= bits - k)
+            {
+                // The logical right shift occupies at most the k bits cleared by the left shift.
+                let hi = self.encode_term(hi)?;
+                let lo = self.encode_term(lo)?;
+                return Ok(Some(format!("(+ {hi} {lo})")));
+            }
+            let (TermOp::Sub, [x, base]) = (&low.op, low.args.as_slice()) else {
+                continue;
+            };
+            let Some(base) = integer_literal(self.term_at(*base)?) else {
+                continue;
+            };
+            let limit = format_bigint(&(&base + (BigInt::from(1u8) << k)));
+            let base = format_bigint(&base);
+            let x = self.encode_term(*x)?;
+            let hi = self.encode_term(hi)?;
+            let fallback = word_bit_op(&TermOp::BitOr, "hi", "lo", bits, signed)?;
+            // In this interval x-base fits in the k zero low bits of the shifted word.
+            return Ok(Some(format!(
+                "(let ((hi {hi}) (x {x})) (let ((lo (- x {base}))) (ite (and (<= {base} x) (< x {limit})) (+ hi lo) {fallback})))"
+            )));
+        }
+        Ok(None)
+    }
+
+    fn constant_mask(&mut self, term: &Term) -> Result<Option<String>, EncodeError> {
+        let ([lhs, rhs], &Ty::Int { bits, signed }) = (term.args.as_slice(), &term.ty) else {
+            return Ok(None);
+        };
+        for (mask, value) in [(rhs, lhs), (lhs, rhs)] {
+            let Some(literal) = integer_literal(self.term_at(*mask)?) else {
+                continue;
+            };
+            let (modulus, _) = int_range(bits)?;
+            let mask = &literal & (&modulus - 1u8);
+            let period = &mask + 1u8;
+            if (&mask & &period) != BigInt::ZERO {
+                continue;
+            }
+            let value = self.encode_term(*value)?;
+            return Ok(Some(if signed && period == modulus {
+                wrap_int(&value, bits, true)?
+            } else {
+                format!("(mod {value} {period})")
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Project the high bit through same-width bitwise operators. Shared subtrees
+    /// use their existing word binding so a DAG never expands into a tree.
+    fn high_bit(&mut self, root: TermId, bits: u16) -> Result<Option<String>, EncodeError> {
+        let (_, half) = int_range(bits)?;
+        let mut expr = String::new();
+        let mut pending = vec![Some(root)];
+        while let Some(item) = pending.pop() {
+            let Some(id) = item else {
+                expr.push(')');
+                continue;
+            };
+            let term = self.term_at(id)?;
+            let op = match (&term.op, term.args.len()) {
+                (TermOp::BitAnd, 2) => Some("and"),
+                (TermOp::BitOr, 2) => Some("or"),
+                (TermOp::BitXor, 2) => Some("xor"),
+                (TermOp::BitAndNot, 2) => Some("=>"),
+                (TermOp::BitNot, 1) => Some("not"),
+                _ => None,
+            };
+            if id != root {
+                expr.push(' ');
+            }
+            if let Some(op) = op
+                && matches!(term.ty, Ty::Int { bits: width, .. } if width == bits)
+                && (id == root || self.uses.get(&id).is_none_or(|&n| n <= 1))
+            {
+                if term.op == TermOp::BitAndNot {
+                    // At one bit, a &^ b is the negation of (a => b).
+                    expr.push_str("(not ");
+                    pending.push(None);
+                }
+                write!(expr, "({op}").unwrap();
+                pending.push(None);
+                pending.extend(term.args.iter().rev().copied().map(Some));
+            } else if id == root {
+                return Ok(None);
+            } else {
+                let word = wrap_int(&self.encode_term(id)?, bits, false)?;
+                write!(expr, "(>= {word} {half})").unwrap();
+            }
+        }
+        Ok(Some(expr))
+    }
+
+    fn constant_shift(&mut self, term: &Term) -> Result<Option<String>, EncodeError> {
+        let ([lhs, rhs], &Ty::Int { bits, signed }) = (term.args.as_slice(), &term.ty) else {
+            return Ok(None);
+        };
+        let Some(shift) = shift_count(self.term_at(*rhs)?, bits) else {
+            return Ok(None);
+        };
+        if term.op == TermOp::Shr
+            && bits > 1
+            && shift == bits - 1
+            && let Some(high) = self.high_bit(*lhs, bits)?
+        {
+            let set = if signed { "(- 1)" } else { "1" };
+            return Ok(Some(format!("(ite {high} {set} 0)")));
+        }
+        let value = self.encode_term(*lhs)?;
+        let expr = if shift == 0 {
+            wrap_int(&value, bits, signed)?
+        } else if shift == bits && (term.op == TermOp::Shl || !signed) {
+            format!("(mod {value} 1)")
+        } else {
+            let factor = BigInt::from(1u8) << shift;
+            if term.op == TermOp::Shl {
+                wrap_int(&format!("(* {value} {factor})"), bits, signed)?
+            } else {
+                // SMT div rounds down, including for a negative signed word.
+                let word = wrap_int(&value, bits, signed)?;
+                format!("(div {word} {factor})")
+            }
+        };
+        Ok(Some(expr))
     }
 
     fn encode_var(&mut self, name: &str, ty: &Ty) -> Result<String, EncodeError> {
@@ -669,22 +798,76 @@ fn int_range(bits: u16) -> Result<(BigInt, BigInt), EncodeError> {
     term::int_range(bits).ok_or_else(|| EncodeError::InvalidVc("zero-width integer type".into()))
 }
 
+/// The Int value of a literal after its own type's conversion.
+fn integer_literal(term: &Term) -> Option<BigInt> {
+    let TermOp::Int(n) = &term.op else {
+        return None;
+    };
+    match term.ty {
+        Ty::MathInt => Some(n.clone()),
+        Ty::Int { bits, signed } => {
+            let (modulus, half) = term::int_range(bits)?;
+            Some(wrap_literal(n, signed, &modulus, &half))
+        }
+        _ => None,
+    }
+}
+
+/// The value of `n` converted to the integer type with the given range.
+fn wrap_literal(n: &BigInt, signed: bool, modulus: &BigInt, half: &BigInt) -> BigInt {
+    let value = n & (modulus - 1u8);
+    if signed && value >= *half {
+        value - modulus
+    } else {
+        value
+    }
+}
+
+/// A literal shift count clamped to `bits`, or None for a negative or non-literal count.
+fn shift_count(term: &Term, bits: u16) -> Option<u16> {
+    let count = integer_literal(term)?;
+    (count.sign() != Sign::Minus).then(|| u16::try_from(&count).unwrap_or(u16::MAX).min(bits))
+}
+
+/// The bit-vector encoding of a word operation on two Int operands.
+fn word_bit_op(
+    op: &TermOp,
+    a: &str,
+    b: &str,
+    bits: u16,
+    signed: bool,
+) -> Result<String, EncodeError> {
+    let name = match op {
+        TermOp::BitAnd | TermOp::BitAndNot => "bvand",
+        TermOp::BitOr => "bvor",
+        TermOp::BitXor => "bvxor",
+        TermOp::Shl => "bvshl",
+        _ if signed => "bvashr",
+        _ => "bvlshr",
+    };
+    let count = if matches!(op, TermOp::Shl | TermOp::Shr) {
+        format!("(ite (>= {b} {bits}) {bits} {b})")
+    } else {
+        b.to_owned()
+    };
+    let mut rhs = format!("((_ int2bv {bits}) {count})");
+    if *op == TermOp::BitAndNot {
+        rhs = format!("(bvnot {rhs})");
+    }
+    let natural = format!("(bv2nat ({name} ((_ int2bv {bits}) {a}) {rhs}))");
+    if signed {
+        wrap_int(&natural, bits, true)
+    } else {
+        Ok(natural)
+    }
+}
+
 fn encode_int_literal(n: &BigInt, ty: &Ty) -> Result<String, EncodeError> {
     match ty {
         Ty::MathInt => Ok(format_bigint(n)),
         Ty::Int { bits, signed } => {
             let (modulus, half) = int_range(*bits)?;
-            let in_range = if *signed {
-                *n >= -&half && *n < half
-            } else {
-                *n >= BigInt::ZERO && *n < modulus
-            };
-            let lit = format_bigint(n);
-            if in_range {
-                Ok(lit)
-            } else {
-                wrap_int(&lit, *bits, *signed)
-            }
+            Ok(format_bigint(&wrap_literal(n, *signed, &modulus, &half)))
         }
         other => Err(EncodeError::InvalidVc(format!(
             "int literal has non-int type {other:?}"
@@ -790,6 +973,14 @@ mod tests {
             }],
             origin: dummy_origin(),
         }
+    }
+
+    fn solve(q: &SmtQuery, extra: &str) -> z3::SatResult {
+        let solver = z3::Solver::new_for_logic("ALL").unwrap();
+        solver
+            .load_smtlib2(format!("(set-logic ALL)\n{}{extra}{}", q.body, q.goal))
+            .unwrap();
+        solver.check()
     }
 
     fn query(terms: TermTable, obligations: Vec<Obligation>) -> VerificationConditions {
@@ -975,16 +1166,234 @@ mod tests {
             };
             let query = encode(&vc, CFG).unwrap();
             assert_eq!(query.logic, "ALL");
-            let solver = z3::Solver::new_for_logic("ALL").unwrap();
-            solver
-                .load_smtlib2(format!("(set-logic ALL)\n{}{}", query.body, query.goal))
-                .unwrap();
             assert_eq!(
-                solver.check(),
+                solve(&query, ""),
                 z3::SatResult::Unsat,
                 "failed {op:?}({lhs}, {rhs}) == {expected}"
             );
         }
+    }
+
+    #[test]
+    fn zero_bit_results_preserve_operand_sort_checks() {
+        let mut cfg = z3::Config::new();
+        cfg.set_param_value("smtlib2_compliant", "true");
+        z3::with_z3_config(&cfg, || {
+            for (op, count) in [(TermOp::BitAnd, 0), (TermOp::Shl, 8), (TermOp::Shr, 9)] {
+                let mut terms = TermTable::new();
+                let bad = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+                let rhs = int(&mut terms, count);
+                let ty = Ty::Int {
+                    signed: false,
+                    bits: 8,
+                };
+                let result = intern(&mut terms, op, ty, vec![bad, rhs]);
+                let zero = int(&mut terms, 0);
+                let equals = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![result, zero]);
+                let query = encode(&query(terms, vec![post(bad, equals)]), CFG).unwrap();
+                let solver = z3::Solver::new_for_logic("ALL").unwrap();
+                assert!(
+                    solver
+                        .load_smtlib2(format!("(set-logic ALL)\n{}{}", query.body, query.goal))
+                        .is_err()
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn constant_bit_ops_match_fixed_width_words() {
+        use TermOp::{BitAnd, Shl, Shr};
+        let u8_ty = Ty::Int {
+            bits: 8,
+            signed: false,
+        };
+        // The variable has no range assumption: bit operations must narrow it on input.
+        for (op, bits, signed, x, rhs, rhs_ty, want) in [
+            (Shl, 8, false, 0x181i128, 1i128, Ty::MathInt, 2i128),
+            (Shl, 8, true, 0x7f, 1, Ty::MathInt, -2),
+            (Shl, 8, true, 0xff, 0, Ty::MathInt, -1),
+            (Shl, 8, false, 1, 8, Ty::MathInt, 0),
+            (Shl, 64, false, 1, 1 << 100, Ty::MathInt, 0),
+            (Shr, 8, true, 0xfd, 1, Ty::MathInt, -2),
+            (Shr, 8, true, -129, 7, Ty::MathInt, 0),
+            (Shr, 8, true, 0x80, 1 << 100, Ty::MathInt, -1),
+            (Shr, 8, false, -1, 0, Ty::MathInt, 255),
+            (Shr, 64, false, -1, 63, Ty::MathInt, 1),
+            (Shr, 64, false, -1, 64, Ty::MathInt, 0),
+            (Shr, 8, false, 0xfe, 257, u8_ty.clone(), 127),
+            (BitAnd, 8, true, -34, 15, Ty::MathInt, 14),
+            (BitAnd, 8, true, 0xff, -1, Ty::MathInt, -1),
+            (BitAnd, 64, false, -1, -1, u8_ty, 255),
+            (BitAnd, 64, false, -1, 0, Ty::MathInt, 0),
+        ] {
+            let ty = Ty::Int { bits, signed };
+            let mut terms = TermTable::new();
+            let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+            let value = intern(&mut terms, TermOp::Var("x".into()), ty.clone(), vec![]);
+            let constant = intern(&mut terms, TermOp::Int(rhs.into()), rhs_ty, vec![]);
+            let want = intern(&mut terms, TermOp::Int(want.into()), ty.clone(), vec![]);
+            let mut orders = vec![vec![value, constant]];
+            if op == BitAnd {
+                orders.push(vec![constant, value]);
+            }
+            let mut obligations = Vec::new();
+            for args in orders {
+                let result = intern(&mut terms, op.clone(), ty.clone(), args);
+                let equals = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![result, want]);
+                obligations.push(post(guard, equals));
+            }
+            let query = encode(&query(terms, obligations), CFG).unwrap();
+            assert!(!query.body.contains("int2bv"), "{}", query.body);
+            let input = format_bigint(&x.into());
+            assert_eq!(
+                solve(&query, &format!("(assert (= x {input}))\n")),
+                z3::SatResult::Unsat,
+                "{op:?}, {ty:?}, x={x}, rhs={rhs}"
+            );
+        }
+    }
+
+    #[test]
+    fn high_bit_of_bitwise_expression_matches_bitvectors() {
+        for (signed, xor_width) in [(false, 4), (true, 4), (false, 3)] {
+            let mut terms = TermTable::new();
+            let word = Ty::Int { bits: 4, signed };
+            let [x, y, z] = ["x", "y", "z"]
+                .map(|name| intern(&mut terms, TermOp::Var(name.into()), word.clone(), vec![]));
+            let not_x = intern(&mut terms, TermOp::BitNot, word.clone(), vec![x]);
+            let left = intern(&mut terms, TermOp::BitAnd, word.clone(), vec![not_x, y]);
+            let xor_ty = Ty::Int {
+                bits: xor_width,
+                signed: false,
+            };
+            let xor = intern(&mut terms, TermOp::BitXor, xor_ty, vec![x, y]);
+            let right = intern(&mut terms, TermOp::BitAndNot, word.clone(), vec![xor, z]);
+            let merged = intern(&mut terms, TermOp::BitOr, word.clone(), vec![left, right]);
+            let shift = int(&mut terms, 3);
+            let high = intern(&mut terms, TermOp::Shr, word, vec![merged, shift]);
+            let pred = intern(&mut terms, TermOp::Raw(RawId(0)), Ty::Bool, vec![high]);
+            let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+            let mut vc = query(terms, vec![post(guard, pred)]);
+            let xor = if xor_width == 4 {
+                "(bvxor a b)"
+            } else {
+                "(bvand (bvxor a b) #x7)"
+            };
+            let set = if signed { "(- 1)" } else { "1" };
+            vc.raws.push(raw(
+                &format!(
+                    "(let ((a ((_ int2bv 4) x)) (b ((_ int2bv 4) y)) (c ((_ int2bv 4) z)))
+                    (let ((v (bvor (bvand (bvnot a) b) (bvand {xor} (bvnot c)))))
+                        (= result (ite (= ((_ extract 3 3) v) #b1) {set} 0))))"
+                ),
+                "result",
+            ));
+            let q = encode(&vc, CFG).unwrap();
+            assert!(q.body.contains("(ite (or (and (not "));
+            assert_eq!(solve(&q, ""), z3::SatResult::Unsat);
+        }
+    }
+
+    #[test]
+    fn or_of_shifted_words_matches_bitvectors() {
+        for (left, right, signed, swap, disjoint) in [
+            (2, 2, false, false, true),
+            (3, 2, false, true, true),
+            (1, 2, false, false, false), // one bit overlaps
+            (2, 2, true, true, false),   // arithmetic shift may sign-extend
+        ] {
+            let mut terms = TermTable::new();
+            let ty = Ty::Int { bits: 4, signed };
+            let [x, y] =
+                ["x", "y"].map(|n| intern(&mut terms, TermOp::Var(n.into()), ty.clone(), vec![]));
+            let k = int(&mut terms, left);
+            let r = int(&mut terms, right);
+            let hi = intern(&mut terms, TermOp::Shl, ty.clone(), vec![x, k]);
+            let lo = intern(&mut terms, TermOp::Shr, ty.clone(), vec![y, r]);
+            let args = if swap { vec![lo, hi] } else { vec![hi, lo] };
+            let result = intern(&mut terms, TermOp::BitOr, ty, args);
+            let pred = intern(&mut terms, TermOp::Raw(RawId(0)), Ty::Bool, vec![result]);
+            let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+            let mut vc = query(terms, vec![post(guard, pred)]);
+            let shr = if signed { "bvashr" } else { "bvlshr" };
+            let want = if signed {
+                "(ite (< u 8) u (- u 16))"
+            } else {
+                "u"
+            };
+            vc.raws.push(raw(&format!(
+                "(let ((v (bvor (bvshl ((_ int2bv 4) x) (_ bv{left} 4)) ({shr} ((_ int2bv 4) y) (_ bv{right} 4)))))
+                    (let ((u (bv2nat v))) (= result {want})))"
+            ), "result"));
+            let q = encode(&vc, CFG).unwrap();
+            assert_eq!(q.body.contains("(bv2nat (bvor"), !disjoint);
+            assert_eq!(solve(&q, ""), z3::SatResult::Unsat);
+        }
+    }
+
+    #[test]
+    fn shifted_digit_or_agrees_with_word_or_for_all_four_bit_inputs() {
+        for (signed, base, swap, shift_bits) in [
+            (true, -3, false, 4),
+            (true, 7, true, 4),
+            (false, 14, true, 4),
+            (true, 7, false, 8),
+        ] {
+            let mut terms = TermTable::new();
+            let word = Ty::Int { bits: 4, signed };
+            let shift_word = Ty::Int {
+                bits: shift_bits,
+                signed,
+            };
+            let h = intern(
+                &mut terms,
+                TermOp::Var("h".into()),
+                shift_word.clone(),
+                vec![],
+            );
+            let x = intern(&mut terms, TermOp::Var("x".into()), word.clone(), vec![]);
+            let k = int(&mut terms, 2);
+            let bias = int(&mut terms, base);
+            let hi = intern(&mut terms, TermOp::Shl, shift_word, vec![h, k]);
+            let lo = intern(&mut terms, TermOp::Sub, word.clone(), vec![x, bias]);
+            let args = if swap { vec![lo, hi] } else { vec![hi, lo] };
+            let packed = intern(&mut terms, TermOp::BitOr, word, args);
+            let pred = intern(&mut terms, TermOp::Raw(RawId(0)), Ty::Bool, vec![packed]);
+            let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+            let mut vc = query(terms, vec![post(guard, pred)]);
+            let bias = format_bigint(&base.into());
+            let expected = if signed {
+                "(ite (< u 8) u (- u 16))"
+            } else {
+                "u"
+            };
+            vc.raws.push(raw(&format!(
+                "(let ((u (bv2nat (bvor (bvshl ((_ int2bv 4) h) #x2) (bvsub ((_ int2bv 4) x) ((_ int2bv 4) {bias})))))) (= packed {expected}))"
+            ), "packed"));
+            let encoded = encode(&vc, CFG).unwrap();
+            assert_eq!(encoded.body.contains("(let ((lo (- x"), shift_bits == 4);
+            let (min, max) = if signed { ("(- 8)", 7) } else { ("0", 15) };
+            let bounds = format!("(assert (and (<= {min} h {max}) (<= {min} x {max})))\n");
+            assert_eq!(solve(&encoded, &bounds), z3::SatResult::Unsat);
+        }
+    }
+
+    #[test]
+    fn nested_shifted_digits_encode_the_previous_value_once() {
+        let mut terms = TermTable::new();
+        let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+        let x = intern(&mut terms, TermOp::Var("x".into()), I64, vec![]);
+        let one = int(&mut terms, 1);
+        let hi = intern(&mut terms, TermOp::Shl, I64, vec![x, one]);
+        let mut value = x;
+        for _ in 0..12 {
+            let lo = intern(&mut terms, TermOp::Sub, I64, vec![value, one]);
+            value = intern(&mut terms, TermOp::BitOr, I64, vec![hi, lo]);
+        }
+        let pred = intern(&mut terms, TermOp::Eq, Ty::Bool, vec![value, one]);
+        let encoded = encode(&query(terms, vec![post(guard, pred)]), CFG).unwrap();
+        assert_eq!(encoded.body.matches("(let ((lo (- x").count(), 12);
     }
 
     #[test]
