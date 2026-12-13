@@ -1,6 +1,6 @@
 {
   "suite_name": "math/bits.Sub32",
-  "package_dir": "${GNO_DIR}/src/math/bits",
+  "package_dir": "${GOROOT}/src/math/bits",
   "specs": [
     {
       "id": "Sub32_exact",

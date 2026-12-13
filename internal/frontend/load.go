@@ -51,7 +51,18 @@ func ReadSuiteSpec(path string) (*SuiteSpec, error) {
 		return nil, fmt.Errorf("parse spec %s: trailing JSON content", path)
 	}
 
-	if strings.Contains(suite.PackageDir, "${GNO_DIR}") {
+	if strings.HasPrefix(suite.PackageDir, "${GOROOT}/") || suite.PackageDir == "${GOROOT}" {
+		out, err := exec.Command("go", "env", "GOROOT").Output()
+		if err != nil {
+			return &suite, fmt.Errorf("spec %s: go env GOROOT: %w", path, err)
+		}
+		suite.stdlib = true
+		suite.sourceRoot = strings.TrimSpace(string(out))
+		if !filepath.IsAbs(suite.sourceRoot) {
+			return &suite, fmt.Errorf("spec %s: go env GOROOT returned invalid root %q", path, suite.sourceRoot)
+		}
+		suite.PackageDir = filepath.Join(suite.sourceRoot, strings.TrimPrefix(suite.PackageDir, "${GOROOT}"))
+	} else if strings.Contains(suite.PackageDir, "${GNO_DIR}") {
 		gnoDir := os.Getenv("GNO_DIR")
 		if gnoDir == "" {
 			return &suite, fmt.Errorf("spec %s references ${GNO_DIR} with empty GNO_DIR", path)
@@ -73,15 +84,15 @@ func ReadSuiteSpec(path string) (*SuiteSpec, error) {
 
 // LoadPackage records source paths relative to the root used by the suite.
 func (s *SuiteSpec) LoadPackage() (*TypedPackage, error) {
-	return load(s.PackageDir, s.Files, s.sourceRoot)
+	return load(s.PackageDir, s.Files, s.sourceRoot, s.stdlib)
 }
 
 // Load parses and type-checks the listed Go source files inside dir.
 func Load(dir string, files []string) (*TypedPackage, error) {
-	return load(dir, files, "")
+	return load(dir, files, "", false)
 }
 
-func load(dir string, files []string, root string) (*TypedPackage, error) {
+func load(dir string, files []string, root string, stdlib bool) (*TypedPackage, error) {
 	names := files
 	if len(names) == 0 {
 		entries, err := os.ReadDir(dir)
@@ -144,7 +155,11 @@ func load(dir string, files []string, root string) (*TypedPackage, error) {
 		Implicits:  make(map[ast.Node]types.Object),
 		Selections: make(map[*ast.SelectorExpr]*types.Selection),
 	}
-	exports, err := importExports(dir, parsed)
+	var goRoot string
+	if stdlib {
+		goRoot = root
+	}
+	exports, err := importExports(dir, parsed, goRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +191,7 @@ type exportInfo struct {
 	Error      *struct{ Err string }
 }
 
-func importExports(dir string, files []*ast.File) (map[string]exportInfo, error) {
+func importExports(dir string, files []*ast.File, goRoot string) (map[string]exportInfo, error) {
 	var paths []string
 	for _, file := range files {
 		for _, imp := range file.Imports {
@@ -195,9 +210,16 @@ func importExports(dir string, files []*ast.File) (map[string]exportInfo, error)
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
 	args := append([]string{"list", "-mod=readonly", "-e", "-export", "-json=ImportPath,Export,Error", "--"}, paths...)
-	cmd := exec.Command("go", args...)
+	goBin := "go"
+	env := os.Environ()
+	if goRoot != "" {
+		// Read export data with the same toolchain that supplied the sources.
+		goBin = filepath.Join(goRoot, "bin", "go")
+		env = append(env, "GOROOT="+goRoot)
+	}
+	cmd := exec.Command(goBin, args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local")
+	cmd.Env = append(env, "GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -242,9 +264,7 @@ func moduleRoot(dir string) (string, error) {
 	}
 }
 
-// sourceRelPath names a source file relative to the source root (GNO_DIR or the
-// Go module), so recorded paths do not depend on the working directory and
-// never hold absolute paths.
+// sourceRelPath records paths relative to the suite root or Go module.
 func sourceRelPath(root, path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {

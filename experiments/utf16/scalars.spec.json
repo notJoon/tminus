@@ -1,6 +1,6 @@
 {
   "suite_name": "UTF-16 scalar API contracts",
-  "package_dir": "${GNO_DIR}/src/unicode/utf16",
+  "package_dir": "${GOROOT}/src/unicode/utf16",
   "specs": [
     {
       "id": "IsSurrogate_range",

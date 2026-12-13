@@ -131,6 +131,25 @@ func TestLoadSuiteSpecRejectsInvalidSuites(t *testing.T) {
 	}
 }
 
+func TestStandardLibraryPackageDir(t *testing.T) {
+	t.Setenv("GNO_DIR", "")
+	path := filepath.Join(t.TempDir(), "stdlib.spec.json")
+	if err := os.WriteFile(path, []byte(`{"package_dir":"${GOROOT}/src/unicode/utf16"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	suite, err := ReadSuiteSpec(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := suite.LoadPackage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := pkg.Fset.File(pkg.Files[0].Pos()).Name(); !strings.HasPrefix(got, "src/unicode/utf16/") {
+		t.Fatalf("unexpected source path %q", got)
+	}
+}
+
 func TestLoadRecordsModuleRelativePaths(t *testing.T) {
 	rel := filepath.Join("..", "..", "testdata", "exchange")
 	abs, err := filepath.Abs(rel)

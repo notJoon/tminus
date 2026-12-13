@@ -54,7 +54,7 @@ Lower once with Go 1.27.0 from the candidate checkout. Build the release CLI
 at each revision in separate Cargo target directories and use the same IR.
 
 ```sh
-GNO_DIR="$(go env GOROOT)" go run ./cmd/tminus-lower \
+go run ./cmd/tminus-lower \
   -spec experiments/bits-add-reverse/bits.spec.json > /tmp/bits-add-reverse.ir.json
 cargo build --locked --release --bin tminus-verify
 "${CARGO_TARGET_DIR:-target}/release/tminus-verify" \

@@ -56,7 +56,7 @@ From the candidate checkout, lower the [spec](sub32.spec.json) once with Go
 directory and pass the same IR file to each binary.
 
 ```sh
-GNO_DIR="$(go env GOROOT)" go run ./cmd/tminus-lower \
+go run ./cmd/tminus-lower \
   -spec experiments/sub32/sub32.spec.json > /tmp/sub32.ir.json
 cargo build --locked --release --bin tminus-verify
 "${CARGO_TARGET_DIR:-target}/release/tminus-verify" \

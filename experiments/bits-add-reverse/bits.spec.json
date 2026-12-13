@@ -1,6 +1,6 @@
 {
   "suite_name": "math/bits.Add64 and ReverseBytes16",
-  "package_dir": "${GNO_DIR}/src/math/bits",
+  "package_dir": "${GOROOT}/src/math/bits",
   "specs": [
     {
       "id": "Add64_exact",
