@@ -398,6 +398,13 @@ func (fb *funcBuilder) switchCases(block *ast.BlockStmt, testCase func(ast.Expr)
 		if err != nil {
 			return err
 		}
+		// A returning case cannot reach the next test. Keep such switch tables flat.
+		if len(c.Body) == 1 {
+			if _, returns := c.Body[0].(*ast.ReturnStmt); returns {
+				fb.emitIf(c, match, body, nil)
+				return chain(i + 1)
+			}
+		}
 		next, err := fb.capture(func() error { return chain(i + 1) })
 		if err != nil {
 			return err

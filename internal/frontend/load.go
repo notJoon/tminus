@@ -209,14 +209,16 @@ func importExports(dir string, files []*ast.File, goRoot string) (map[string]exp
 	}
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
-	args := append([]string{"list", "-mod=readonly", "-e", "-export", "-json=ImportPath,Export,Error", "--"}, paths...)
+	mod := "-mod=readonly"
 	goBin := "go"
 	env := os.Environ()
 	if goRoot != "" {
 		// Read export data with the same toolchain that supplied the sources.
+		mod = "-mod=vendor"
 		goBin = filepath.Join(goRoot, "bin", "go")
 		env = append(env, "GOROOT="+goRoot)
 	}
+	args := append([]string{"list", mod, "-e", "-export", "-json=ImportPath,Export,Error", "--"}, paths...)
 	cmd := exec.Command(goBin, args...)
 	cmd.Dir = dir
 	cmd.Env = append(env, "GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local")

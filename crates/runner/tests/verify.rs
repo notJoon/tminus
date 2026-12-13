@@ -486,6 +486,19 @@ fn lower_spec(spec: &str) -> Vec<u8> {
 }
 
 #[test]
+fn net_http_status_suite_lowers_to_parseable_ir() {
+    let program =
+        vcgen::parse_program(&lower_spec("experiments/net-http/status.spec.json")).unwrap();
+    assert!(program.funcs.iter().any(|f| f.name == "StatusText"));
+    assert!(
+        program
+            .funcs
+            .iter()
+            .any(|f| f.name == "bodyAllowedForStatus")
+    );
+}
+
+#[test]
 fn abstract_pointer_error_uses_the_source_call_and_unused_contract_is_an_error() {
     let mut p: Program =
         serde_json::from_slice(&lower_spec("testdata/witness/diagnostics.spec.json")).unwrap();
