@@ -456,15 +456,7 @@ impl<'a> Executor<'a> {
                 origin,
             } => self.exec_call(func, frame, dsts, callee, args, origin, active),
 
-            Stmt::Choose {
-                origin,
-                dst,
-                max_cap,
-                input,
-            } => {
-                if *max_cap != 0 {
-                    return unsupported!("Choose max_cap for slices");
-                }
+            Stmt::Choose { origin, dst, input } => {
                 let id = func.value_ty(*dst)?;
                 if frame.func != self.spec.harness
                     && (input.is_some() || !matches!(self.program.underlying(id)?, Type::Bool))

@@ -35,8 +35,6 @@ func run(args []string, stdout, stderr io.Writer) error {
 	scan := flags.String("scan", "", "package directory to scan for safety violations")
 	harness := flags.String("harness", "", "package directory containing Go harnesses")
 	id := flags.String("spec-id", "", "select one verification spec")
-	keep := flags.Bool("keep-going", false, "record each spec independently")
-	out := flags.String("out", "", "empty output directory for -keep-going")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -49,9 +47,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 			modes++
 		}
 	}
-	// Positional arguments belong to -coverage, -keep-going and -out to -spec, and -spec-id to -spec, -scan and -harness.
-	if modes != 1 || (flags.NArg() > 0) != *coverage || (*keep || *out != "") && *specPath == "" || *id != "" && (*coverage || *discover != "") {
-		return errors.New("usage: tminus-lower -spec <spec.json> [-spec-id <id>] [-keep-going -out <dir>] | -harness <dir> [-spec-id VerifyXxx] | -scan <dir> [-spec-id <function>] | -discover <pattern> | -coverage <dir>...")
+	// Positional arguments belong to -coverage, and -spec-id to -spec, -scan and -harness.
+	if modes != 1 || (flags.NArg() > 0) != *coverage || *id != "" && (*coverage || *discover != "") {
+		return errors.New("usage: tminus-lower -spec <spec.json> [-spec-id <id>] | -harness <dir> [-spec-id VerifyXxx] | -scan <dir> [-spec-id <function>] | -discover <pattern> | -coverage <dir>...")
 	}
 	switch {
 	case *coverage:
@@ -78,20 +76,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		return nil
 	}
-	load := frontend.LoadSuiteSpec
-	if *keep {
-		if *out == "" {
-			return errors.New("-keep-going requires -out")
-		}
-		load = frontend.ReadSuiteSpec
-	} else if *out != "" {
-		return errors.New("-out requires -keep-going")
-	}
-	suite, loadErr := load(*specPath)
-	if loadErr != nil && (!*keep || suite == nil) {
-		return loadErr
-	}
-	if err := frontend.ValidateSuiteIDs(suite); err != nil {
+	suite, err := frontend.LoadSuiteSpec(*specPath)
+	if err != nil {
 		return err
 	}
 	if *id != "" {
@@ -100,9 +86,6 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("unknown spec id %q", *id)
 		}
 		suite.Specs = suite.Specs[i : i+1]
-	}
-	if *keep {
-		return lowerEach(suite, *specPath, *out, loadErr)
 	}
 	pkg, err := suite.LoadPackage()
 	if err != nil {

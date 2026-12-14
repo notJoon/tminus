@@ -55,9 +55,6 @@ mkdir -p target
 cargo run -q --release -p runner --bin tminus -- --timeout 10 "$usage_path"
 """
 
-[tasks.migrate]
-run = "python3 scripts/migrate.py"
-
 [tasks.mutate]
 usage = 'arg "<suite>"'
 run = 'python3 scripts/mutate.py "$usage_suite"'

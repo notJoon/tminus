@@ -122,9 +122,8 @@ type Assert struct {
 // Choose binds an unconstrained value of type Values[Dst] (spec decls).
 type Choose struct {
 	Origin
-	Input  string  `json:"input,omitempty"`
-	Dst    ValueID `json:"dst"`
-	MaxCap int     `json:"max_cap,omitempty"` // slices only
+	Input string  `json:"input,omitempty"`
+	Dst   ValueID `json:"dst"`
 }
 
 // Raw is a raw SMT expression from a spec. Binds name the SMT symbols it

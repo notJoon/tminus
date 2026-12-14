@@ -17,7 +17,7 @@ fn verifies_uint_not_and_matches_source_obligations() {
     ]) {
         assert_eq!(spec.id, name);
         let vc = generate(&program, spec).unwrap();
-        // go2smt-baseline/pr6608_uint256/results.json records four indexed reads and four writes.
+        // The source performs four indexed reads and four writes.
         let mut counts = [0, 0];
         for ob in &vc.obligations {
             let i = match ob.kind {

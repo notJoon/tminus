@@ -168,9 +168,6 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 		{"out_of_range_value_def", func(d *ir.Program) {
 			d.Funcs[2].Body[0] = ir.Choose{Origin: ir.Origin{Stmt: 0}, Dst: 99}
 		}},
-		{"choose_nonzero_max_cap_on_int", func(d *ir.Program) {
-			d.Funcs[2].Body[0] = ir.Choose{Origin: ir.Origin{Stmt: 0}, Dst: 0, MaxCap: 4}
-		}},
 		{"call_arity_mismatch", func(d *ir.Program) {
 			d.Funcs[2].Body[5] = ir.Call{
 				Origin: ir.Origin{Stmt: 5},

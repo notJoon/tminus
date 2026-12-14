@@ -333,7 +333,7 @@ stmts! {
     Trap => "trap" { trap: TrapKind, cond: Operand },
     Assume => "assume" { cond: Operand },
     Assert => "assert" { #[serde(default)] locals: Vec<LocalId>, cond: Operand },
-    Choose => "choose" { input: Option<String>, dst: ValueId, #[serde(default)] max_cap: u32 },
+    Choose => "choose" { input: Option<String>, dst: ValueId },
     Raw => "raw" {
         dst: ValueId,
         text: String,

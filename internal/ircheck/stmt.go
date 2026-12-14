@@ -537,9 +537,6 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 				return fmt.Errorf("unsupported choose destination TypeID %d", dstTy)
 			}
 		}
-		if s.MaxCap != 0 {
-			return fmt.Errorf("choose max_cap %d is only valid for slices", s.MaxCap)
-		}
 		return nil
 	case ir.Raw:
 		if err := checkSpan(fc.prog, s.Span); err != nil {

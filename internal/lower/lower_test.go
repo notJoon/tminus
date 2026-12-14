@@ -207,14 +207,6 @@ func TestLowerRejectsUnsupportedSpecFeatures(t *testing.T) {
 			},
 			want: "steps[0]",
 		},
-		{
-			name: "set_array_slot",
-			spec: frontend.VerificationSpec{
-				ID:    "bad_slot",
-				Steps: []frontend.CallStep{{SetArraySlot: "xs", SlotIndex: "0", SlotValue: "1"}},
-			},
-			want: "steps[0]",
-		},
 	}
 
 	for _, tc := range cases {
