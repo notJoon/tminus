@@ -252,8 +252,21 @@ func (s *selector) resolveOpaques(spec *frontend.VerificationSpec) (map[types.Ob
 	return opaque, nil
 }
 
-// Track seen declarations per spec so a skip_init spec does not suppress
-// package init functions for a later spec that touches the same global.
+// specSelector tracks per-spec reachable declarations so a skip_init spec does not
+// suppress package init functions for a later spec that touches the same global.
+type specSelector struct {
+	*selector
+	spec         *frontend.VerificationSpec
+	selected     specSelection
+	opaque       map[types.Object]bool
+	marked       map[*types.Func]bool
+	seen         map[types.Object]bool
+	calls        map[*ast.SelectorExpr]*types.Selection
+	pendingTypes []types.Type
+	byGlobal     map[types.Object][]types.Object
+	err          error
+}
+
 func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*types.TypeName) error {
 	selected, err := selectPredicates(spec)
 	if err != nil {
@@ -267,169 +280,21 @@ func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*
 		return err
 	}
 
-	marked := map[*types.Func]bool{}
-	markContract := func(f *types.Func) {
-		if predicates := selected.contracts[f.Origin()]; len(predicates) > 0 && !marked[f] {
-			for _, p := range predicates {
-				markContractFields(s.sel.fields, f, p.Symbols)
-			}
-			marked[f] = true
-		}
-	}
-
-	var (
-		pendingTypes []types.Type
-		byGlobal     map[types.Object][]types.Object
-		seen         = map[types.Object]bool{}
-		calls        = map[*ast.SelectorExpr]*types.Selection{}
-		inspectErr   error
-		visit        func(types.Object)
-		live, folded syntaxVisitor
-	)
-	mergeTypes := func() {
-		s.sel.worlds.candidates = append(s.sel.worlds.candidates, pendingTypes...)
-		pendingTypes = pendingTypes[:0]
-	}
-	inspect := func(node ast.Node) {
-		if node != nil {
-			ast.Walk(live, node)
-		}
-	}
-	// Folded operands contribute operators and constant dependencies, but
-	// their types and unevaluated calls do not enter the interface world.
-	checkOps := func(n ast.Node) bool {
-		if inspectErr == nil {
-			inspectErr = checkNodeOps(s.pkg, n)
-		}
-		return inspectErr == nil
-	}
-	folded = func(n ast.Node) ast.Visitor {
-		if !checkOps(n) {
-			return nil
-		}
-		if id, ok := n.(*ast.Ident); ok {
-			if c, ok := s.pkg.Info.Uses[id].(*types.Const); ok {
-				visit(c)
-			}
-		}
-		return folded
-	}
-	info := s.pkg.Info
-	live = func(n ast.Node) ast.Visitor {
-		if !checkOps(n) {
-			return nil
-		}
-		if e, ok := n.(ast.Expr); ok {
-			s.recordType(info.TypeOf(e))
-			if tv := info.Types[e]; tv.Value != nil {
-				if id, ok := e.(*ast.Ident); ok {
-					visit(info.Uses[id])
-				}
-				if t, ok := tv.Type.(interface{ Obj() *types.TypeName }); ok {
-					visit(t.Obj())
-				}
-				return folded
-			}
-		}
-		switch n := n.(type) {
-		case *ast.StructType:
-			return nil
-		case *ast.IfStmt:
-			if v := info.Types[n.Cond].Value; v != nil {
-				inspect(n.Init)
-				ast.Walk(folded, n.Cond)
-				if constant.BoolVal(v) {
-					inspect(n.Body)
-				} else {
-					inspect(n.Else)
-				}
-				return nil
-			}
-		case *ast.CallExpr:
-			if t, ok := types.Unalias(info.TypeOf(n.Fun)).(*types.Named); ok && !info.Types[n.Fun].IsType() {
-				if _, ok := t.Underlying().(*types.Signature); ok {
-					inspectErr = fmt.Errorf("%s: call through %s is unsupported: function values model equality only", s.pkg.Fset.PositionFor(n.Pos(), false), t)
-					return nil
-				}
-			}
-			if f, _ := calleeFunc(info, n.Fun); f != nil && len(spec.Contracts) > 0 {
-				markContract(f)
-			}
-		case *ast.Ident:
-			visit(info.Uses[n])
-		case *ast.SelectorExpr:
-			if sel := info.Selections[n]; sel != nil {
-				if _, ok := sel.Recv().Underlying().(*types.Interface); ok && sel.Kind() == types.MethodVal {
-					calls[n] = sel
-					s.sel.methods.selectMethod(sel, n)
-				}
-				path := sel.Index()
-				if sel.Kind() != types.FieldVal {
-					path = path[:len(path)-1]
-				}
-				s.sel.fields.mark(sel.Recv(), path)
-				visit(sel.Obj())
-			}
-		}
-		return live
-	}
-	visit = func(obj types.Object) {
-		if f, ok := obj.(*types.Func); ok {
-			obj = f.Origin()
-		}
-		node, ok := s.sel.nodes[obj]
-		if !ok || seen[obj] {
-			return
-		}
-		seen[obj] = true
-		if _, ok := obj.(*types.Const); ok {
-			ast.Walk(folded, node)
-			return
-		}
-		if !s.all[obj] {
-			s.all[obj] = true
-			if n, ok := obj.(*types.TypeName); ok && !n.IsAlias() && !types.IsInterface(n.Type()) {
-				pendingTypes = append(pendingTypes, n.Type())
-			}
-		}
-		if decl, ok := node.(*ast.FuncDecl); ok {
-			if decl.Type.TypeParams != nil {
-				inspectErr = fmt.Errorf("%s: unsupported generic declaration %s", s.pkg.Fset.PositionFor(decl.Pos(), false), decl.Name)
-				return
-			}
-			if opaque[obj] {
-				inspect(decl.Type)
-				if decl.Recv != nil {
-					inspect(decl.Recv)
-				}
-				return
-			}
-			s.sel.bodies[obj] = true
-		}
-		if _, typeDecl := node.(*ast.TypeSpec); !typeDecl {
-			inspect(node)
-		}
-		if init := s.initializers[obj]; init != nil {
-			for _, v := range init.Lhs {
-				visit(v)
-			}
-			inspect(init.Rhs)
-		}
-		if _, ok := obj.(*types.Var); ok && !spec.SkipInit {
-			if byGlobal == nil {
-				byGlobal = initDependencies(s.pkg, s.sel.nodes, s.initFuncs, opaque)
-			}
-			for _, f := range byGlobal[obj] {
-				visit(f)
-			}
-		}
+	ss := &specSelector{
+		selector: s,
+		spec:     spec,
+		selected: selected,
+		opaque:   opaque,
+		marked:   map[*types.Func]bool{},
+		seen:     map[types.Object]bool{},
+		calls:    map[*ast.SelectorExpr]*types.Selection{},
 	}
 
 	for _, name := range explicitNames {
-		visit(name)
+		ss.visit(name)
 	}
 	decls := make(map[string]types.Type, len(spec.Decls))
-	selected.declTypes = make([]types.Type, len(spec.Decls))
+	ss.selected.declTypes = make([]types.Type, len(spec.Decls))
 	labels := []string{"pre", "post"}
 	for _, step := range spec.Steps {
 		if step.Snapshot != "" {
@@ -443,26 +308,26 @@ func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*
 		}
 		s.recordType(t)
 		decls[d.Name] = t
-		selected.declTypes[i] = t
+		ss.selected.declTypes[i] = t
 		for _, label := range labels {
-			if selected.symbols[label+"_"+d.Name] {
+			if ss.selected.symbols[label+"_"+d.Name] {
 				s.sel.fields.whole(t)
 			}
 		}
 		for _, name := range names {
-			visit(name)
+			ss.visit(name)
 		}
 	}
 
 	resolve := func(path, field string) error {
-		if _, ok := selected.paths[path]; ok {
+		if _, ok := ss.selected.paths[path]; ok {
 			return nil
 		}
 		p, err := resolvePath(s.pkg, decls, s.sel.fields, path)
 		if err != nil {
 			return fmt.Errorf("spec %s %s: %w", spec.ID, field, err)
 		}
-		selected.paths[path] = p
+		ss.selected.paths[path] = p
 		return nil
 	}
 	for i, p := range spec.Observe {
@@ -470,7 +335,7 @@ func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*
 			return err
 		}
 	}
-	selected.stepCallees = make([]*types.Func, len(spec.Steps))
+	ss.selected.stepCallees = make([]*types.Func, len(spec.Steps))
 	for i, step := range spec.Steps {
 		if step.SetField != "" {
 			if err := validateSupportedStep(spec.ID, i, &step); err != nil {
@@ -487,45 +352,200 @@ func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*
 		if f == nil || s.sel.nodes[f] == nil {
 			return fmt.Errorf("spec %s steps[%d]: unknown function %q", spec.ID, i, step.Call)
 		}
-		selected.stepCallees[i] = f
+		ss.selected.stepCallees[i] = f
 		sig := f.Type().(*types.Signature)
-		markContract(f)
+		ss.markContract(f)
 		for j, name := range step.Returns {
-			if j < sig.Results().Len() && selected.symbols["post_"+name] {
+			if j < sig.Results().Len() && ss.selected.symbols["post_"+name] {
 				s.sel.fields.whole(sig.Results().At(j).Type())
 			}
 		}
-		visit(f)
+		ss.visit(f)
 	}
-	if inspectErr != nil {
-		return inspectErr
+	if ss.err != nil {
+		return ss.err
 	}
-	s.sel.specs = append(s.sel.specs, selected)
-	mergeTypes()
-	if len(calls) > 0 {
-		s.expand = append(s.expand, func() (bool, error) {
-			count := len(seen)
-			for _, sel := range calls {
-				world, _ := s.sel.worlds.implementors(sel.Recv())
-				if open, _ := worldPolicy(world); open {
-					continue
-				}
-				for _, t := range world {
-					method, indices, _ := types.LookupFieldOrMethod(t, false, sel.Obj().Pkg(), sel.Obj().Name())
-					if method == nil {
-						return false, fmt.Errorf("missing method %s on %s", sel.Obj().Name(), t)
-					}
-					s.sel.fields.mark(t, indices[:len(indices)-1])
-					f := method.(*types.Func)
-					markContract(f)
-					visit(f)
-				}
-			}
-			mergeTypes()
-			return len(seen) > count, inspectErr
-		})
+	s.sel.specs = append(s.sel.specs, ss.selected)
+	ss.mergeTypes()
+	if len(ss.calls) > 0 {
+		s.expand = append(s.expand, ss.expandCalls)
 	}
 	return nil
+}
+
+func (ss *specSelector) markContract(f *types.Func) {
+	if predicates := ss.selected.contracts[f.Origin()]; len(predicates) > 0 && !ss.marked[f] {
+		for _, p := range predicates {
+			markContractFields(ss.sel.fields, f, p.Symbols)
+		}
+		ss.marked[f] = true
+	}
+}
+
+func (ss *specSelector) mergeTypes() {
+	ss.sel.worlds.candidates = append(ss.sel.worlds.candidates, ss.pendingTypes...)
+	ss.pendingTypes = ss.pendingTypes[:0]
+}
+
+func (ss *specSelector) checkOps(n ast.Node) bool {
+	if ss.err == nil {
+		ss.err = checkNodeOps(ss.pkg, n)
+	}
+	return ss.err == nil
+}
+
+func (ss *specSelector) inspect(node ast.Node) {
+	if node != nil {
+		ast.Walk(syntaxVisitor(ss.visitLive), node)
+	}
+}
+
+// Folded operands contribute operators and constant dependencies, but
+// their types and unevaluated calls do not enter the interface world.
+func (ss *specSelector) visitFolded(n ast.Node) ast.Visitor {
+	if !ss.checkOps(n) {
+		return nil
+	}
+	if id, ok := n.(*ast.Ident); ok {
+		if c, ok := ss.pkg.Info.Uses[id].(*types.Const); ok {
+			ss.visit(c)
+		}
+	}
+	return syntaxVisitor(ss.visitFolded)
+}
+
+func (ss *specSelector) visitLive(n ast.Node) ast.Visitor {
+	if !ss.checkOps(n) {
+		return nil
+	}
+	info := ss.pkg.Info
+	if e, ok := n.(ast.Expr); ok {
+		ss.recordType(info.TypeOf(e))
+		if tv := info.Types[e]; tv.Value != nil {
+			if id, ok := e.(*ast.Ident); ok {
+				ss.visit(info.Uses[id])
+			}
+			if t, ok := tv.Type.(interface{ Obj() *types.TypeName }); ok {
+				ss.visit(t.Obj())
+			}
+			return syntaxVisitor(ss.visitFolded)
+		}
+	}
+	switch n := n.(type) {
+	case *ast.StructType:
+		return nil
+	case *ast.IfStmt:
+		if v := info.Types[n.Cond].Value; v != nil {
+			ss.inspect(n.Init)
+			ast.Walk(syntaxVisitor(ss.visitFolded), n.Cond)
+			if constant.BoolVal(v) {
+				ss.inspect(n.Body)
+			} else {
+				ss.inspect(n.Else)
+			}
+			return nil
+		}
+	case *ast.CallExpr:
+		if t, ok := types.Unalias(info.TypeOf(n.Fun)).(*types.Named); ok && !info.Types[n.Fun].IsType() {
+			if _, ok := t.Underlying().(*types.Signature); ok {
+				ss.err = fmt.Errorf("%s: call through %s is unsupported: function values model equality only", ss.pkg.Fset.PositionFor(n.Pos(), false), t)
+				return nil
+			}
+		}
+		if f, _ := calleeFunc(info, n.Fun); f != nil && len(ss.spec.Contracts) > 0 {
+			ss.markContract(f)
+		}
+	case *ast.Ident:
+		ss.visit(info.Uses[n])
+	case *ast.SelectorExpr:
+		if sel := info.Selections[n]; sel != nil {
+			if _, ok := sel.Recv().Underlying().(*types.Interface); ok && sel.Kind() == types.MethodVal {
+				ss.calls[n] = sel
+				ss.sel.methods.selectMethod(sel, n)
+			}
+			path := sel.Index()
+			if sel.Kind() != types.FieldVal {
+				path = path[:len(path)-1]
+			}
+			ss.sel.fields.mark(sel.Recv(), path)
+			ss.visit(sel.Obj())
+		}
+	}
+	return syntaxVisitor(ss.visitLive)
+}
+
+func (ss *specSelector) visit(obj types.Object) {
+	if f, ok := obj.(*types.Func); ok {
+		obj = f.Origin()
+	}
+	node, ok := ss.sel.nodes[obj]
+	if !ok || ss.seen[obj] {
+		return
+	}
+	ss.seen[obj] = true
+	if _, ok := obj.(*types.Const); ok {
+		ast.Walk(syntaxVisitor(ss.visitFolded), node)
+		return
+	}
+	if !ss.all[obj] {
+		ss.all[obj] = true
+		if n, ok := obj.(*types.TypeName); ok && !n.IsAlias() && !types.IsInterface(n.Type()) {
+			ss.pendingTypes = append(ss.pendingTypes, n.Type())
+		}
+	}
+	if decl, ok := node.(*ast.FuncDecl); ok {
+		if decl.Type.TypeParams != nil {
+			ss.err = fmt.Errorf("%s: unsupported generic declaration %s", ss.pkg.Fset.PositionFor(decl.Pos(), false), decl.Name)
+			return
+		}
+		if ss.opaque[obj] {
+			ss.inspect(decl.Type)
+			if decl.Recv != nil {
+				ss.inspect(decl.Recv)
+			}
+			return
+		}
+		ss.sel.bodies[obj] = true
+	}
+	if _, typeDecl := node.(*ast.TypeSpec); !typeDecl {
+		ss.inspect(node)
+	}
+	if init := ss.initializers[obj]; init != nil {
+		for _, v := range init.Lhs {
+			ss.visit(v)
+		}
+		ss.inspect(init.Rhs)
+	}
+	if _, ok := obj.(*types.Var); ok && !ss.spec.SkipInit {
+		if ss.byGlobal == nil {
+			ss.byGlobal = initDependencies(ss.pkg, ss.sel.nodes, ss.initFuncs, ss.opaque)
+		}
+		for _, f := range ss.byGlobal[obj] {
+			ss.visit(f)
+		}
+	}
+}
+
+func (ss *specSelector) expandCalls() (bool, error) {
+	count := len(ss.seen)
+	for _, sel := range ss.calls {
+		world, _ := ss.sel.worlds.implementors(sel.Recv())
+		if open, _ := worldPolicy(world); open {
+			continue
+		}
+		for _, t := range world {
+			method, indices, _ := types.LookupFieldOrMethod(t, false, sel.Obj().Pkg(), sel.Obj().Name())
+			if method == nil {
+				return false, fmt.Errorf("missing method %s on %s", sel.Obj().Name(), t)
+			}
+			ss.sel.fields.mark(t, indices[:len(indices)-1])
+			f := method.(*types.Func)
+			ss.markContract(f)
+			ss.visit(f)
+		}
+	}
+	ss.mergeTypes()
+	return len(ss.seen) > count, ss.err
 }
 
 func isString(t types.Type) bool {
