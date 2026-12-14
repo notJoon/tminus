@@ -27,24 +27,12 @@ func LowerScan(pkg *frontend.TypedPackage, f *types.Func) (*ir.Program, error) {
 			pointee = ptr.Elem()
 		}
 	}
-	return lowerFunction(pkg, f, true)
+	return lowerRoot(pkg, f, rootScan)
 }
 
 // LowerFunction lowers a single declaration and its dependencies without constraining its input types.
 func LowerFunction(pkg *frontend.TypedPackage, f *types.Func) (*ir.Program, error) {
-	return lowerFunction(pkg, f, false)
-}
-
-func lowerFunction(pkg *frontend.TypedPackage, f *types.Func, scan bool) (*ir.Program, error) {
-	suite := frontend.SuiteSpec{Specs: []frontend.VerificationSpec{{ID: LocalFuncName(f)}}}
-	sel, err := selectRoots(pkg, &suite, f)
-	if err != nil {
-		return nil, err
-	}
-	if scan {
-		sel.scanRoot = f
-	}
-	return LowerSelected(pkg, &frontend.SuiteSpec{}, sel)
+	return lowerRoot(pkg, f, rootNone)
 }
 
 func (l *lowerer) addScanHarness(f *types.Func, decl *ast.FuncDecl) error {
@@ -66,9 +54,13 @@ func (l *lowerer) addScanHarness(f *types.Func, decl *ast.FuncDecl) error {
 		ast.Inspect(arg, func(n ast.Node) bool {
 			switch e := n.(type) {
 			case *ast.CallExpr:
-				impure = !l.pkg.Info.Types[e.Fun].IsType()
+				if !l.pkg.Info.Types[e.Fun].IsType() {
+					impure = true
+				}
 			case *ast.UnaryExpr:
-				impure = e.Op == token.AND || e.Op == token.ARROW
+				if e.Op == token.AND || e.Op == token.ARROW {
+					impure = true
+				}
 			}
 			return !impure
 		})
@@ -115,7 +107,7 @@ func (l *lowerer) addScanHarness(f *types.Func, decl *ast.FuncDecl) error {
 		dsts = append(dsts, b.allocValue(ty))
 	}
 	b.emit(ir.Call{Origin: b.origin(fn.Span), Callee: ir.Callee{Kind: ir.CalleeFunc, Func: target}, Args: args, Dsts: dsts})
-	l.prog.Specs = []ir.Spec{{ID: name, Harness: ir.FuncID(len(l.prog.Funcs)), Expect: "unsat", CheckSafety: true, LoopFuel: defaultLoopFuel}}
+	l.prog.Specs = append(l.prog.Specs, harnessSpec(name, ir.FuncID(len(l.prog.Funcs))))
 	l.prog.Funcs = append(l.prog.Funcs, b.fn)
 	return nil
 }

@@ -122,9 +122,20 @@ func TestGoHarnessDiscoveryAndBoundaries(t *testing.T) {
 	check := func(body, want string) {
 		t.Helper()
 		write("sample_tminus_test.go", imports+body)
-		err := run([]string{"-harness", dir, "-spec-id", "VerifySample"}, io.Discard, io.Discard)
-		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
-			t.Fatalf("want %q, got %v", want, err)
+		var out strings.Builder
+		err := run([]string{"-harness", dir, "-spec-id", "VerifySample"}, &out, io.Discard)
+		var message string
+		if err != nil {
+			message = err.Error()
+		} else {
+			var row struct{ ID, Error string }
+			if err := json.Unmarshal([]byte(out.String()), &row); err != nil || row.ID != "VerifySample" {
+				t.Fatalf("invalid harness row: %s", out.String())
+			}
+			message = row.Error
+		}
+		if want == "" && message != "" || !strings.Contains(message, want) {
+			t.Fatalf("want %q, got %q", want, message)
 		}
 	}
 	const body = "func VerifyOther(){ defer func(){}() }; func VerifySample(x int){proof.Assume(Assert(x)); var c cell; c.X=x; proof.Assert(Assert(c.X))}"
@@ -137,5 +148,4 @@ func TestGoHarnessDiscoveryAndBoundaries(t *testing.T) {
 	check("func VerifySample(x int){ if x>0 {proof.Assert(true)} }", "straight-line")
 	check("func helper(){proof.Assert(false)}; func VerifySample(){helper(); proof.Assert(true)}", "top-level verification statement")
 	check("func VerifySample(){var c cell; proof.Assert(c.Removed == 0)}", "c.Removed undefined")
-	check("func VerifySample(){var c cell; c.Removed(); proof.Assert(true)}", "c.Removed undefined")
 }

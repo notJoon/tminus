@@ -77,6 +77,11 @@ func (sb *specBuilder) specOrigin(field string) ir.Origin {
 
 const defaultLoopFuel = 34
 
+// harnessSpec expects a proof with safety checks for a Go or generated harness.
+func harnessSpec(id string, harness ir.FuncID) ir.Spec {
+	return ir.Spec{ID: id, Harness: harness, Expect: "unsat", CheckSafety: true, LoopFuel: defaultLoopFuel}
+}
+
 func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string, selected specSelection) error {
 	if len(spec.FuncLoopUnroll) > 0 {
 		return fmt.Errorf("spec %s: func_loop_unroll is not supported yet", spec.ID)

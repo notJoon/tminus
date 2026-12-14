@@ -33,3 +33,9 @@ func EmptySliceIndex() int {
 	var s []int
 	return s[0]
 }
+
+func helper(d int) bool { return d != 0 }
+
+func ImpurePremise(d int) {
+	tm.Assume(helper(d) && -d < 3)
+}

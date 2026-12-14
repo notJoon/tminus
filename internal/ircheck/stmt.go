@@ -506,15 +506,8 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		if err != nil {
 			return err
 		}
-		if s.Input != "" {
-			switch fc.underlying(dstTy).(type) {
-			case ir.IntType, ir.BoolType, ir.StringType, ir.PointerType, ir.StructType, ir.ArrayType:
-			default:
-				return errors.New("unsupported named harness input")
-			}
-			if !fc.harness {
-				return errors.New("named input outside harness")
-			}
+		if s.Input != "" && !fc.harness {
+			return errors.New("named input outside harness")
 		}
 		switch base := fc.underlying(dstTy); base.(type) {
 		case ir.BoolType:
@@ -522,11 +515,21 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 			if s.Input == "" {
 				return errors.New("pointer choice requires a named harness input")
 			}
-		case ir.IntType, ir.StringType, ir.ArrayType, ir.StructType, ir.InterfaceType:
+		case ir.InterfaceType:
+			if s.Input != "" {
+				return errors.New("unsupported named harness input")
+			}
+			if !fc.harness {
+				return errors.New("only evaluation order choices allowed outside harness")
+			}
+		case ir.IntType, ir.StringType, ir.ArrayType, ir.StructType:
 			if !fc.harness {
 				return errors.New("only evaluation order choices allowed outside harness")
 			}
 		default:
+			if s.Input != "" {
+				return errors.New("unsupported named harness input")
+			}
 			if !fc.harness {
 				return errors.New("only evaluation order choices allowed outside harness")
 			}

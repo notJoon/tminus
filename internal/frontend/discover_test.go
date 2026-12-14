@@ -12,9 +12,11 @@ func TestDiscoverProofs(t *testing.T) {
 	for path, src := range map[string]string{
 		"go.mod": "module example\ngo 1.27.0\n", "a/a.go": "package a", "a/active_tminus_test.go": "package a",
 		"a/other_tminus_test.go": "package a", "b/b.go": "package b",
-		"b/off_tminus_test.go":   "//go:build ignored_tag\n\npackage b",
-		"off/off_tminus_test.go": "//go:build ignored_tag\n\npackage off",
-		"specs/only.spec.json":   "{}", "testdata/skip.spec.json": "{}", "nested/go.mod": "module nested", "nested/skip.spec.json": "{}",
+		"b/off_tminus_test.go":      "//go:build ignored_tag\n\npackage b",
+		"only/only_tminus_test.go":  "package only",
+		"broken/bad_tminus_test.go": "invalid package",
+		"off/off_tminus_test.go":    "//go:build ignored_tag\n\npackage off",
+		"specs/only.spec.json":      "{}", "testdata/skip.spec.json": "{}", "nested/go.mod": "module nested", "nested/skip.spec.json": "{}",
 	} {
 		full := filepath.Join(root, path)
 		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
@@ -25,7 +27,7 @@ func TestDiscoverProofs(t *testing.T) {
 		}
 	}
 	got, err := DiscoverProofs(filepath.Join(root, "..."))
-	want := []string{filepath.Join(root, "a"), filepath.Join(root, "specs", "only.spec.json")}
+	want := []string{filepath.Join(root, "a"), filepath.Join(root, "broken"), filepath.Join(root, "only"), filepath.Join(root, "specs", "only.spec.json")}
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("discovery: %v, %v", got, err)
 	}

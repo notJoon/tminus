@@ -35,8 +35,8 @@ func listPackageFiles(dir string) (*packageFiles, error) {
 	return &files, nil
 }
 
-// LoadProduction loads only the production Go files selected by the active build.
-func LoadProduction(dir string) (*TypedPackage, error) {
+// lowerableFiles lists the active package files tminus can type-check.
+func lowerableFiles(dir string) (*packageFiles, error) {
 	files, err := listPackageFiles(dir)
 	if err != nil {
 		return nil, err
@@ -47,22 +47,33 @@ func LoadProduction(dir string) (*TypedPackage, error) {
 	if len(files.GoFiles) == 0 {
 		return nil, fmt.Errorf("no production Go files in %s", dir)
 	}
+	return files, nil
+}
+
+func isHarnessFile(name string) bool {
+	return strings.HasSuffix(name, "_tminus_test.go")
+}
+
+// LoadProduction loads only the production Go files selected by the active build.
+func LoadProduction(dir string) (*TypedPackage, error) {
+	files, err := lowerableFiles(dir)
+	if err != nil {
+		return nil, err
+	}
 	return Load(dir, files.GoFiles)
 }
 
 // LoadHarnesses uses the Go command's active build configuration to select
 // production and same-package harness files. Ordinary tests are independent.
+// A nonempty only keeps the named harness; no match yields no roots.
 func LoadHarnesses(dir, only string) (*TypedPackage, []*ast.FuncDecl, error) {
-	files, err := listPackageFiles(dir)
+	files, err := lowerableFiles(dir)
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(files.CgoFiles) > 0 {
-		return nil, nil, fmt.Errorf("cgo package %s is unsupported", dir)
-	}
 	names := files.GoFiles
 	for _, name := range files.TestGoFiles {
-		if strings.HasSuffix(name, "_tminus_test.go") {
+		if isHarnessFile(name) {
 			names = append(names, name)
 		}
 	}
@@ -87,8 +98,8 @@ func LoadHarnesses(dir, only string) (*TypedPackage, []*ast.FuncDecl, error) {
 			}
 		}
 	}
-	if len(roots) == 0 {
-		return nil, nil, fmt.Errorf("no VerifyXxx harness matched %q in %s", only, dir)
+	if len(roots) == 0 && only == "" {
+		return nil, nil, fmt.Errorf("no VerifyXxx harness in %s", dir)
 	}
 	return pkg, roots, nil
 }

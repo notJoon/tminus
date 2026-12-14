@@ -43,48 +43,40 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		return flagError{err}
 	}
-	if *coverage {
-		if *discover != "" || *scan != "" || *specPath != "" || *harness != "" || *keep || *out != "" || *id != "" || flags.NArg() == 0 {
-			return errors.New("usage: tminus-lower -coverage <package directory>...")
+	modes := 0
+	for _, set := range []bool{*specPath != "", *coverage, *discover != "", *scan != "", *harness != ""} {
+		if set {
+			modes++
 		}
-		return measureCoverage(flags.Args(), stdout)
 	}
-	if *discover != "" {
-		if *scan != "" || *specPath != "" || *harness != "" || *keep || *out != "" || *id != "" || flags.NArg() != 0 {
-			return errors.New("usage: tminus-lower -discover <package pattern>")
-		}
+	// Positional arguments belong to -coverage, -keep-going and -out to -spec, and -spec-id to -spec, -scan and -harness.
+	if modes != 1 || (flags.NArg() > 0) != *coverage || (*keep || *out != "") && *specPath == "" || *id != "" && (*coverage || *discover != "") {
+		return errors.New("usage: tminus-lower -spec <spec.json> [-spec-id <id>] [-keep-going -out <dir>] | -harness <dir> [-spec-id VerifyXxx] | -scan <dir> [-spec-id <function>] | -discover <pattern> | -coverage <dir>...")
+	}
+	switch {
+	case *coverage:
+		return measureCoverage(flags.Args(), stdout)
+	case *discover != "":
 		paths, err := frontend.DiscoverProofs(*discover)
 		if err != nil {
 			return err
 		}
 		return json.NewEncoder(stdout).Encode(paths)
-	}
-	if *scan != "" {
-		if *harness != "" || *specPath != "" || *keep || *out != "" || flags.NArg() != 0 {
-			return errors.New("usage: tminus-lower -scan <package directory> [-spec-id <function>]")
-		}
+	case *scan != "":
 		return scanPackage(*scan, *id, stdout)
-	}
-	if *harness != "" {
-		if *specPath != "" || *keep || *out != "" || flags.NArg() != 0 {
-			return errors.New("usage: tminus-lower -harness <package directory> [-spec-id VerifyXxx]")
-		}
+	case *harness != "":
 		pkg, roots, err := frontend.LoadHarnesses(*harness, *id)
 		if err != nil {
 			return err
 		}
-		draft, err := lower.LowerHarnesses(pkg, roots)
-		if err != nil {
-			return err
+		enc := json.NewEncoder(stdout)
+		for _, root := range roots {
+			prog, err := lower.LowerHarness(pkg, root)
+			if err := writeProgramRow(enc, root.Name.Name, prog, err); err != nil {
+				return err
+			}
 		}
-		checked, err := ircheck.Check(draft)
-		if err != nil {
-			return err
-		}
-		return checked.WriteJSON(stdout)
-	}
-	if *specPath == "" || flags.NArg() != 0 {
-		return errors.New("usage: tminus-lower -spec <spec.json> [-spec-id <id>] [-keep-going -out <dir>]")
+		return nil
 	}
 	load := frontend.LoadSuiteSpec
 	if *keep {

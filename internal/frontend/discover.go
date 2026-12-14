@@ -49,14 +49,15 @@ func DiscoverProofs(pattern string) ([]string, error) {
 			return nil
 		}
 		dir := filepath.Dir(path)
-		if strings.HasSuffix(name, "_tminus_test.go") && !checked[dir] {
+		if isHarnessFile(name) && !checked[dir] {
 			checked[dir] = true
 			files, err := listPackageFiles(dir)
 			if err != nil {
-				return err
+				paths = append(paths, dir)
+				return nil
 			}
 			for _, name := range files.TestGoFiles {
-				if strings.HasSuffix(name, "_tminus_test.go") {
+				if isHarnessFile(name) {
 					paths = append(paths, dir)
 					break
 				}

@@ -136,11 +136,14 @@ func (fb *funcBuilder) structLiteral(e *ast.CompositeLit, ty ir.TypeID, st *type
 		fieldIndex := i
 		if keyed, ok := e.Elts[i].(*ast.KeyValueExpr); ok {
 			key := keyed.Key.(*ast.Ident)
-			_, indices, _ := types.LookupFieldOrMethod(st, false, fb.l.pkg.Pkg, key.Name)
-			if len(indices) != 1 {
+			for fieldIndex = 0; fieldIndex < st.NumFields(); fieldIndex++ {
+				if st.Field(fieldIndex).Name() == key.Name {
+					break
+				}
+			}
+			if fieldIndex == st.NumFields() {
 				return nil, fmt.Errorf("%s: unknown struct field %s", fb.l.pos(key), key.Name)
 			}
-			fieldIndex = indices[0]
 		}
 		field := st.Field(fieldIndex)
 		index := fb.l.types.fieldIndex(st, fieldIndex)
@@ -558,7 +561,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		fb.emit(ir.Trap{Origin: fb.at(c), Kind: ir.TrapPanic, Cond: bad})
 		return nil, nil
 	}
-	if intrinsic(f) == "Assert" || fb.l.roots[f] {
+	if intrinsic(f) == "Assert" || fb.l.isHarnessRoot(f) {
 		return nil, fmt.Errorf("%s: %s can only be used as a harness entry point or top-level verification statement", fb.l.pos(c), f.FullName())
 	}
 	var recvSel *ast.SelectorExpr
@@ -595,7 +598,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	}
 
 	if callee.Kind == ir.CalleeIface || callee.Kind == ir.CalleeExtern {
-		if fb.l.roots != nil {
+		if fb.l.rootMode == rootHarness {
 			return nil, fmt.Errorf("%s: Go harness requires a modeled body for %s", fb.l.pos(c), f.FullName())
 		}
 		callee.Contract = fb.l.contractIDs[f.Origin()]

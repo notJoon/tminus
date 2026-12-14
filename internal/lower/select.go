@@ -37,7 +37,8 @@ type specSelection struct {
 
 // Selection lists source declarations and their required initializers in execution order.
 type Selection struct {
-	scanRoot        *types.Func
+	root            *types.Func
+	rootMode        rootMode
 	contractIDs     map[*types.Func]*ir.ContractID
 	contractTargets []string
 	methods         methodUses
@@ -65,10 +66,10 @@ type selector struct {
 
 // Select follows each spec's dependencies before merging its declarations into the suite.
 func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, error) {
-	return selectRoots(pkg, suite, nil)
+	return selectRoots(pkg, suite, nil, rootNone)
 }
 
-func selectRoots(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, root *types.Func) (Selection, error) {
+func selectRoots(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, root *types.Func, mode rootMode) (Selection, error) {
 	explicit, explicitNames, err := configuredWorld(pkg, suite)
 	if err != nil {
 		return Selection{}, err
@@ -76,6 +77,8 @@ func selectRoots(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, root *ty
 	s := &selector{
 		pkg: pkg,
 		sel: Selection{
+			root:        root,
+			rootMode:    mode,
 			contractIDs: map[*types.Func]*ir.ContractID{},
 			methods:     methodUses{},
 			worlds:      worldCache{explicit: explicit, inferred: map[types.Type]inferredWorld{}},

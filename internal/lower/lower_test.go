@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"flag"
 	"fmt"
+	"go/types"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -539,6 +540,17 @@ func Unsupported(p *T) { panic(1.5) }
 	}
 }
 
+func TestScanRejectsImpurePremise(t *testing.T) {
+	pkg, err := frontend.LoadProduction("../../testdata/safety")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = lower.LowerScan(pkg, pkg.Pkg.Scope().Lookup("ImpurePremise").(*types.Func))
+	if err == nil || !strings.Contains(err.Error(), "scan premise must read inputs") {
+		t.Fatalf("unexpected scan diagnostic: %v", err)
+	}
+}
+
 func TestSelectedDeclarationDiagnostics(t *testing.T) {
 	pkg, err := frontend.Load("../../testdata/lowering", nil)
 	if err != nil {
@@ -556,6 +568,16 @@ func TestSelectedDeclarationDiagnostics(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: got %v, want %q", tc.call, err, tc.want)
 		}
+	}
+}
+
+func TestSliceFieldIndexLowers(t *testing.T) {
+	pkg, err := frontend.Load("../../testdata/lowering", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lower.LowerFunction(pkg, pkg.Pkg.Scope().Lookup("FirstValue").(*types.Func)); err != nil {
+		t.Fatal(err)
 	}
 }
 

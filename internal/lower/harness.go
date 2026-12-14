@@ -10,21 +10,9 @@ import (
 	"github.com/notJoon/tminus/internal/ir"
 )
 
-// LowerHarnesses follows the same declaration dependencies as a suite calling
-// each root, then emits the selected Go bodies as the actual IR harnesses.
-func LowerHarnesses(pkg *frontend.TypedPackage, decls []*ast.FuncDecl) (*ir.Program, error) {
-	var suite frontend.SuiteSpec
-	roots := make(map[*types.Func]bool, len(decls))
-	for _, decl := range decls {
-		f := pkg.Info.Defs[decl.Name].(*types.Func)
-		roots[f] = true
-		suite.Specs = append(suite.Specs, frontend.VerificationSpec{ID: f.Name(), Steps: []frontend.CallStep{{Call: f.Name()}}})
-	}
-	sel, err := Select(pkg, &suite)
-	if err != nil {
-		return nil, err
-	}
-	return lowerSelected(pkg, &suite, sel, roots)
+// LowerHarness lowers one Go harness and its dependencies.
+func LowerHarness(pkg *frontend.TypedPackage, decl *ast.FuncDecl) (*ir.Program, error) {
+	return lowerRoot(pkg, pkg.Info.Defs[decl.Name].(*types.Func), rootHarness)
 }
 
 func intrinsic(f *types.Func) string {

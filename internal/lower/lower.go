@@ -37,15 +37,31 @@ func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*ir.Program, 
 	return LowerSelected(pkg, suite, selection)
 }
 
-// LowerSelected translates the declarations selected for a validated suite.
-func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, selection Selection) (*ir.Program, error) {
-	return lowerSelected(pkg, suite, selection, nil)
+// rootMode says how a single root function selected outside a suite becomes a harness.
+type rootMode int
+
+const (
+	rootNone    rootMode = iota
+	rootHarness          // the root body is a Go harness
+	rootScan             // a generated harness calls the root with symbolic inputs
+)
+
+// lowerRoot selects one declaration and its dependencies, isolating it from siblings.
+func lowerRoot(pkg *frontend.TypedPackage, f *types.Func, mode rootMode) (*ir.Program, error) {
+	suite := frontend.SuiteSpec{Specs: []frontend.VerificationSpec{{ID: LocalFuncName(f)}}}
+	sel, err := selectRoots(pkg, &suite, f, mode)
+	if err != nil {
+		return nil, err
+	}
+	return LowerSelected(pkg, &frontend.SuiteSpec{}, sel)
 }
 
-func lowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, selection Selection, roots map[*types.Func]bool) (*ir.Program, error) {
+// LowerSelected translates the declarations selected for a validated suite.
+func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, selection Selection) (*ir.Program, error) {
 	l := &lowerer{
-		roots: roots,
-		pkg:   pkg,
+		root:     selection.root,
+		rootMode: selection.rootMode,
+		pkg:      pkg,
 		prog: ir.Program{
 			Version:         ir.Version,
 			ContractTargets: selection.contractTargets,
@@ -90,11 +106,6 @@ func lowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 
 	l.prog.Funcs = append(l.prog.Funcs, l.dispatchers...)
 	for i := range suite.Specs {
-		if roots != nil {
-			id := suite.Specs[i].ID
-			l.prog.Specs = append(l.prog.Specs, ir.Spec{ID: id, Harness: l.funcIDs[selection.specs[i].stepCallees[0]], Expect: "unsat", CheckSafety: true, LoopFuel: defaultLoopFuel})
-			continue
-		}
 		if err := l.lowerSpec(&suite.Specs[i], suite.SMTDefs, selection.specs[i]); err != nil {
 			return nil, err
 		}
@@ -102,7 +113,10 @@ func lowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 	if err := l.types.finishInterfaces(); err != nil {
 		return nil, err
 	}
-	if f := selection.scanRoot; f != nil {
+	switch f := selection.root; selection.rootMode {
+	case rootHarness:
+		l.prog.Specs = append(l.prog.Specs, harnessSpec(LocalFuncName(f), l.funcIDs[f]))
+	case rootScan:
 		if err := l.addScanHarness(f, selection.nodes[f].(*ast.FuncDecl)); err != nil {
 			return nil, err
 		}
@@ -112,8 +126,13 @@ func lowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 	return &l.prog, nil
 }
 
+func (l *lowerer) isHarnessRoot(f *types.Func) bool {
+	return l.rootMode == rootHarness && f == l.root
+}
+
 type lowerer struct {
-	roots       map[*types.Func]bool
+	root        *types.Func
+	rootMode    rootMode
 	pkg         *frontend.TypedPackage
 	prog        ir.Program
 	types       typeTable
@@ -252,7 +271,7 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 	}
 	fb.fn.Hash = hash
 
-	if l.roots[obj] {
+	if l.isHarnessRoot(obj) {
 		if err := fb.lowerHarness(decl); err != nil {
 			return err
 		}
