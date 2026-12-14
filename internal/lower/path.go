@@ -24,7 +24,7 @@ type pathStep struct {
 	index int64
 }
 
-func resolvePath(pkg *frontend.TypedPackage, decls map[string]types.Type, fields *fieldUses, path string) (resolvedPath, error) {
+func resolvePath(pkg *frontend.TypedPackage, decls map[string]types.Type, fields fieldUses, path string) (resolvedPath, error) {
 	var p resolvedPath
 	expr, err := parser.ParseExpr(path)
 	if err != nil {
@@ -50,8 +50,7 @@ func resolvePath(pkg *frontend.TypedPackage, decls map[string]types.Type, fields
 			}
 			if st := fieldStruct(t); st != nil {
 				for i := range st.NumFields() {
-					f := st.Field(i)
-					if f.Name() == n.Sel.Name {
+					if st.Field(i).Name() == n.Sel.Name {
 						p.steps = append(p.steps, pathStep{field: true, index: int64(i)})
 						return fields.mark(t, []int{i}), nil
 					}
@@ -79,15 +78,11 @@ func resolvePath(pkg *frontend.TypedPackage, decls map[string]types.Type, fields
 }
 
 func constantIndex(pkg *frontend.TypedPackage, e ast.Expr) (int64, bool) {
-	var v constant.Value
-	if lit, ok := e.(*ast.BasicLit); ok {
-		v = constant.MakeFromLiteral(lit.Value, lit.Kind, 0)
-	} else {
-		info := types.Info{Types: make(map[ast.Expr]types.TypeAndValue)}
-		if types.CheckExpr(pkg.Fset, pkg.Pkg, token.NoPos, e, &info) == nil {
-			v = info.Types[e].Value
-		}
+	info := types.Info{Types: make(map[ast.Expr]types.TypeAndValue)}
+	if types.CheckExpr(pkg.Fset, pkg.Pkg, token.NoPos, e, &info) != nil {
+		return 0, false
 	}
+	v := info.Types[e].Value
 	if v == nil || v.Kind() != constant.Int {
 		return 0, false
 	}

@@ -92,14 +92,11 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 	return nil
 }
 
-// inRange reports whether id indexes a table of length n. Every IR ID type is
-// int based, so one helper covers them all.
 func inRange[I ~int](id I, n int) bool {
 	return id >= 0 && int(id) < n
 }
 
 func validTypeID(p *ir.Program, id ir.TypeID) bool { return inRange(id, len(p.Types)) }
-
 func validFuncID(p *ir.Program, id ir.FuncID) bool { return inRange(id, len(p.Funcs)) }
 
 func isType[T ir.Type](p *ir.Program, id ir.TypeID) bool {
@@ -117,17 +114,10 @@ func sameType(p *ir.Program, a, b ir.TypeID) bool {
 	if a == b {
 		return true
 	}
-	// Only scalar types compare structurally. Interface == on struct, named
-	// or interface types panics because their fields hold slices.
-	switch ta := p.Types[a].(type) {
-	case ir.IntType:
-		tb, ok := p.Types[b].(ir.IntType)
-		return ok && ta == tb
-	case ir.StringType:
-		return isType[ir.StringType](p, b)
-	case ir.BoolType:
-		_, ok := p.Types[b].(ir.BoolType)
-		return ok
+	// Only scalar types compare structurally; aggregates hold slice fields.
+	switch p.Types[a].(type) {
+	case ir.IntType, ir.StringType, ir.BoolType:
+		return p.Types[a] == p.Types[b]
 	}
 	return false
 }

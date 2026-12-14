@@ -3,7 +3,6 @@ package lower
 import (
 	"fmt"
 	"go/ast"
-	"go/constant"
 	"go/token"
 	"go/types"
 
@@ -19,16 +18,13 @@ var binaryOps = map[token.Token]ir.Op{
 	token.LSS: ir.OpLt, token.LEQ: ir.OpLe, token.GTR: ir.OpGt, token.GEQ: ir.OpGe,
 }
 
-// A folded value and its source operator share the same lowering. Only after
-// the operand sort admits the operator can the emitter use the constant.
-type sourceExpr struct {
-	op    ir.Op
-	value constant.Value
+// Compound assignment tokens have the same relative order as their binary operators.
+func assignOp(tok token.Token) ir.Op {
+	return binaryOps[tok-token.ADD_ASSIGN+token.ADD]
 }
 
-type sourceExpressions map[ast.Node]sourceExpr
-
-func (exprs sourceExpressions) lower(pkg *frontend.TypedPackage, node ast.Node) error {
+// checkNodeOps rejects unsupported string operations even inside constant-folded expressions.
+func checkNodeOps(pkg *frontend.TypedPackage, node ast.Node) error {
 	info := pkg.Info
 	var op ir.Op
 	var spelling string
@@ -38,9 +34,7 @@ func (exprs sourceExpressions) lower(pkg *frontend.TypedPackage, node ast.Node) 
 		op, spelling, operands = binaryOps[n.Op], n.Op.String(), []ast.Expr{n.X, n.Y}
 	case *ast.AssignStmt:
 		if n.Tok != token.DEFINE && n.Tok != token.ASSIGN {
-			// Compound assignment tokens have the same order as their binary operators.
-			op = binaryOps[n.Tok-token.ADD_ASSIGN+token.ADD]
-			spelling, operands = n.Tok.String(), n.Lhs
+			op, spelling, operands = assignOp(n.Tok), n.Tok.String(), n.Lhs
 		}
 	case *ast.IndexExpr:
 		spelling, operands = "index", []ast.Expr{n.X}
@@ -74,13 +68,6 @@ func (exprs sourceExpressions) lower(pkg *frontend.TypedPackage, node ast.Node) 
 		if isString(info.TypeOf(operand)) && op != ir.OpEq && op != ir.OpNe {
 			return fmt.Errorf("%s: unsupported string %s: only equality is modeled", pkg.Fset.PositionFor(node.Pos(), false), spelling)
 		}
-	}
-	var value constant.Value
-	if e, ok := node.(ast.Expr); ok {
-		value = info.Types[e].Value
-	}
-	if value != nil || op != "" {
-		exprs[node] = sourceExpr{op, value}
 	}
 	return nil
 }

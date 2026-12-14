@@ -32,9 +32,8 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", fb.l.pos(expr), err)
 	}
-	src := fb.l.expressions[expr]
-	if src.value != nil {
-		return fb.constOperand(tyID, src.value)
+	if tv.Value != nil {
+		return fb.constOperand(tyID, tv.Value)
 	}
 
 	switch e := expr.(type) {
@@ -45,7 +44,6 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 		}
 		fb.placeTraps(e, p)
 		return fb.load(e, tyID, p.Place), nil
-
 	case *ast.TypeAssertExpr:
 		vals, err := fb.assertion(e, false)
 		if err != nil {
@@ -56,13 +54,12 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 		if len(e.Elts) == 0 {
 			switch fb.l.baseType(tyID).(type) {
 			case ir.StructType, ir.ArrayType:
-				return fb.load(e, tyID, ir.Local{Local: fb.addSpecLocal("", tyID)}), nil
+				return fb.load(e, tyID, fb.tempLocal(tyID)), nil
 			}
 		}
 		return nil, fmt.Errorf("%s: unsupported composite literal", fb.l.pos(e))
 	case *ast.SliceExpr:
 		return fb.arraySlice(e, tyID)
-
 	case *ast.CallExpr:
 		v, err := fb.call(e)
 		if err != nil {
@@ -72,7 +69,6 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 			return nil, fmt.Errorf("%s: expected single result", fb.l.pos(e))
 		}
 		return v[0], nil
-
 	case *ast.BinaryExpr:
 		if e.Op == token.LAND || e.Op == token.LOR {
 			lhs, err := fb.evalExpr(e.X)
@@ -81,7 +77,7 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 			}
 			return fb.shortCircuit(e, lhs, e.Op == token.LOR, func() (ir.Operand, error) { return fb.evalExpr(e.Y) })
 		}
-		op := src.op
+		op := binaryOps[e.Op]
 		if op == "" {
 			return nil, fmt.Errorf("%s: unsupported binary operator %s", fb.l.pos(e), e.Op)
 		}
@@ -100,7 +96,6 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 			return fb.equality(e, op, tyID, args[0], args[1])
 		}
 		return fb.binary(e, op, tyID, args[0], args[1]), nil
-
 	case *ast.UnaryExpr:
 		if e.Op == token.AND {
 			return fb.address(e.X, tyID)
@@ -117,7 +112,6 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 			return nil, err
 		}
 		return fb.emitEval(e, op, tyID, arg), nil
-
 	default:
 		return nil, fmt.Errorf("%s: unsupported Go expression %T", fb.l.pos(expr), expr)
 	}
@@ -125,13 +119,15 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 
 func (fb *funcBuilder) exprList(es []ast.Expr) ([]ir.Operand, error) {
 	if len(es) == 1 {
-		if a, ok := ast.Unparen(es[0]).(*ast.TypeAssertExpr); ok {
-			if _, tuple := fb.l.pkg.Info.TypeOf(a).(*types.Tuple); tuple {
-				return fb.assertion(a, true)
+		switch x := ast.Unparen(es[0]).(type) {
+		case *ast.TypeAssertExpr:
+			if _, tuple := fb.l.pkg.Info.TypeOf(x).(*types.Tuple); tuple {
+				return fb.assertion(x, true)
 			}
-		}
-		if c, ok := ast.Unparen(es[0]).(*ast.CallExpr); ok && fb.l.expressions[ast.Unparen(es[0])].value == nil {
-			return fb.call(c)
+		case *ast.CallExpr:
+			if fb.l.pkg.Info.Types[x].Value == nil {
+				return fb.call(x)
+			}
 		}
 	}
 	return fb.orderedOperands(es)
@@ -144,11 +140,10 @@ func (fb *funcBuilder) untypedShiftCount(op ir.Op, e ast.Expr) (ir.Operand, bool
 	}
 	tv := fb.l.pkg.Info.Types[e]
 	b, ok := tv.Type.(*types.Basic)
-	value := fb.l.expressions[ast.Unparen(e)].value
-	if !ok || b.Info()&types.IsUntyped == 0 || value == nil {
+	if !ok || b.Info()&types.IsUntyped == 0 || tv.Value == nil {
 		return nil, false
 	}
-	count, ok := constant.Uint64Val(constant.ToInt(value))
+	count, ok := constant.Uint64Val(constant.ToInt(tv.Value))
 	if !ok {
 		return nil, false
 	}
@@ -158,8 +153,7 @@ func (fb *funcBuilder) untypedShiftCount(op ir.Op, e ast.Expr) (ir.Operand, bool
 func (fb *funcBuilder) binary(e ast.Node, op ir.Op, tyID ir.TypeID, lhs, rhs ir.Operand) ir.Operand {
 	if op == ir.OpShl || op == ir.OpShr {
 		ty := fb.operandType(rhs)
-		_, constant := rhs.(ir.Const)
-		if !constant && fb.l.baseType(ty).(ir.IntType).Signed {
+		if _, constant := rhs.(ir.Const); !constant && fb.l.baseType(ty).(ir.IntType).Signed {
 			fb.trap(e, ir.TrapNegativeShift, ir.OpLt, rhs, ir.Const{Type: ty, Int: big.NewInt(0)})
 		}
 	}
@@ -208,7 +202,7 @@ func (fb *funcBuilder) aggregateBase(x ast.Expr) (ir.Place, error) {
 		if err != nil {
 			return nil, err
 		}
-		p := ir.Local{Local: fb.addSpecLocal("", fb.operandType(v))}
+		p := fb.tempLocal(fb.operandType(v))
 		fb.emit(ir.Assign{Origin: fb.at(x), Dst: p, Src: v})
 		return p, nil
 	}
@@ -260,7 +254,7 @@ func (fb *funcBuilder) arraySlice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, e
 	bounds := [2]constant.Value{constant.MakeInt64(0), constant.MakeInt64(array.Len())}
 	for i, expr := range []ast.Expr{e.Low, e.High} {
 		if expr != nil {
-			v := fb.l.expressions[ast.Unparen(expr)].value
+			v := fb.l.pkg.Info.Types[expr].Value
 			if v == nil {
 				return nil, fmt.Errorf("%s: nonconstant slice bound", fb.l.pos(expr))
 			}
@@ -283,7 +277,7 @@ func (fb *funcBuilder) arraySlice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, e
 	if err != nil {
 		return nil, err
 	}
-	fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: ir.Const{Type: fb.l.intern(ir.BoolType{})}})
+	fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: ir.Const{Type: fb.l.boolType()}})
 	idx := fb.int64Type()
 	lo, err := fb.constOperand(idx, bounds[0])
 	if err != nil {
@@ -293,7 +287,7 @@ func (fb *funcBuilder) arraySlice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, e
 	if err != nil {
 		return nil, err
 	}
-	return fb.emitEval(e, fb.l.expressions[e].op, ty, addr, lo, hi), nil
+	return fb.emitEval(e, ir.OpSlice, ty, addr, lo, hi), nil
 }
 
 func (fb *funcBuilder) fieldPlace(e *ast.SelectorExpr) (ir.Place, error) {
@@ -323,7 +317,7 @@ func (fb *funcBuilder) selectionPath(n ast.Node, base ir.Place, t types.Type, pa
 			t = ptr.Elem()
 		}
 		st := t.Underlying().(*types.Struct)
-		projected := fb.l.fields.projection(st, false)[index]
+		projected := fb.l.fields.projection(st)[index]
 		if projected < 0 {
 			return nil, nil, fmt.Errorf("missing selected field %s", st.Field(index).Name())
 		}
@@ -356,7 +350,7 @@ func (fb *funcBuilder) placeTraps(n ast.Node, place loweredPlace) {
 	case ir.Deref:
 		fb.nilTrap(n, dst.Ptr)
 	case ir.Index:
-		boolTy := fb.l.intern(ir.BoolType{})
+		boolTy := fb.l.boolType()
 		fb.placeTraps(n, loweredPlace{Place: dst.Base})
 		var cond ir.Operand = ir.Const{Type: boolTy}
 		if _, constant := dst.Index.(ir.Const); !constant {
@@ -412,8 +406,6 @@ func (fb *funcBuilder) address(e ast.Expr, ty ir.TypeID) (ir.Operand, error) {
 	return nil, fmt.Errorf("%s: unsupported addressable expression %T", fb.l.pos(e), e)
 }
 
-// calleeFunc resolves the target function of a call Fun expression and, for
-// selector forms (pkg.F or x.M), returns the selector expression.
 func calleeFunc(info *types.Info, fun ast.Expr) (*types.Func, *ast.SelectorExpr) {
 	switch x := ast.Unparen(fun).(type) {
 	case *ast.Ident:
@@ -442,7 +434,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 			return []ir.Operand{ir.Const{Type: ty}}, nil
 		}
 		if _, ok := fb.l.baseType(ty).(ir.InterfaceType); ok {
-			v, err = fb.coerceGo(func() ir.Origin { return fb.at(c) }, v, info.TypeOf(c))
+			v, err = fb.coerceAt(c, v, info.TypeOf(c))
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
 			}
@@ -454,14 +446,14 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		return []ir.Operand{fb.emitEval(c, ir.OpConvert, ty, v)}, nil
 	}
 
-	if builtinName(info, c.Fun) == "panic" {
+	switch builtinName(info, c.Fun) {
+	case "panic":
 		if _, err := fb.evalExpr(c.Args[0]); err != nil {
 			return nil, err
 		}
-		fb.emit(ir.Trap{Origin: fb.at(c), Kind: ir.TrapPanic, Cond: ir.Const{Type: fb.l.intern(ir.BoolType{}), Bool: true}})
+		fb.emit(ir.Trap{Origin: fb.at(c), Kind: ir.TrapPanic, Cond: ir.Const{Type: fb.l.boolType(), Bool: true}})
 		return nil, nil
-	}
-	if builtinName(info, c.Fun) == "copy" {
+	case "copy":
 		args, err := fb.orderedOperands(c.Args)
 		if err != nil {
 			return nil, err
@@ -477,8 +469,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	}
 	var recvSel *ast.SelectorExpr
 	if sel != nil && info.Selections[sel] != nil {
-		ms := info.Selections[sel]
-		if ms.Kind() != types.MethodVal {
+		if info.Selections[sel].Kind() != types.MethodVal {
 			return nil, fmt.Errorf("%s: unsupported method selection", fb.l.pos(sel))
 		}
 		recvSel = sel
@@ -489,22 +480,23 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		return nil, fmt.Errorf("%s: variadic call to %s requires packing arguments into a callee slice (#8)", fb.l.pos(c), f.FullName())
 	}
 	var callee ir.Callee
-	if recvSel != nil && types.IsInterface(info.TypeOf(recvSel.X)) {
+	switch {
+	case recvSel != nil && types.IsInterface(info.TypeOf(recvSel.X)):
 		var err error
 		callee, err = fb.dispatch(c, info.Selections[recvSel])
 		if err != nil {
 			return nil, err
 		}
-	} else if id, ok := fb.l.funcIDs[f.Origin()]; ok {
-		callee = ir.Callee{Kind: ir.CalleeFunc, Func: id}
-	} else if f.Pkg() != nil && f.Pkg().Path() == "math/bits" {
+	case fb.l.funcIDs[f.Origin()] != 0:
+		callee = ir.Callee{Kind: ir.CalleeFunc, Func: fb.l.funcIDs[f.Origin()]}
+	case f.Pkg() != nil && f.Pkg().Path() == "math/bits":
 		callee = ir.Callee{Kind: ir.CalleeIntrinsic, Name: "bits." + f.Name()}
 		if _, ok := ir.BitsSignature(callee.Name); !ok {
 			callee = ir.Callee{Kind: ir.CalleeExtern, Name: callName(fb.l.pkg, f)}
 		}
-	} else if f.Pkg() != nil && f.Pkg() != fb.l.pkg.Pkg {
+	case f.Pkg() != nil && f.Pkg() != fb.l.pkg.Pkg:
 		callee = ir.Callee{Kind: ir.CalleeExtern, Name: callName(fb.l.pkg, f)}
-	} else {
+	default:
 		return nil, fmt.Errorf("%s: unsupported call to %s", fb.l.pos(c), f.FullName())
 	}
 
@@ -529,7 +521,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		if sig.Variadic() && i >= last && !c.Ellipsis.IsValid() {
 			t = t.(*types.Slice).Elem()
 		}
-		vs[i], err = fb.coerceGo(func() ir.Origin { return fb.at(c) }, v, t)
+		vs[i], err = fb.coerceAt(c, v, t)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
 		}

@@ -1,3 +1,5 @@
+// Package frontend parses and type-checks Go/Gno sources into a TypedPackage
+// using go/parser and go/types.
 package frontend
 
 import (
@@ -20,6 +22,15 @@ import (
 	"strconv"
 	"strings"
 )
+
+// TypedPackage is the frontend output. AST nodes and types.Info keys are only
+// valid inside this Go process and never cross the IR boundary.
+type TypedPackage struct {
+	Fset  *token.FileSet
+	Files []*ast.File // in file order
+	Pkg   *types.Package
+	Info  *types.Info // Defs, Uses, Types and Selections drive lowering
+}
 
 // LoadSuiteSpec reads a .spec.json file with strict field checking, validates
 // raw SMT expressions, and resolves a relative PackageDir against the spec directory.
@@ -161,44 +172,53 @@ func Load(dir string, files []string) (*TypedPackage, error) {
 	return load(dir, files, "", false)
 }
 
+func discoverFiles(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("read package dir %s: %w", dir, err)
+	}
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		switch filepath.Ext(name) {
+		case ".go":
+			if strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			match, err := build.Default.MatchFile(dir, name)
+			if err != nil {
+				return nil, err
+			}
+			if !match {
+				continue
+			}
+		case ".gno":
+			if strings.HasSuffix(name, "_test.gno") || strings.HasSuffix(name, "_filetest.gno") {
+				continue
+			}
+		default:
+			continue
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}
+
 func load(dir string, files []string, root string, stdlib bool) (*TypedPackage, error) {
 	names := files
 	if len(names) == 0 {
-		entries, err := os.ReadDir(dir)
+		var err error
+		names, err = discoverFiles(dir)
 		if err != nil {
-			return nil, fmt.Errorf("read package dir %s: %w", dir, err)
-		}
-		for _, e := range entries {
-			name := e.Name()
-			if e.IsDir() {
-				continue
-			}
-			switch filepath.Ext(name) {
-			case ".go":
-				if strings.HasSuffix(name, "_test.go") {
-					continue
-				}
-				match, err := build.Default.MatchFile(dir, name)
-				if err != nil {
-					return nil, err
-				}
-				if !match {
-					continue
-				}
-			case ".gno":
-				if strings.HasSuffix(name, "_test.gno") || strings.HasSuffix(name, "_filetest.gno") {
-					continue
-				}
-			default:
-				continue
-			}
-			names = append(names, name)
+			return nil, err
 		}
 	}
 	if len(names) == 0 {
 		return nil, fmt.Errorf("no package source files in %s", dir)
 	}
-
 	if root == "" {
 		var err error
 		root, err = moduleRoot(dir)
@@ -206,6 +226,7 @@ func load(dir string, files []string, root string, stdlib bool) (*TypedPackage, 
 			return nil, err
 		}
 	}
+
 	fset := token.NewFileSet()
 	parsed := make([]*ast.File, 0, len(names))
 	for _, name := range names {
@@ -254,15 +275,7 @@ func load(dir string, files []string, root string, stdlib bool) (*TypedPackage, 
 	if err != nil {
 		return nil, fmt.Errorf("type-check %s: %w", dir, err)
 	}
-	if pkg == nil {
-		return nil, errors.New("type-check returned nil package")
-	}
-	return &TypedPackage{
-		Fset:  fset,
-		Files: parsed,
-		Pkg:   pkg,
-		Info:  info,
-	}, nil
+	return &TypedPackage{Fset: fset, Files: parsed, Pkg: pkg, Info: info}, nil
 }
 
 type exportInfo struct {
@@ -310,7 +323,6 @@ func importExports(dir string, files []*ast.File, goRoot string) (map[string]exp
 	goBin := "go"
 	env := os.Environ()
 	if goRoot != "" {
-		// Read export data with the same toolchain that supplied the sources.
 		mod = "-mod=vendor"
 		goBin = filepath.Join(goRoot, "bin", "go")
 		env = append(env, "GOROOT="+goRoot)
@@ -345,7 +357,6 @@ func importExports(dir string, files []*ast.File, goRoot string) (map[string]exp
 	return exports, nil
 }
 
-// moduleRoot returns the nearest directory at or above dir that holds go.mod.
 func moduleRoot(dir string) (string, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -361,7 +372,6 @@ func moduleRoot(dir string) (string, error) {
 	}
 }
 
-// sourceRelPath records paths relative to the suite root or Go module.
 func sourceRelPath(root, path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {

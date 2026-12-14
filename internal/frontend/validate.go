@@ -52,13 +52,8 @@ func validateStepValue(expr string) error {
 	return validateSMTExpr(expr)
 }
 
-func validateSMTExpr(expr string) error {
-	return parseAndValidateSMTStructure(expr, false, nil)
-}
-
-func validateSMTDef(def string) error {
-	return parseAndValidateSMTStructure(def, true, nil)
-}
+func validateSMTExpr(expr string) error { return parseSMTStructure(expr, false, nil) }
+func validateSMTDef(def string) error   { return parseSMTStructure(def, true, nil) }
 
 // Predicate retains the token boundaries established by SMT validation.
 type Predicate struct {
@@ -77,34 +72,32 @@ func (vs *VerificationSpec) Predicate(text string) (*Predicate, error) {
 		return p, nil
 	}
 	p := &Predicate{Text: text, Symbols: make(map[string]bool)}
-	if err := parseAndValidateSMTStructure(text, false, p); err != nil {
+	if err := parseSMTStructure(text, false, p); err != nil {
 		return nil, err
 	}
 	return p, nil
 }
 
-func parseAndValidateSMTStructure(raw string, allowTopDefine bool, predicate *Predicate) error {
-	s := raw
-	if strings.TrimSpace(s) == "" {
+func parseSMTStructure(raw string, allowTopDefine bool, predicate *Predicate) error {
+	if strings.TrimSpace(raw) == "" {
 		return errors.New("empty SMT expression")
 	}
 
-	depth := 0
-	topCount := 0
-	topIsList := false
-	topHead := ""
-
-	i := 0
-	n := len(s)
-	expectHeadAtDepth := -1
+	var (
+		depth       int
+		topCount    int
+		topIsList   bool
+		topHead     string
+		expectDepth = 0 // check bare top-level symbols as well as list heads
+	)
 	checkHead := func(tok string) error {
-		if expectHeadAtDepth != depth {
+		if expectDepth != depth {
 			return nil
 		}
 		if depth == 1 && topHead == "" {
 			topHead = tok
 		}
-		expectHeadAtDepth = -1
+		expectDepth = -1
 		if depth == 1 && allowTopDefine && (tok == "define-fun" || tok == "define-sort") {
 			return nil
 		}
@@ -114,47 +107,42 @@ func parseAndValidateSMTStructure(raw string, allowTopDefine bool, predicate *Pr
 		return nil
 	}
 
-	for i < n {
-		ch := s[i]
-		if r, width := utf8.DecodeRuneInString(s[i:]); unicode.IsSpace(r) {
+	for i, n := 0, len(raw); i < n; {
+		if r, width := utf8.DecodeRuneInString(raw[i:]); unicode.IsSpace(r) {
 			i += width
 			continue
 		}
-		if ch == ';' {
+		switch raw[i] {
+		case ';':
 			return fmt.Errorf("SMT comments are not allowed in spec expressions: %q", raw)
-		}
-		if ch == '(' {
+		case '(':
 			if depth == 0 {
 				topCount++
 				topIsList = true
 			}
 			depth++
-			expectHeadAtDepth = depth
+			expectDepth = depth
 			i++
-			continue
-		}
-		if ch == ')' {
-			if expectHeadAtDepth == depth {
-				expectHeadAtDepth = -1
+		case ')':
+			if expectDepth == depth {
+				expectDepth = -1
 			}
 			depth--
 			if depth < 0 {
 				return fmt.Errorf("unbalanced closing ')' in SMT expression: %q", raw)
 			}
 			i++
-			continue
-		}
-		if ch == '"' {
+		case '"':
 			start := i
 			if depth == 0 {
 				topCount++
 			}
-			expectHeadAtDepth = -1
+			expectDepth = -1
 			i++
 			closed := false
 			for i < n {
-				if s[i] == '"' {
-					if i+1 < n && s[i+1] == '"' {
+				if raw[i] == '"' {
+					if i+1 < n && raw[i+1] == '"' {
 						i += 2
 						continue
 					}
@@ -168,12 +156,10 @@ func parseAndValidateSMTStructure(raw string, allowTopDefine bool, predicate *Pr
 				return fmt.Errorf("unterminated string literal in SMT expression: %q", raw)
 			}
 			if predicate != nil {
-				value := strings.ReplaceAll(s[start+1:i-1], `""`, `"`)
+				value := strings.ReplaceAll(raw[start+1:i-1], `""`, `"`)
 				predicate.Literals = append(predicate.Literals, LiteralSpan{start, i, value})
 			}
-			continue
-		}
-		if ch == '|' {
+		case '|':
 			if depth == 0 {
 				topCount++
 			}
@@ -181,14 +167,15 @@ func parseAndValidateSMTStructure(raw string, allowTopDefine bool, predicate *Pr
 			i++
 			closed := false
 			for i < n {
-				if s[i] == '\\' {
+				if raw[i] == '\\' {
 					return fmt.Errorf("backslash in quoted symbol in SMT expression: %q", raw)
 				}
-				if s[i] == '|' {
+				if raw[i] == '|' {
+					sym := raw[start:i]
 					if predicate != nil {
-						predicate.Symbols[s[start:i]] = true
+						predicate.Symbols[sym] = true
 					}
-					if err := checkHead(strings.ToLower(s[start:i])); err != nil {
+					if err := checkHead(strings.ToLower(sym)); err != nil {
 						return err
 					}
 					i++
@@ -200,30 +187,26 @@ func parseAndValidateSMTStructure(raw string, allowTopDefine bool, predicate *Pr
 			if !closed {
 				return fmt.Errorf("unterminated quoted symbol in SMT expression: %q", raw)
 			}
-			continue
-		}
-
-		if depth == 0 {
-			topCount++
-		}
-		start := i
-		for i < n {
-			c := s[i]
-			r, width := utf8.DecodeRuneInString(s[i:])
-			if unicode.IsSpace(r) || c == '(' || c == ')' || c == ';' || c == '"' || c == '|' {
-				break
+		default:
+			if depth == 0 {
+				topCount++
 			}
-			i += width
-		}
-		if predicate != nil {
-			predicate.Symbols[s[start:i]] = true
-		}
-		tok := strings.ToLower(s[start:i])
-		if expectHeadAtDepth != depth && depth == 0 && forbiddenSMTExprHeads[tok] {
-			return fmt.Errorf("forbidden SMT command %q in spec expression", tok)
-		}
-		if err := checkHead(tok); err != nil {
-			return err
+			start := i
+			for i < n {
+				c := raw[i]
+				r, width := utf8.DecodeRuneInString(raw[i:])
+				if unicode.IsSpace(r) || c == '(' || c == ')' || c == ';' || c == '"' || c == '|' {
+					break
+				}
+				i += width
+			}
+			sym := raw[start:i]
+			if predicate != nil {
+				predicate.Symbols[sym] = true
+			}
+			if err := checkHead(strings.ToLower(sym)); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -233,10 +216,8 @@ func parseAndValidateSMTStructure(raw string, allowTopDefine bool, predicate *Pr
 	if topCount != 1 {
 		return fmt.Errorf("expected 1 top-level SMT expression, found %d in %q", topCount, raw)
 	}
-	if allowTopDefine {
-		if !topIsList || (topHead != "define-fun" && topHead != "define-sort") {
-			return fmt.Errorf("smt_defs entry must be a single (define-fun ...) or (define-sort ...), got %q", raw)
-		}
+	if allowTopDefine && (!topIsList || (topHead != "define-fun" && topHead != "define-sort")) {
+		return fmt.Errorf("smt_defs entry must be a single (define-fun ...) or (define-sort ...), got %q", raw)
 	}
 	return nil
 }
@@ -248,7 +229,6 @@ func (s *SuiteSpec) Validated() (*SuiteSpec, error) {
 	if err := ValidateSuiteIDs(&suite); err != nil {
 		return nil, err
 	}
-
 	for i, def := range suite.SMTDefs {
 		if err := validateSMTDef(def); err != nil {
 			return nil, fmt.Errorf("suite.smt_defs[%d]: %w", i, err)
@@ -358,7 +338,6 @@ func validateSpec(vs *VerificationSpec) error {
 			}
 			labels[st.Snapshot] = true
 		}
-
 		for j, r := range st.Returns {
 			if r != "" && r != "_" {
 				if err := validateSMTIdent(r); err != nil {
@@ -372,29 +351,25 @@ func validateSpec(vs *VerificationSpec) error {
 			}
 		}
 		for _, f := range []struct {
-			name string
-			expr string
+			name     string
+			expr     string
+			validate func(string) error
 		}{
-			{"slot_index", st.SlotIndex},
-			{"slot_value", st.SlotValue},
-			{"field_value", st.FieldValue},
+			{"slot_index", st.SlotIndex, validateSMTExpr},
+			{"slot_value", st.SlotValue, validateSMTExpr},
+			{"field_value", st.FieldValue, validateStepValue},
 		} {
 			if f.expr != "" {
-				validate := validateSMTExpr
-				if f.name == "field_value" {
-					validate = validateStepValue
-				}
-				if err := validate(f.expr); err != nil {
+				if err := f.validate(f.expr); err != nil {
 					return fmt.Errorf("spec %s steps[%d].%s: %w", vs.ID, i, f.name, err)
 				}
 			}
 		}
 		for j, arg := range st.Args {
-			if seenDecls[arg] {
-				continue
-			}
-			if err := validateStepValue(arg); err != nil {
-				return fmt.Errorf("spec %s steps[%d].args[%d]: %w", vs.ID, i, j, err)
+			if !seenDecls[arg] {
+				if err := validateStepValue(arg); err != nil {
+					return fmt.Errorf("spec %s steps[%d].args[%d]: %w", vs.ID, i, j, err)
+				}
 			}
 		}
 	}

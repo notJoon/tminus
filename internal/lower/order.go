@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"github.com/notJoon/tminus/internal/ir"
 )
@@ -118,61 +119,51 @@ func (fb *funcBuilder) effects(e ast.Expr) exprEffects {
 	return fx
 }
 
+func (fb *funcBuilder) repeatableRead(e ast.Expr) bool {
+	switch x := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		return true
+	case *ast.IndexExpr:
+		_, local := ast.Unparen(x.X).(*ast.Ident)
+		_, arr := fb.l.pkg.Info.TypeOf(x.X).Underlying().(*types.Array)
+		return local && arr && fb.l.pkg.Info.Types[x.Index].Value != nil
+	default:
+		return false
+	}
+}
+
 // Each independent scalar read can observe any boundary between sibling calls.
 func (fb *funcBuilder) orderedOperands(es []ast.Expr) ([]ir.Operand, error) {
 	vals := make([]ir.Operand, len(es))
 	var calls []int
-	var reads []bool
-	total := 0
+	slots := make(map[int]ir.Local)
 	if len(es) > 1 {
 		calls = make([]int, len(es))
-		reads = make([]bool, len(es))
+		reads := make([]bool, len(es))
+		total := 0
 		for i, e := range es {
 			fx := fb.effects(e)
 			calls[i], reads[i] = fx.calls, fx.read
-			total += calls[i]
+			total += fx.calls
 		}
-	}
-	if total == 0 {
 		for i, e := range es {
+			if !reads[i] || total == calls[i] {
+				continue
+			}
+			if !fb.repeatableRead(e) {
+				return nil, fmt.Errorf("%s: unsupported evaluation order across calls", fb.l.pos(e))
+			}
+			if slices.ContainsFunc(calls, func(n int) bool { return n > 1 }) {
+				return nil, fmt.Errorf("%s: unsupported evaluation order across nested calls", fb.l.pos(e))
+			}
 			v, err := fb.evalExpr(e)
 			if err != nil {
 				return nil, err
 			}
-			vals[i] = v
+			slot := fb.tempLocal(fb.operandType(v))
+			slots[i] = slot
+			fb.emit(ir.Assign{Origin: fb.at(e), Dst: slot, Src: v})
 		}
-		return vals, nil
-	}
-
-	slots := make(map[int]ir.Local)
-	for i, e := range es {
-		if !reads[i] || total == calls[i] {
-			continue
-		}
-		safe := false
-		switch x := ast.Unparen(e).(type) {
-		case *ast.Ident:
-			safe = true
-		case *ast.IndexExpr:
-			_, local := ast.Unparen(x.X).(*ast.Ident)
-			_, arr := fb.l.pkg.Info.TypeOf(x.X).Underlying().(*types.Array)
-			safe = local && arr && fb.l.pkg.Info.Types[x.Index].Value != nil
-		}
-		if !safe {
-			return nil, fmt.Errorf("%s: unsupported evaluation order across calls", fb.l.pos(e))
-		}
-		for _, n := range calls {
-			if n > 1 {
-				return nil, fmt.Errorf("%s: unsupported evaluation order across nested calls", fb.l.pos(e))
-			}
-		}
-		v, err := fb.evalExpr(e)
-		if err != nil {
-			return nil, err
-		}
-		slot := ir.Local{Local: fb.addSpecLocal("", fb.operandType(v))}
-		slots[i] = slot
-		fb.emit(ir.Assign{Origin: fb.at(e), Dst: slot, Src: v})
 	}
 	for i, e := range es {
 		if _, ok := slots[i]; ok {
@@ -183,7 +174,7 @@ func (fb *funcBuilder) orderedOperands(es []ast.Expr) ([]ir.Operand, error) {
 			return nil, err
 		}
 		vals[i] = v
-		if calls[i] == 0 {
+		if len(slots) == 0 || calls[i] == 0 {
 			continue
 		}
 		for j, read := range es {
@@ -195,7 +186,7 @@ func (fb *funcBuilder) orderedOperands(es []ast.Expr) ([]ir.Operand, error) {
 			if err != nil {
 				return nil, err
 			}
-			dst := fb.allocValue(fb.l.intern(ir.BoolType{}))
+			dst := fb.allocValue(fb.l.boolType())
 			fb.emit(ir.Choose{Origin: fb.at(read), Dst: dst})
 			fb.emitIf(read, ir.Value{ID: dst}, ir.Block{ir.Assign{Origin: fb.at(read), Dst: slot, Src: v}}, nil)
 		}
@@ -251,42 +242,43 @@ func (fb *funcBuilder) assignmentOrder(s *ast.AssignStmt) error {
 	return nil
 }
 
+func typeCanReach(ty types.Type, local types.Object) bool {
+	var localArray *types.Array
+	if local != nil {
+		localArray, _ = local.Type().Underlying().(*types.Array)
+	}
+	for {
+		switch t := types.Unalias(ty).(type) {
+		case *types.Slice:
+			return local == nil || localArray != nil && types.Identical(localArray.Elem(), t.Elem())
+		case *types.Pointer:
+			if local == nil || types.Identical(t.Elem(), local.Type()) {
+				return true
+			}
+			ty = t.Elem()
+		default:
+			return false
+		}
+	}
+}
+
 // Check whether a call argument or receiver can reach the storage being read.
 func (fb *funcBuilder) callMayWrite(e ast.Expr, local types.Object) bool {
 	if fb.effects(e).calls == 0 {
 		return false
 	}
 	info := fb.l.pkg.Info
-	var localArray *types.Array
-	if local != nil {
-		localArray, _ = local.Type().Underlying().(*types.Array)
-	}
 	reaches := func(arg ast.Expr, ty types.Type, implicitAddr bool) bool {
-		addr, explicit := ast.Unparen(arg).(*ast.UnaryExpr)
-		if explicit && addr.Op == token.AND {
-			arg = addr.X
-			implicitAddr = true
+		if u, ok := ast.Unparen(arg).(*ast.UnaryExpr); ok && u.Op == token.AND {
+			arg, implicitAddr = u.X, true
 		}
-		for {
-			if sl, ok := types.Unalias(ty).(*types.Slice); ok {
-				return local == nil || localArray != nil && types.Identical(localArray.Elem(), sl.Elem())
+		if implicitAddr {
+			if id, ok := ast.Unparen(arg).(*ast.Ident); ok && local != nil {
+				obj := info.Uses[id]
+				return obj == local || typeCanReach(obj.Type(), local)
 			}
-			ptr, ok := types.Unalias(ty).(*types.Pointer)
-			if !ok {
-				return false
-			}
-			ty = ptr.Elem()
-			if local == nil {
-				return true
-			}
-			if types.Identical(ty, local.Type()) {
-				id, named := ast.Unparen(arg).(*ast.Ident)
-				if !implicitAddr || !named || info.Uses[id] == local {
-					return true
-				}
-			}
-			implicitAddr = false
 		}
+		return typeCanReach(ty, local)
 	}
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
@@ -298,7 +290,7 @@ func (fb *funcBuilder) callMayWrite(e ast.Expr, local types.Object) bool {
 			return true
 		}
 		if builtinName(info, c.Fun) == "copy" && len(c.Args) > 0 {
-			found = found || reaches(c.Args[0], info.TypeOf(c.Args[0]), false)
+			found = reaches(c.Args[0], info.TypeOf(c.Args[0]), false)
 			return !found
 		}
 		if _, sel := calleeFunc(info, c.Fun); sel != nil {
