@@ -222,7 +222,7 @@ func (fb *funcBuilder) update(n ast.Node, lhs ast.Expr, op ir.Op, rhs ast.Expr) 
 		return err
 	}
 	fb.placeTraps(lhs, place)
-	ty, err := fb.l.lowerType(fb.l.pkg.Info.TypeOf(lhs))
+	ty, err := fb.l.types.lower(fb.l.pkg.Info.TypeOf(lhs))
 	if err != nil {
 		return fmt.Errorf("%s: %w", fb.l.pos(lhs), err)
 	}
@@ -257,7 +257,7 @@ func (fb *funcBuilder) lowerFor(s *ast.ForStmt) error {
 	if err := fb.lowerStmt(s.Init); err != nil {
 		return err
 	}
-	var cond ir.Operand = ir.Const{Type: fb.l.boolType(), Bool: true}
+	var cond ir.Operand = ir.Const{Type: fb.l.types.boolType(), Bool: true}
 	head, err := fb.capture(func() error {
 		if s.Cond == nil {
 			return nil
@@ -303,7 +303,7 @@ func (fb *funcBuilder) lowerSwitch(s *ast.SwitchStmt) error {
 	return fb.switchCases(s.Body, func(e ast.Expr) (ir.Operand, error) {
 		v, err := fb.evalExpr(e)
 		if err == nil && tag != nil {
-			return fb.equality(e, ir.OpEq, fb.l.boolType(), tag, v)
+			return fb.equality(e, ir.OpEq, fb.l.types.boolType(), tag, v)
 		}
 		return v, err
 	}, func(c *ast.CaseClause) error { return fb.lowerStmt(&ast.BlockStmt{List: c.Body}) })

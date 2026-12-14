@@ -122,7 +122,7 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 	}
 
 	if selected.postSymbols["post_panicked"] {
-		ty := l.boolType()
+		ty := l.types.boolType()
 		dst := sb.allocValue(ty)
 		sb.emit(ir.Eval{Origin: sb.specOrigin("outcome"), Op: ir.OpPanicked, Dst: dst, Type: ty, Args: []ir.Operand{}})
 		sb.binds = append(sb.binds, ir.Bind{Role: ir.BindPost, Name: "post_panicked", Val: ir.Value{ID: dst}})
@@ -175,9 +175,9 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 
 func (sb *specBuilder) initDecl(field, name string, tyID ir.TypeID) ir.Value {
 	valueTy := tyID
-	ptr, isPtr := sb.l.prog.Types[tyID].(ir.PointerType)
+	elem, isPtr := sb.l.types.pointerElem(tyID)
 	if isPtr {
-		valueTy = ptr.Elem
+		valueTy = elem
 	}
 	chosen := sb.allocValue(valueTy)
 	locID := sb.addLocalDecl(name, tyID, nil)
@@ -283,10 +283,11 @@ func (sb *specBuilder) lowerStep(i int, step *frontend.CallStep) error {
 }
 
 func (sb *specBuilder) stepOperand(field, source, raw string, wantTy ir.TypeID) (ir.Operand, error) {
+	typesTbl := &sb.l.types
 	if slot, ok := sb.decls[raw]; ok {
 		arg := sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local})
-		target := sb.l.goTypes[wantTy]
-		if slot.ty == wantTy || target != nil && types.AssignableTo(sb.l.goTypes[slot.ty], target) {
+		target := typesTbl.goType(wantTy)
+		if slot.ty == wantTy || target != nil && types.AssignableTo(typesTbl.goType(slot.ty), target) {
 			v, err := sb.coerceGo(func() ir.Origin { return sb.specOrigin(field) }, arg, target)
 			if err == nil && sb.operandType(v) == wantTy {
 				return v, nil
@@ -295,12 +296,12 @@ func (sb *specBuilder) stepOperand(field, source, raw string, wantTy ir.TypeID) 
 		return nil, fmt.Errorf("spec %s %s: type mismatch for %q", sb.spec.ID, source, raw)
 	}
 	if raw == "nil" {
-		switch sb.l.baseType(wantTy).(type) {
+		switch typesTbl.base(wantTy).(type) {
 		case ir.InterfaceType, ir.ExternalType:
 			return ir.Const{Type: wantTy}, nil
 		}
 	}
-	if _, ok := sb.l.baseType(wantTy).(ir.StringType); ok && strings.HasPrefix(raw, `"`) {
+	if _, ok := typesTbl.base(wantTy).(ir.StringType); ok && strings.HasPrefix(raw, `"`) {
 		s, err := strconv.Unquote(raw)
 		if err != nil {
 			return nil, fmt.Errorf("spec %s %s: %w", sb.spec.ID, source, err)
@@ -312,7 +313,7 @@ func (sb *specBuilder) stepOperand(field, source, raw string, wantTy ir.TypeID) 
 		return nil, fmt.Errorf("spec %s %s: %q is not a declared variable or a supported literal",
 			sb.spec.ID, source, raw)
 	}
-	intTy, ok := sb.l.baseType(wantTy).(ir.IntType)
+	intTy, ok := typesTbl.base(wantTy).(ir.IntType)
 	if !ok {
 		return nil, fmt.Errorf("spec %s %s: integer literal %q requires integer parameter",
 			sb.spec.ID, source, raw)
@@ -360,7 +361,7 @@ func (sb *specBuilder) bindObserved(label string) error {
 		if err != nil {
 			return fmt.Errorf("spec %s %s: %w", sb.spec.ID, field, err)
 		}
-		if _, isStruct := sb.l.baseType(p.ty).(ir.StructType); isStruct {
+		if _, isStruct := sb.l.types.base(p.ty).(ir.StructType); isStruct {
 			return fmt.Errorf("spec %s %s: unsupported observed field type", sb.spec.ID, field)
 		}
 		sb.binds = append(sb.binds, ir.Bind{Role: role, Name: label + "_" + p.name, Val: sb.loadAt(sb.specOrigin(field), p.ty, p.place)})
@@ -393,7 +394,7 @@ func (sb *specBuilder) snapshot(label string) error {
 		field := fmt.Sprintf("decls[%d]", i)
 		name := label + "_" + d.Name
 		slot := sb.decls[d.Name]
-		if _, ptr := sb.l.prog.Types[slot.ty].(ir.PointerType); label == "post" && !ptr && (sb.returns[d.Name] || !sb.postSymbols[name]) {
+		if _, ptr := sb.l.types.pointerElem(slot.ty); label == "post" && !ptr && (sb.returns[d.Name] || !sb.postSymbols[name]) {
 			continue
 		}
 		val := sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local})
@@ -403,7 +404,7 @@ func (sb *specBuilder) snapshot(label string) error {
 }
 
 func (sb *specBuilder) lowerConds(kind string, conds []*frontend.Predicate, binds []ir.Bind, wrap func(ir.Origin, ir.Operand) ir.Stmt) {
-	boolTy := sb.l.boolType()
+	boolTy := sb.l.types.boolType()
 	for j, p := range conds {
 		field := fmt.Sprintf("%s[%d]", kind, j)
 		dst := sb.allocValue(boolTy)
@@ -421,7 +422,7 @@ func (sb *specBuilder) lowerConds(kind string, conds []*frontend.Predicate, bind
 				name += "$"
 			}
 			if !seen[name] {
-				local = append(local, ir.Bind{Name: name, Role: ir.BindLiteral, Referenced: true, Val: ir.Const{Type: sb.l.intern(ir.StringType{}), StringHex: literal}})
+				local = append(local, ir.Bind{Name: name, Role: ir.BindLiteral, Referenced: true, Val: ir.Const{Type: sb.l.types.stringType(), StringHex: literal}})
 				seen[name] = true
 			}
 			text.WriteString(p.Text[start:span.Start])
@@ -434,15 +435,15 @@ func (sb *specBuilder) lowerConds(kind string, conds []*frontend.Predicate, bind
 }
 
 func (sb *specBuilder) bindValue(role ir.BindRole, field, name string, ty ir.TypeID, v ir.Value) {
-	if _, aggregate := sb.l.baseType(ty).(ir.StructType); aggregate && !sb.symbols[name] {
+	if _, aggregate := sb.l.types.base(ty).(ir.StructType); aggregate && !sb.symbols[name] {
 		return
 	}
-	ptr, ok := sb.l.prog.Types[ty].(ir.PointerType)
+	elem, ok := sb.l.types.pointerElem(ty)
 	if !ok {
 		sb.binds = append(sb.binds, ir.Bind{Role: role, Name: name, Val: v})
 		return
 	}
-	arr, ok := sb.l.baseType(ptr.Elem).(ir.ArrayType)
+	arr, ok := sb.l.types.base(elem).(ir.ArrayType)
 	if !ok {
 		sb.binds = append(sb.binds, ir.Bind{Role: role, Name: name, Val: v})
 		return
@@ -450,11 +451,11 @@ func (sb *specBuilder) bindValue(role ir.BindRole, field, name string, ty ir.Typ
 	if sb.symbols[name] {
 		sb.binds = append(sb.binds, ir.Bind{Role: role, Name: name, Val: v})
 	}
-	elems := sb.loadAt(sb.specOrigin(field), ptr.Elem, ir.Deref{Ptr: v})
+	elems := sb.loadAt(sb.specOrigin(field), elem, ir.Deref{Ptr: v})
 	sb.binds = append(sb.binds,
 		ir.Bind{Role: role, Name: name + "_ptr", Val: v},
 		ir.Bind{Role: role, Name: name + "_elems_arr", Val: elems},
-		ir.Bind{Role: role, Name: name + "_elems_len", Val: ir.Const{Type: sb.int64Type(), Int: big.NewInt(arr.Len)}},
+		ir.Bind{Role: role, Name: name + "_elems_len", Val: ir.Const{Type: sb.l.types.int64Type(), Int: big.NewInt(arr.Len)}},
 	)
 }
 
@@ -465,7 +466,7 @@ func (l *lowerer) lowerDeclType(specID string, idx int, d *frontend.DeclSpec, t 
 	if d.LenSym != "" {
 		return 0, fmt.Errorf("spec %s decls[%d]: len_sym is not supported yet", specID, idx)
 	}
-	id, err := l.lowerType(t)
+	id, err := l.types.lower(t)
 	if err != nil {
 		return 0, fmt.Errorf("spec %s decls[%d]: %w", specID, idx, err)
 	}

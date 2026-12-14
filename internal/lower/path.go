@@ -118,12 +118,12 @@ func (sb *specBuilder) fieldPath(field, path string, writing bool) (specPlace, e
 				return p, err
 			}
 		} else {
-			p.place = ir.Index{Base: p.place, Index: ir.Const{Type: sb.int64Type(), Int: big.NewInt(step.index)}}
+			p.place = ir.Index{Base: p.place, Index: ir.Const{Type: sb.l.types.int64Type(), Int: big.NewInt(step.index)}}
 			p.name += fmt.Sprintf(".%d", step.index)
 			t = t.Underlying().(*types.Array).Elem()
 		}
 		var err error
-		p.ty, err = sb.l.lowerType(t)
+		p.ty, err = sb.l.types.lower(t)
 		if err != nil {
 			return p, err
 		}

@@ -27,7 +27,7 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 	if tv.IsNil() {
 		return untypedNil(), nil
 	}
-	tyID, err := fb.l.lowerType(tv.Type)
+	tyID, err := fb.l.types.lower(tv.Type)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", fb.l.pos(expr), err)
 	}
@@ -51,7 +51,7 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 		return vals[0], nil
 	case *ast.CompositeLit:
 		if len(e.Elts) == 0 {
-			switch fb.l.baseType(tyID).(type) {
+			switch fb.l.types.base(tyID).(type) {
 			case ir.StructType, ir.ArrayType:
 				return fb.load(e, tyID, fb.tempLocal(tyID)), nil
 			}
@@ -146,13 +146,13 @@ func (fb *funcBuilder) untypedShiftCount(op ir.Op, e ast.Expr) (ir.Operand, bool
 	if !ok {
 		return nil, false
 	}
-	return ir.Const{Type: fb.l.intern(ir.IntType{Bits: 64}), Int: new(big.Int).SetUint64(count)}, true
+	return ir.Const{Type: fb.l.types.uint64Type(), Int: new(big.Int).SetUint64(count)}, true
 }
 
 func (fb *funcBuilder) binary(e ast.Node, op ir.Op, tyID ir.TypeID, lhs, rhs ir.Operand) ir.Operand {
 	if op == ir.OpShl || op == ir.OpShr {
 		ty := fb.operandType(rhs)
-		if _, constant := rhs.(ir.Const); !constant && fb.l.baseType(ty).(ir.IntType).Signed {
+		if _, constant := rhs.(ir.Const); !constant && fb.l.types.base(ty).(ir.IntType).Signed {
 			fb.trap(e, ir.TrapNegativeShift, ir.OpLt, rhs, ir.Const{Type: ty, Int: big.NewInt(0)})
 		}
 	}
@@ -260,7 +260,7 @@ func (fb *funcBuilder) arraySlice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, e
 			bounds[i] = v
 		}
 	}
-	ptrTy, err := fb.l.lowerType(types.NewPointer(base))
+	ptrTy, err := fb.l.types.lower(types.NewPointer(base))
 	if err != nil {
 		return nil, err
 	}
@@ -276,8 +276,8 @@ func (fb *funcBuilder) arraySlice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, e
 	if err != nil {
 		return nil, err
 	}
-	fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: ir.Const{Type: fb.l.boolType()}})
-	idx := fb.int64Type()
+	fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: ir.Const{Type: fb.l.types.boolType()}})
+	idx := fb.l.types.int64Type()
 	lo, err := fb.constOperand(idx, bounds[0])
 	if err != nil {
 		return nil, err
@@ -306,17 +306,17 @@ func (b *irBuilder) selectionPath(n ast.Node, base ir.Place, t types.Type, path 
 	for i, index := range path {
 		if ptr, ok := t.Underlying().(*types.Pointer); ok {
 			if i > 0 {
-				ty, err := fb.l.lowerType(t)
+				ty, err := b.l.types.lower(t)
 				if err != nil {
 					return nil, nil, err
 				}
-				fb.placeTraps(n, loweredPlace{Place: base})
-				base = ir.Deref{Ptr: fb.load(n, ty, base)}
+				b.placeTraps(n, loweredPlace{Place: base})
+				base = ir.Deref{Ptr: b.load(n, ty, base)}
 			}
 			t = ptr.Elem()
 		}
 		st := t.Underlying().(*types.Struct)
-		projected := fb.l.fields.projection(st)[index]
+		projected := b.l.types.fieldIndex(st, index)
 		if projected < 0 {
 			return nil, nil, fmt.Errorf("missing selected field %s", st.Field(index).Name())
 		}
@@ -347,26 +347,26 @@ func (fb *funcBuilder) place(e ast.Expr) (loweredPlace, error) {
 func (b *irBuilder) placeTraps(n ast.Node, place loweredPlace) {
 	switch dst := ir.Root(place.Place).(type) {
 	case ir.Deref:
-		fb.nilTrap(n, dst.Ptr)
+		b.nilTrap(n, dst.Ptr)
 	case ir.Index:
-		boolTy := fb.l.boolType()
-		fb.placeTraps(n, loweredPlace{Place: dst.Base})
+		boolTy := b.l.types.boolType()
+		b.placeTraps(n, loweredPlace{Place: dst.Base})
 		var cond ir.Operand = ir.Const{Type: boolTy}
 		if _, constant := dst.Index.(ir.Const); !constant {
 			// A negative Go index converts to a uint64 above any array length.
-			u64 := fb.l.intern(ir.IntType{Bits: 64})
-			idx := fb.emitEval(n, ir.OpConvert, u64, dst.Index)
-			cond = fb.emitEval(n, ir.OpGe, boolTy, idx, ir.Const{Type: u64, Int: big.NewInt(place.arrayLen)})
+			u64 := b.l.types.uint64Type()
+			idx := b.emitEval(n, ir.OpConvert, u64, dst.Index)
+			cond = b.emitEval(n, ir.OpGe, boolTy, idx, ir.Const{Type: u64, Int: big.NewInt(place.arrayLen)})
 		}
-		fb.emit(ir.Trap{Origin: fb.at(n), Kind: ir.TrapBounds, Cond: cond})
+		b.emit(ir.Trap{Origin: b.at(n), Kind: ir.TrapBounds, Cond: cond})
 	}
 }
 
 func (fb *funcBuilder) address(e ast.Expr, ty ir.TypeID) (ir.Operand, error) {
 	switch x := ast.Unparen(e).(type) {
 	case *ast.CompositeLit:
-		elem := fb.l.baseType(ty).(ir.PointerType).Elem
-		_, array := fb.l.baseType(elem).(ir.ArrayType)
+		elem := fb.l.types.base(ty).(ir.PointerType).Elem
+		_, array := fb.l.types.base(elem).(ir.ArrayType)
 		if len(x.Elts) == 0 || array {
 			dst := fb.allocValue(ty)
 			fb.emit(ir.New{Origin: fb.at(e), Dst: dst, Type: elem})
@@ -377,7 +377,7 @@ func (fb *funcBuilder) address(e ast.Expr, ty ir.TypeID) (ir.Operand, error) {
 			if err != nil {
 				return nil, err
 			}
-			idxTy := fb.int64Type()
+			idxTy := fb.l.types.int64Type()
 			for i, v := range values {
 				idx := ir.Const{Type: idxTy, Int: big.NewInt(int64(i))}
 				p := ir.Index{Base: ir.Deref{Ptr: ir.Value{ID: dst}}, Index: idx}
@@ -421,7 +421,7 @@ func calleeFunc(info *types.Info, fun ast.Expr) (*types.Func, *ast.SelectorExpr)
 func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	info := fb.l.pkg.Info
 	if info.Types[c.Fun].IsType() {
-		ty, err := fb.l.lowerType(info.TypeOf(c))
+		ty, err := fb.l.types.lower(info.TypeOf(c))
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
 		}
@@ -432,14 +432,14 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		if isUntypedNil(v) {
 			return []ir.Operand{ir.Const{Type: ty}}, nil
 		}
-		if _, ok := fb.l.baseType(ty).(ir.InterfaceType); ok {
+		if _, ok := fb.l.types.base(ty).(ir.InterfaceType); ok {
 			v, err = fb.coerceAt(c, v, info.TypeOf(c))
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
 			}
 			return []ir.Operand{v}, nil
 		}
-		if _, ok := fb.l.baseType(ty).(ir.IntType); !ok && !isString(info.TypeOf(c)) {
+		if _, ok := fb.l.types.base(ty).(ir.IntType); !ok && !isString(info.TypeOf(c)) {
 			return nil, fmt.Errorf("%s: unsupported conversion", fb.l.pos(c))
 		}
 		return []ir.Operand{fb.emitEval(c, ir.OpConvert, ty, v)}, nil
@@ -450,14 +450,14 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		if _, err := fb.evalExpr(c.Args[0]); err != nil {
 			return nil, err
 		}
-		fb.emit(ir.Trap{Origin: fb.at(c), Kind: ir.TrapPanic, Cond: ir.Const{Type: fb.l.boolType(), Bool: true}})
+		fb.emit(ir.Trap{Origin: fb.at(c), Kind: ir.TrapPanic, Cond: ir.Const{Type: fb.l.types.boolType(), Bool: true}})
 		return nil, nil
 	case "copy":
 		args, err := fb.orderedOperands(c.Args)
 		if err != nil {
 			return nil, err
 		}
-		dst := fb.allocValue(fb.int64Type())
+		dst := fb.allocValue(fb.l.types.int64Type())
 		fb.emit(ir.Call{Origin: fb.at(c), Callee: ir.Callee{Kind: ir.CalleeBuiltin, Name: "copy"}, Args: args, Dsts: []ir.ValueID{dst}})
 		return []ir.Operand{ir.Value{ID: dst}}, nil
 	}
@@ -533,7 +533,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	dsts := make([]ir.ValueID, sig.Results().Len())
 	results := make([]ir.Operand, len(dsts))
 	for i := range dsts {
-		ty, err := fb.l.lowerType(sig.Results().At(i).Type())
+		ty, err := fb.l.types.lower(sig.Results().At(i).Type())
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
 		}
@@ -545,7 +545,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 }
 
 func (fb *funcBuilder) evalReceiver(c *ast.CallExpr, recvSel *ast.SelectorExpr, want types.Type) (ir.Operand, error) {
-	ty, err := fb.l.lowerType(want)
+	ty, err := fb.l.types.lower(want)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
 	}
@@ -582,20 +582,20 @@ func (b *irBuilder) adaptReceiver(n ast.Node, base ir.Place, t, want types.Type)
 	if err != nil {
 		return nil, err
 	}
-	fb.placeTraps(n, loweredPlace{Place: base})
-	got, err := fb.l.lowerType(t)
+	b.placeTraps(n, loweredPlace{Place: base})
+	got, err := b.l.types.lower(t)
 	if err != nil {
 		return nil, err
 	}
 	if got == ty {
-		return fb.load(n, ty, base), nil
+		return b.load(n, ty, base), nil
 	}
 	if _, ok := want.(*types.Pointer); ok {
-		dst := fb.allocValue(ty)
-		fb.emit(ir.AddrOf{Origin: fb.at(n), Dst: dst, Src: base})
+		dst := b.allocValue(ty)
+		b.emit(ir.AddrOf{Origin: b.at(n), Dst: dst, Src: base})
 		return ir.Value{ID: dst}, nil
 	}
-	ptr := fb.load(n, got, base)
-	fb.nilTrap(n, ptr)
-	return fb.load(n, ty, ir.Deref{Ptr: ptr}), nil
+	ptr := b.load(n, got, base)
+	b.nilTrap(n, ptr)
+	return b.load(n, ty, ir.Deref{Ptr: ptr}), nil
 }
