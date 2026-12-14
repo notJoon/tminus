@@ -241,6 +241,13 @@ type loweredPlace struct {
 
 func (fb *funcBuilder) indexPlace(e *ast.IndexExpr) (loweredPlace, error) {
 	t := fb.l.pkg.Info.TypeOf(e.X).Underlying()
+	if _, ok := t.(*types.Slice); ok {
+		args, err := fb.orderedOperands([]ast.Expr{e.X, e.Index})
+		if err != nil {
+			return loweredPlace{}, err
+		}
+		return loweredPlace{Place: ir.SliceIndex{Slice: args[0], Index: args[1]}}, nil
+	}
 	ptr, indirect := t.(*types.Pointer)
 	if indirect {
 		t = ptr.Elem().Underlying()
@@ -373,6 +380,13 @@ func (b *irBuilder) placeTraps(n ast.Node, place loweredPlace) {
 	switch dst := ir.Root(place.Place).(type) {
 	case ir.Deref:
 		b.nilTrap(n, dst.Ptr)
+	case ir.SliceIndex:
+		u64 := b.l.types.uint64Type()
+		length := b.emitEval(n, ir.OpLen, b.l.types.int64Type(), dst.Slice)
+		limit := b.emitEval(n, ir.OpConvert, u64, length)
+		index := b.emitEval(n, ir.OpConvert, u64, dst.Index)
+		bad := b.emitEval(n, ir.OpGe, b.l.types.boolType(), index, limit)
+		b.emit(ir.Trap{Origin: b.at(n), Kind: ir.TrapBounds, Cond: bad})
 	case ir.Index:
 		boolTy := b.l.types.boolType()
 		b.placeTraps(n, loweredPlace{Place: dst.Base})

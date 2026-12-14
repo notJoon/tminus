@@ -70,7 +70,11 @@ func (v Local) MarshalJSON() ([]byte, error)   { type t Local; return marshalKin
 func (v Global) MarshalJSON() ([]byte, error)  { type t Global; return marshalKind("global", t(v)) }
 func (v FieldOf) MarshalJSON() ([]byte, error) { type t FieldOf; return marshalKind("field_of", t(v)) }
 func (v Index) MarshalJSON() ([]byte, error)   { type t Index; return marshalKind("index", t(v)) }
-func (v Deref) MarshalJSON() ([]byte, error)   { type t Deref; return marshalKind("deref", t(v)) }
+func (v SliceIndex) MarshalJSON() ([]byte, error) {
+	type t SliceIndex
+	return marshalKind("slice_index", t(v))
+}
+func (v Deref) MarshalJSON() ([]byte, error) { type t Deref; return marshalKind("deref", t(v)) }
 
 func (v Value) MarshalJSON() ([]byte, error) { type t Value; return marshalKind("value", t(v)) }
 

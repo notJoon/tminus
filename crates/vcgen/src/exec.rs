@@ -793,6 +793,34 @@ impl<'a> Executor<'a> {
         Ok(value)
     }
 
+    fn slice_index(
+        &mut self,
+        frame: &Frame,
+        slice: &Operand,
+        index: &Operand,
+    ) -> Result<(SliceHeader, TypeId, TermId), VcError> {
+        let Type::Slice { elem } = self.program.underlying(self.operand_type(frame, slice)?)?
+        else {
+            return invalid_ir!("slice index requires a slice");
+        };
+        let Val::Slice(header) = self.eval_operand(frame, slice)? else {
+            return invalid_ir!("expected slice value");
+        };
+        let idx = self.eval_scalar(frame, index)?;
+        if !matches!(self.terms.ty(idx), Ty::Int { .. }) {
+            return invalid_ir!("slice index requires an integer");
+        }
+        let (offset, _) = header.window.offset_and_len();
+        let physical = if offset == 0 {
+            idx
+        } else {
+            let base = self.terms.math_int(offset);
+            self.terms
+                .fold_op(TermOp::Add, Ty::MathInt, vec![base, idx])
+        };
+        Ok((header, *elem, physical))
+    }
+
     fn read_place(&mut self, frame: &Frame, place: &Place) -> Result<Val, VcError> {
         match place {
             Place::Local { local } => match frame.addresses.get(local) {
@@ -808,6 +836,17 @@ impl<'a> Executor<'a> {
                     return invalid_ir!("expected struct");
                 };
                 Ok(at(&fields, *field, "field")?.clone())
+            }
+            Place::SliceIndex { slice, index } => {
+                let (header, elem, idx) = self.slice_index(frame, slice, index)?;
+                let Val::Scalar(mut value) = self.zero_val(elem)? else {
+                    return unsupported!("non-scalar slice element");
+                };
+                for (id, selected) in header.backing {
+                    let v = self.terms.select(self.storage.backing_array(id)?, idx)?;
+                    value = self.terms.ite(selected, v, value);
+                }
+                Ok(Val::Scalar(value))
             }
             Place::Index { base, index } => {
                 let Val::Array(arr) = self.read_place(frame, base)? else {
@@ -840,6 +879,18 @@ impl<'a> Executor<'a> {
                 };
                 *at_mut(&mut fields, *field, "field")? = val;
                 self.write_place(frame, base, Val::Struct(fields))?;
+            }
+            Place::SliceIndex { slice, index } => {
+                let (header, _, idx) = self.slice_index(frame, slice, index)?;
+                let Val::Scalar(value) = val else {
+                    return unsupported!("non-scalar slice element");
+                };
+                for (id, selected) in header.backing {
+                    let old = self.storage.backing_array(id)?;
+                    let updated = self.terms.store(old, idx, value)?;
+                    *self.storage.value_mut(id)? =
+                        Val::Array(self.terms.ite(selected, updated, old));
+                }
             }
             Place::Index { base, index } => {
                 let Val::Array(arr) = self.read_place(frame, base)? else {

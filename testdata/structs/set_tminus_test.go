@@ -20,3 +20,16 @@ func VerifySliceLengths() {
 	tm.Assert(len(view) == 2)
 	tm.Assert(len(a[3:3]) == 0)
 }
+
+func VerifySliceIndex(i int) {
+	tm.Assume(i >= 0 && i < 2)
+	var a [4]int
+	s := a[1:3]
+	saved := s
+	s, s[0] = a[0:1], 29
+	before := a[1]
+	saved[i] = 17
+	tm.Assert(before == 29)
+	tm.Assert(a[i+1] == 17)
+	tm.Assert(s[0] == 0)
+}

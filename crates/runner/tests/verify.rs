@@ -912,6 +912,9 @@ fn safety_scan_reports_each_reachable_failure_and_keeps_unsupported_rows() {
     assert_eq!(alias["model"]["*input a"], "4");
     assert_eq!(alias["model"]["input a"], alias["model"]["input b"]);
     assert_eq!(row("WithPremise")["verdict"], "unsat");
+    let empty = &row("EmptySliceIndex")["obligations"][0];
+    assert_eq!(empty["kind"], "bounds");
+    assert!(empty["model"].is_object());
     assert!(
         row("Unsupported")["error"]["message"]
             .as_str()

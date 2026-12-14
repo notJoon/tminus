@@ -221,6 +221,23 @@ func (fc *funcChecker) placeType(pl ir.Place) (ir.TypeID, error) {
 			return 0, errors.New("invalid struct field")
 		}
 		return base.Fields[p.Field].Type, nil
+	case ir.SliceIndex:
+		ty, err := fc.operandType(p.Slice)
+		if err != nil {
+			return 0, err
+		}
+		sl, ok := fc.underlying(ty).(ir.SliceType)
+		if !ok {
+			return 0, errors.New("slice index requires slice")
+		}
+		idx, err := fc.operandType(p.Index)
+		if err != nil {
+			return 0, err
+		}
+		if _, ok := fc.underlying(idx).(ir.IntType); !ok {
+			return 0, errors.New("slice index requires integer")
+		}
+		return sl.Elem, nil
 	case ir.Index:
 		ty, err := fc.placeType(p.Base)
 		if err != nil {

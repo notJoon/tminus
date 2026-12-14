@@ -377,6 +377,7 @@ pub enum Place {
     Global { global: GlobalId },
     FieldOf { base: Box<Place>, field: u32 },
     Index { base: Box<Place>, index: Operand },
+    SliceIndex { slice: Operand, index: Operand },
     Deref { ptr: Operand },
 }
 

@@ -41,6 +41,14 @@ type Index struct {
 	Index Operand `json:"index"`
 }
 
+// SliceIndex retains the evaluated slice header across RHS evaluation and writes.
+type SliceIndex struct {
+	Slice Operand `json:"slice"`
+	Index Operand `json:"index"`
+}
+
+func (SliceIndex) isPlace() {}
+
 type Deref struct {
 	Ptr Operand `json:"ptr"`
 }
