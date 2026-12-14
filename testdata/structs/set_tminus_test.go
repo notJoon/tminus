@@ -11,3 +11,12 @@ func VerifySetTwice(x Op) {
 	tm.Assert(saved == x)
 	tm.Assert(i.X == 7)
 }
+
+func VerifySliceLengths() {
+	var a [4]int
+	var empty []int
+	view := a[1:3]
+	tm.Assert(len(empty) == 0)
+	tm.Assert(len(view) == 2)
+	tm.Assert(len(a[3:3]) == 0)
+}

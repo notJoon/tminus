@@ -37,3 +37,7 @@ already carry their length.
 
 This metric covers translation to checked IR. Running a spec or safety scan
 also requires modelable inputs and successful VC generation and solving.
+
+With slice length implemented, 16 of 70 bodies still lower. All 19 former
+`len` rejections now reach slice indexing. This identifies the next operation
+needed by the same declarations.

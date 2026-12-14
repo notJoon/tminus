@@ -471,6 +471,19 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	}
 
 	switch builtinName(info, c.Fun) {
+	case "len":
+		if _, ok := info.TypeOf(c.Args[0]).Underlying().(*types.Slice); !ok {
+			return nil, fmt.Errorf("%s: unsupported nonconstant len of %s", fb.l.pos(c), info.TypeOf(c.Args[0]))
+		}
+		value, err := fb.evalExpr(c.Args[0])
+		if err != nil {
+			return nil, err
+		}
+		ty, err := fb.l.types.lower(info.TypeOf(c))
+		if err != nil {
+			return nil, err
+		}
+		return []ir.Operand{fb.emitEval(c, ir.OpLen, ty, value)}, nil
 	case "panic":
 		if _, err := fb.evalExpr(c.Args[0]); err != nil {
 			return nil, err

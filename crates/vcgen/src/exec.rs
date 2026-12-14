@@ -315,6 +315,33 @@ impl<'a> Executor<'a> {
             }
             Stmt::Eval {
                 dst,
+                op: Op::Len,
+                args,
+                ty,
+                ..
+            } => {
+                let [arg] = args.as_slice() else {
+                    return invalid_ir!("len expects one slice");
+                };
+                let Val::Slice(slice) = self.eval_operand(frame, arg)? else {
+                    return invalid_ir!("len expects a slice");
+                };
+                let result_ty = self.program.term_ty(*ty)?;
+                if result_ty
+                    != (Ty::Int {
+                        bits: 64,
+                        signed: true,
+                    })
+                    || *ty != func.value_ty(*dst)?
+                {
+                    return invalid_ir!("len requires int result");
+                }
+                let (_, len) = slice.window.offset_and_len();
+                let term = self.terms.int_lit(len.into(), result_ty);
+                self.set_value(frame, *dst, Val::Scalar(term))
+            }
+            Stmt::Eval {
+                dst,
                 op: Op::Panicked,
                 ..
             } => {
