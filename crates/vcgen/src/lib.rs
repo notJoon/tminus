@@ -8,6 +8,18 @@ macro_rules! id {
     )*};
 }
 
+macro_rules! invalid_ir {
+    ($($tt:tt)*) => {
+        Err($crate::VcError::InvalidIr(format!($($tt)*)))
+    };
+}
+
+macro_rules! unsupported {
+    ($($tt:tt)*) => {
+        Err($crate::VcError::Unsupported(format!($($tt)*)))
+    };
+}
+
 pub mod ir;
 pub mod term;
 
@@ -15,6 +27,9 @@ mod exec;
 mod validate;
 pub use validate::{parse_program, validate};
 
+mod value;
+
+pub use exec::generate;
 use ir::{FuncId, Span, SpecPath, StmtId, TrapKind};
 use term::{TermId, TermTable};
 
@@ -92,6 +107,21 @@ pub struct Obligation {
     pub predicate: TermId,
     pub origin: Origin,
 }
+impl Origin {
+    pub fn location(&self, files: &[ir::File]) -> String {
+        if let Some(span) = self.span {
+            let path = files
+                .get(span.file.0 as usize)
+                .map_or("<unknown>", |f| &f.path);
+            format!("{path}:{}:{}", span.line, span.col)
+        } else if let Some(spec) = &self.spec {
+            format!("{}:{}", spec.spec, spec.field)
+        } else {
+            format!("func#{}@stmt#{}", self.func.0, self.stmt.0)
+        }
+    }
+}
+
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObligationKind {
@@ -119,6 +149,16 @@ pub struct RawSmt {
 #[derive(Debug)]
 pub struct RawBind {
     pub ty: Option<ir::TypeId>,
+
+pub(crate) fn at<'v, T>(v: &'v [T], id: u32, what: &str) -> Result<&'v T, VcError> {
+    v.get(id as usize)
+        .ok_or_else(|| VcError::InvalidIr(format!("{what} {id} out of range")))
+}
+
+pub(crate) fn at_mut<'v, T>(v: &'v mut [T], id: u32, what: &str) -> Result<&'v mut T, VcError> {
+    v.get_mut(id as usize)
+        .ok_or_else(|| VcError::InvalidIr(format!("{what} {id} out of range")))
+}
     pub name: String,
     pub role: ir::BindRole,
     pub referenced: bool,
