@@ -3,6 +3,13 @@
   "package_dir": ".",
   "specs": [
     {
+      "id": "PositionalLiteral_projected_field",
+      "decls": [{"name": "m", "type": "*Links"}, {"name": "x", "type": "Op"}],
+      "steps": [{"call": "PositionalLiteral", "args": ["m", "x"], "returns": ["v"]}],
+      "observe": ["m.Inner.X"],
+      "postconditions": ["(= post_v pre_x)", "(= post_m.Inner.X 7)"]
+    },
+    {
       "decls": [
         {
           "name": "x",

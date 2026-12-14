@@ -15,7 +15,7 @@ fn calls_bits_verdicts() {
 
 #[test]
 fn structs_verdicts() {
-    check_verdicts("structs", 40);
+    check_verdicts("structs", 41);
 }
 
 fn check_verdicts(suite: &str, count: usize) {

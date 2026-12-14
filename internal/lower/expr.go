@@ -50,9 +50,11 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 		}
 		return vals[0], nil
 	case *ast.CompositeLit:
-		if len(e.Elts) == 0 {
-			switch fb.l.types.base(tyID).(type) {
-			case ir.StructType, ir.ArrayType:
+		switch fb.l.types.base(tyID).(type) {
+		case ir.StructType:
+			return fb.structLiteral(e, tyID, tv.Type.Underlying().(*types.Struct))
+		case ir.ArrayType:
+			if len(e.Elts) == 0 {
 				return fb.load(e, tyID, fb.tempLocal(tyID)), nil
 			}
 		}
@@ -114,6 +116,29 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 	default:
 		return nil, fmt.Errorf("%s: unsupported Go expression %T", fb.l.pos(expr), expr)
 	}
+}
+
+func (fb *funcBuilder) structLiteral(e *ast.CompositeLit, ty ir.TypeID, st *types.Struct) (ir.Operand, error) {
+	// Evaluate all positional elements: even a field omitted from the IR may have an initializer with side effects.
+	values, err := fb.orderedOperands(e.Elts)
+	if err != nil {
+		return nil, err
+	}
+	dst := fb.tempLocal(ty)
+	for i, value := range values {
+		field := st.Field(i)
+		index := fb.l.types.fieldIndex(st, i)
+		if index < 0 || field.Name() == "_" {
+			continue
+		}
+		elem := e.Elts[i]
+		src, err := fb.coerceAt(elem, value, field.Type())
+		if err != nil {
+			return nil, err
+		}
+		fb.emit(ir.Assign{Origin: fb.at(elem), Dst: ir.FieldOf{Base: dst, Field: index}, Src: src})
+	}
+	return fb.load(e, ty, dst), nil
 }
 
 func (fb *funcBuilder) exprList(es []ast.Expr) ([]ir.Operand, error) {
