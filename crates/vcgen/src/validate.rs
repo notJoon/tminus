@@ -1,5 +1,5 @@
 use crate::VcError;
-use crate::ir::{Op, Operand, Program, Stmt, Type};
+use crate::ir::{CalleeKind, Op, Operand, Program, Stmt, Type, VERSION};
 
 /// Parses and validates a lowered program. A stale IR version is named before any
 /// schema error it would otherwise cause.
@@ -8,10 +8,10 @@ pub fn parse_program(raw: &[u8]) -> Result<Program, VcError> {
     struct Header {
         version: u32,
     }
-    if let Ok(header) = serde_json::from_slice::<Header>(raw)
-        && header.version != crate::ir::VERSION
+    if let Ok(h) = serde_json::from_slice::<Header>(raw)
+        && h.version != VERSION
     {
-        return Err(VcError::UnsupportedVersion(header.version));
+        return Err(VcError::UnsupportedVersion(h.version));
     }
     let program: Program =
         serde_json::from_slice(raw).map_err(|e| VcError::InvalidIr(format!("parse: {e}")))?;
@@ -21,7 +21,7 @@ pub fn parse_program(raw: &[u8]) -> Result<Program, VcError> {
 
 /// Checks semantic invariants at the CheckedProgram file boundary.
 pub fn validate(program: &Program) -> Result<(), VcError> {
-    if program.version != crate::ir::VERSION {
+    if program.version != VERSION {
         return Err(VcError::UnsupportedVersion(program.version));
     }
     for (i, ty) in program.types.iter().enumerate() {
@@ -32,33 +32,30 @@ pub fn validate(program: &Program) -> Result<(), VcError> {
                 method_count,
                 ..
             } => {
-                for (j, method) in methods.iter().enumerate() {
-                    if method.index >= *method_count {
-                        return Err(VcError::InvalidIr(format!(
+                for (j, m) in methods.iter().enumerate() {
+                    if m.index >= *method_count {
+                        return invalid_ir!(
                             "types[{i}].methods[{j}]: invalid method index {}",
-                            method.index
-                        )));
+                            m.index
+                        );
                     }
                 }
                 for (j, id) in implementors.iter().enumerate() {
-                    let Some(candidate) = program.types.get(id.0 as usize) else {
-                        return Err(VcError::InvalidIr(format!(
-                            "types[{i}].implementors[{j}]: invalid type {}",
-                            id.0
-                        )));
+                    let Some(cand) = program.types.get(id.0 as usize) else {
+                        return invalid_ir!("types[{i}].implementors[{j}]: invalid type {}", id.0);
                     };
-                    let candidate = match candidate {
+                    let cand = match cand {
                         Type::Named { underlying, .. } => program.types.get(underlying.0 as usize),
                         ty => Some(ty),
                     };
                     if matches!(
-                        candidate,
+                        cand,
                         None | Some(Type::Named { .. } | Type::Interface { .. })
                     ) {
-                        return Err(VcError::InvalidIr(format!(
+                        return invalid_ir!(
                             "types[{i}].implementors[{j}]: type {} must be concrete",
                             id.0
-                        )));
+                        );
                     }
                 }
             }
@@ -68,9 +65,7 @@ pub fn validate(program: &Program) -> Result<(), VcError> {
                     None | Some(Type::Named { .. })
                 ) =>
             {
-                return Err(VcError::InvalidIr(format!(
-                    "types[{i}]: invalid underlying type"
-                )));
+                return invalid_ir!("types[{i}]: invalid underlying type");
             }
             _ => {}
         }
@@ -78,10 +73,7 @@ pub fn validate(program: &Program) -> Result<(), VcError> {
     for (i, spec) in program.specs.iter().enumerate() {
         for id in spec.contracts.keys() {
             if program.contract_targets.get(id.0 as usize).is_none() {
-                return Err(VcError::InvalidIr(format!(
-                    "specs[{i}].contracts[{}]: invalid contract target",
-                    id.0
-                )));
+                return invalid_ir!("specs[{i}].contracts[{}]: invalid contract target", id.0);
             }
         }
     }
@@ -89,10 +81,7 @@ pub fn validate(program: &Program) -> Result<(), VcError> {
         if let Some(id) = func.contract
             && program.contract_targets.get(id.0 as usize) != Some(&func.name)
         {
-            return Err(VcError::InvalidIr(format!(
-                "funcs[{i}]: invalid contract target {}",
-                id.0
-            )));
+            return invalid_ir!("funcs[{i}]: invalid contract target {}", id.0);
         }
         let mut blocks = vec![&func.body];
         while let Some(block) = blocks.pop() {
@@ -109,48 +98,47 @@ pub fn validate(program: &Program) -> Result<(), VcError> {
                         args,
                         ..
                     } => {
-                        let invalid = |reason: &str| {
+                        let err = |msg: &str| {
                             VcError::InvalidIr(format!(
-                                "funcs[{i}] stmt {}: {op:?}: {reason}",
+                                "funcs[{i}] stmt {}: {op:?}: {msg}",
                                 origin.stmt.0
                             ))
                         };
                         let [arg] = args.as_slice() else {
-                            return Err(invalid("expected one interface operand"));
+                            return Err(err("expected one interface operand"));
                         };
-                        let source = match arg {
+                        let src = match arg {
                             Operand::Const { ty, .. } => *ty,
-                            Operand::Value { id } => *func
-                                .values
-                                .get(id.0 as usize)
-                                .ok_or_else(|| invalid("invalid operand value"))?,
+                            Operand::Value { id } => func
+                                .value_ty(*id)
+                                .map_err(|_| err("invalid operand value"))?,
                         };
                         let Type::Interface {
                             open, implementors, ..
-                        } = crate::exec::underlying(program, source)
-                            .map_err(|_| invalid("invalid operand type"))?
+                        } = program
+                            .underlying(src)
+                            .map_err(|_| err("invalid operand type"))?
                         else {
-                            return Err(invalid("expected interface operand"));
+                            return Err(err("expected interface operand"));
                         };
                         if !open && !implementors.contains(ty) {
-                            return Err(invalid(&format!(
+                            return Err(err(&format!(
                                 "type {} outside implementors of interface {}",
-                                ty.0, source.0
+                                ty.0, src.0
                             )));
                         }
                     }
                     Stmt::Call { origin, callee, .. } => {
                         if let Some(id) = callee.contract
-                            && (!matches!(
-                                callee.kind,
-                                crate::ir::CalleeKind::Extern | crate::ir::CalleeKind::Iface
-                            ) || program.contract_targets.get(id.0 as usize)
-                                != Some(&callee.name))
+                            && (!matches!(callee.kind, CalleeKind::Extern | CalleeKind::Iface)
+                                || program.contract_targets.get(id.0 as usize)
+                                    != Some(&callee.name))
                         {
-                            return Err(VcError::InvalidIr(format!(
+                            return invalid_ir!(
                                 "funcs[{i}] stmt {}: invalid contract target {}",
-                                origin.stmt.0, id.0
-                            )));
+                                origin.stmt.0,
+                                id.0
+                            );
                         }
                     }
                     _ => {}

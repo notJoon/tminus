@@ -229,20 +229,26 @@ impl Report {
                         .trim_start_matches(&format!("{}:", row.id))
                         .to_owned(),
                 };
-                let mut detail = format!("failed {} at {location}", ob.kind);
+                let mut detail = match &ob.predicate {
+                    Some(text) => format!(
+                        "failed {}: {} ({location})",
+                        ob.kind,
+                        predicate_preview(text)
+                    ),
+                    None => format!("failed {} at {location}", ob.kind),
+                };
                 if !model.is_empty() {
                     let mut values: Vec<_> = model.iter().collect();
                     values.sort_by_key(|(name, _)| name.starts_with("post_"));
-                    let bindings: Vec<_> = values
-                        .into_iter()
-                        .map(|(name, value)| format!("{name} = {}", model_value(value)))
-                        .collect();
-                    write!(detail, ": {}", bindings.join(", ")).unwrap();
+                    detail.push('\n');
+                    for (name, value) in values {
+                        write!(detail, "\n    {name} = {}", model_value(value)).unwrap();
+                    }
                 }
                 details.push(detail);
             }
             if !details.is_empty() {
-                writeln!(md, "\n**{}** {}", row.id, details.join("  \n")).unwrap();
+                writeln!(md, "\n**{}**\n\n{}", row.id, details.join("\n\n")).unwrap();
             }
         }
         writeln!(
@@ -252,6 +258,16 @@ impl Report {
         .unwrap();
         md
     }
+}
+
+fn predicate_preview(text: &str) -> String {
+    let mut lines = text.trim().lines();
+    let mut chars = lines.next().unwrap_or_default().chars();
+    let mut preview: String = chars.by_ref().take(64).collect();
+    if chars.next().is_some() || lines.next().is_some() {
+        preview.push('…');
+    }
+    preview
 }
 
 fn model_value(value: &str) -> String {
@@ -378,7 +394,6 @@ fn verify_spec(
             }
             result.conditional = !result.assumptions.is_empty();
             let cfg = EncoderConfig {
-                use_bounds: false,
                 check_safety: spec.check_safety,
             };
             let mut models = std::collections::BTreeMap::new();
@@ -417,6 +432,15 @@ fn verify_spec(
             }
             for (i, ob) in vc.obligations.iter().enumerate() {
                 let span = ob.origin.span;
+                let model = models.remove(&ObligationId(i as u32));
+                let predicate = match (&ob.kind, &vc.terms[ob.predicate.0 as usize].op) {
+                    (ObligationKind::Postcondition, vcgen::term::TermOp::Raw(id))
+                        if model.is_some() =>
+                    {
+                        Some(vc.raws[id.0 as usize].text.clone())
+                    }
+                    _ => None,
+                };
                 let report = ReportedObligation {
                     kind: obligation_kind_label(ob.kind).into(),
                     path: span
@@ -429,7 +453,8 @@ fn verify_spec(
                         .spec
                         .as_ref()
                         .map(|s| format!("{}:{}", s.spec, s.field)),
-                    model: models.remove(&ObligationId(i as u32)),
+                    model,
+                    predicate,
                     included: included.contains(&ObligationId(i as u32)),
                 };
                 result.obligations.push(report);
@@ -444,8 +469,6 @@ fn obligation_kind_label(kind: ObligationKind) -> &'static str {
     match kind {
         ObligationKind::Trap(trap) => trap.as_str(),
         ObligationKind::LoopExhaustion => "loop_exhaustion",
-        ObligationKind::AppendBound => "append_bound",
-        ObligationKind::CopyBound => "copy_bound",
         ObligationKind::Postcondition => "postcondition",
     }
 }
@@ -472,7 +495,18 @@ fn verdict_label(v: &Verdict) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::model_value;
+    use super::{model_value, predicate_preview};
+
+    #[test]
+    fn previews_long_and_multiline_predicates() {
+        let prefix = "λ".repeat(64);
+        assert_eq!(predicate_preview(&prefix), prefix);
+        assert_eq!(
+            predicate_preview(&format!("{prefix}x")),
+            format!("{prefix}…")
+        );
+        assert_eq!(predicate_preview("(and a\n b)"), "(and a…");
+    }
 
     #[test]
     fn formats_only_negative_integer_literals() {

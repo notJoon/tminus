@@ -1,47 +1,19 @@
 //! Encodes VerificationConditions into an SmtQuery.
 
+mod arith;
 mod encode;
+mod witness;
 
-use std::collections::HashMap;
-
-use num_bigint::BigInt;
-use vcgen::term::TermId;
+use vcgen::ir::TypeId;
+use vcgen::term::SliceWindow;
 use vcgen::{AssumptionId, ObligationId, RawId};
 
 pub use encode::encode;
 
-/// Requested SMT representation of a term.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Repr {
-    /// Int for integers, otherwise the term's own sort.
-    Natural,
-    BitVec(u16),
-}
-
-/// Optimization facts. An empty table gives the baseline encoding.
-#[derive(Clone, Debug, Default)]
-pub struct Bounds {
-    pub non_neg: bool,
-    pub min: Option<BigInt>,
-    pub max: Option<BigInt>,
-    /// Lower bound on trailing zero bits.
-    pub low_zeros: u32,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EncoderConfig {
-    pub use_bounds: bool,
     /// When false, trap obligations are generated but left out of the query.
     pub check_safety: bool,
-}
-
-#[derive(Debug)]
-pub struct Encoder {
-    pub config: EncoderConfig,
-    pub bounds: HashMap<TermId, Bounds>,
-    pub memo: HashMap<(TermId, Repr), String>,
-    /// Declarations and definitions in emission order.
-    pub decls: Vec<String>,
 }
 
 /// One solver query. A `sat` verdict belongs to the whole set of included
@@ -74,8 +46,8 @@ pub struct Witness {
 
 #[derive(Debug)]
 pub struct WitnessValue {
-    pub slice: Option<vcgen::term::SliceWindow>,
-    pub ty: Option<vcgen::ir::TypeId>,
+    pub slice: Option<SliceWindow>,
+    pub ty: Option<TypeId>,
     pub name: String,
     pub probe: usize,
     pub guard: Option<usize>,

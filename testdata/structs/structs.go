@@ -112,3 +112,8 @@ func Capture(h *ViewHolder, a *[36]int) ([]int, []int) {
 	h.View = &v
 	return a[2:2], a[:]
 }
+
+func PositionalLiteral(m *Links, x Op) Op {
+	v := struct{ Ignored, Kept Op }{m.bump(), x}
+	return v.Kept
+}

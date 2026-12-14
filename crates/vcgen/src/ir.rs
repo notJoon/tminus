@@ -1,18 +1,22 @@
 //! Mirror of the CheckedProgram JSON written by internal/ir.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
+
+use crate::term::Ty;
+use crate::{VcError, at};
 
 pub const VERSION: u32 = 4;
 
 // Go encodes nil slices and maps as null.
-fn null_as_empty<'de, T, D>(deserializer: D) -> Result<T, D::Error>
-where
-    T: Deserialize<'de> + Default,
-    D: Deserializer<'de>,
-{
-    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+mod ne {
+    use serde::{Deserialize, Deserializer};
+    pub fn deserialize<'de, T: Deserialize<'de> + Default, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<T, D::Error> {
+        Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+    }
 }
 
 id!(
@@ -24,21 +28,84 @@ pub struct Program {
     pub version: u32,
     #[serde(default)]
     pub contract_targets: Vec<String>,
-    #[serde(deserialize_with = "null_as_empty")]
+    #[serde(with = "ne")]
     pub files: Vec<File>,
-    #[serde(deserialize_with = "null_as_empty")]
+    #[serde(with = "ne")]
     pub types: Vec<Type>,
     #[serde(default)]
     pub type_labels: BTreeMap<TypeId, String>,
-    #[serde(deserialize_with = "null_as_empty")]
+    #[serde(with = "ne")]
     pub funcs: Vec<Func>,
-    #[serde(deserialize_with = "null_as_empty")]
-    pub globals: Vec<GlobalDecl>,
+    #[serde(with = "ne")]
+    pub globals: Vec<serde::de::IgnoredAny>,
     pub global_init: FuncId,
-    #[serde(deserialize_with = "null_as_empty")]
+    #[serde(with = "ne")]
     pub init_funcs: Vec<FuncId>,
-    #[serde(deserialize_with = "null_as_empty")]
+    #[serde(with = "ne")]
     pub specs: Vec<Spec>,
+}
+
+impl Program {
+    pub(crate) fn ty(&self, id: TypeId) -> Result<&Type, VcError> {
+        at(&self.types, id.0, "TypeId")
+    }
+
+    /// Unwraps a `Type::Named` wrapper to its concrete or interface representation.
+    pub(crate) fn underlying(&self, id: TypeId) -> Result<&Type, VcError> {
+        match self.ty(id)? {
+            Type::Named { underlying, .. } => self.ty(*underlying),
+            ty => Ok(ty),
+        }
+    }
+
+    pub(crate) fn func(&self, id: FuncId) -> Result<&Func, VcError> {
+        at(&self.funcs, id.0, "FuncId")
+    }
+
+    pub(crate) fn contract_name(&self, id: ContractId) -> Result<&str, VcError> {
+        at(&self.contract_targets, id.0, "ContractId").map(String::as_str)
+    }
+
+    /// Human-readable Go type name for diagnostics and closed-interface reports.
+    pub(crate) fn type_label(&self, id: TypeId) -> String {
+        if let Some(label) = self.type_labels.get(&id) {
+            return label.clone();
+        }
+        match self.types.get(id.0 as usize) {
+            Some(Type::Named { name, .. }) => name.clone(),
+            _ => format!("type#{}", id.0),
+        }
+    }
+
+    /// Lowers a scalar or 1D scalar-array IR type into its symbolic `term::Ty`.
+    pub(crate) fn term_ty(&self, id: TypeId) -> Result<Ty, VcError> {
+        match self.underlying(id)? {
+            Type::Array { elem, .. } => {
+                let element = self.underlying(*elem)?;
+                if matches!(element, Type::Array { .. } | Type::External { .. }) {
+                    return unsupported!("array element {element:?}");
+                }
+                Ok(Ty::Array {
+                    index: Box::new(Ty::MathInt),
+                    elem: Box::new(self.term_ty(*elem)?),
+                })
+            }
+            source => scalar_ty(source, id),
+        }
+    }
+}
+
+pub(crate) fn scalar_ty(source: &Type, id: TypeId) -> Result<Ty, VcError> {
+    match source {
+        Type::Int { bits, signed } => Ok(Ty::Int {
+            bits: *bits,
+            signed: *signed,
+        }),
+        Type::External { name } if name == "func" => Ok(Ty::Sort(format!("Func_{}", id.0))),
+        Type::String => Ok(Ty::Str),
+        Type::Bool => Ok(Ty::Bool),
+        other => unsupported!("type {other:?}"),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -71,8 +138,8 @@ pub struct Origin {
 #[derive(Debug, Deserialize)]
 pub struct Predicate {
     pub text: String,
-    #[serde(deserialize_with = "null_as_empty")]
-    pub symbols: std::collections::BTreeSet<String>,
+    #[serde(with = "ne")]
+    pub symbols: BTreeSet<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,15 +154,13 @@ pub struct Spec {
     #[serde(default)]
     pub allow_panic: bool,
     pub id: String,
-    pub description: String,
     pub harness: FuncId,
     pub expect: Expect,
     pub check_safety: bool,
-    pub skip_init: bool,
     pub loop_fuel: u32,
-    #[serde(deserialize_with = "null_as_empty")]
+    #[serde(with = "ne")]
     pub func_loop_fuel: BTreeMap<FuncId, u32>,
-    #[serde(deserialize_with = "null_as_empty")]
+    #[serde(with = "ne")]
     pub smt_defs: Vec<RawDef>,
 }
 
@@ -111,15 +176,6 @@ pub enum Expect {
 #[derive(Debug, Deserialize)]
 pub struct RawDef {
     pub text: String,
-    pub spec: SpecPath,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct GlobalDecl {
-    pub name: String,
-    #[serde(rename = "type")]
-    pub ty: TypeId,
-    pub span: Span,
 }
 
 #[derive(Debug, Deserialize)]
@@ -143,7 +199,7 @@ pub enum Type {
         elem: TypeId,
     },
     Struct {
-        #[serde(deserialize_with = "null_as_empty")]
+        #[serde(with = "ne")]
         fields: Vec<Field>,
     },
     Pointer {
@@ -156,16 +212,14 @@ pub enum Type {
         inferred: bool,
         #[serde(default)]
         exceeded_limit: usize,
-        #[serde(deserialize_with = "null_as_empty")]
+        #[serde(with = "ne")]
         methods: Vec<IfaceMethod>,
-        #[serde(deserialize_with = "null_as_empty")]
+        #[serde(with = "ne")]
         implementors: Vec<TypeId>,
     },
     Named {
         name: String,
         underlying: TypeId,
-        #[serde(deserialize_with = "null_as_empty")]
-        methods: Vec<FuncId>,
     },
     External {
         name: String,
@@ -182,10 +236,9 @@ pub struct Field {
 #[derive(Debug, Deserialize)]
 pub struct IfaceMethod {
     pub index: usize,
-    pub name: String,
-    #[serde(deserialize_with = "null_as_empty")]
+    #[serde(with = "ne")]
     pub params: Vec<TypeId>,
-    #[serde(deserialize_with = "null_as_empty")]
+    #[serde(with = "ne")]
     pub results: Vec<TypeId>,
 }
 
@@ -193,27 +246,27 @@ pub struct IfaceMethod {
 pub struct Func {
     pub contract: Option<ContractId>,
     pub name: String,
-    pub recv: Option<Receiver>,
-    #[serde(deserialize_with = "null_as_empty")]
+    #[serde(with = "ne")]
     pub params: Vec<LocalId>,
-    #[serde(deserialize_with = "null_as_empty")]
+    #[serde(with = "ne")]
     pub results: Vec<TypeId>,
-    #[serde(deserialize_with = "null_as_empty")]
+    #[serde(with = "ne")]
     pub locals: Vec<LocalDecl>,
-    #[serde(deserialize_with = "null_as_empty")]
+    #[serde(with = "ne")]
     pub values: Vec<TypeId>,
     pub labels: u32,
-    #[serde(deserialize_with = "null_as_empty")]
+    #[serde(with = "ne")]
     pub body: Block,
-    pub span: Option<Span>,
-    pub hash: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct Receiver {
-    #[serde(rename = "type")]
-    pub ty: TypeId,
-    pub ptr: bool,
+impl Func {
+    pub(crate) fn value_ty(&self, id: ValueId) -> Result<TypeId, VcError> {
+        at(&self.values, id.0, "ValueId").copied()
+    }
+
+    pub(crate) fn local(&self, id: LocalId) -> Result<&LocalDecl, VcError> {
+        at(&self.locals, id.0, "LocalId")
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -221,136 +274,76 @@ pub struct LocalDecl {
     pub name: String,
     #[serde(rename = "type")]
     pub ty: TypeId,
-    pub span: Option<Span>,
 }
 
 pub type Block = Vec<Stmt>;
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Stmt {
-    Assign {
-        #[serde(default)]
-        decl_init: bool,
-        #[serde(flatten)]
-        origin: Origin,
-        dst: Place,
-        src: Operand,
-    },
-    Eval {
-        #[serde(flatten)]
-        origin: Origin,
+macro_rules! stmts {
+    ($($variant:ident => $wire:literal { $($(#[$meta:meta])* $field:ident : $ty:ty),* $(,)? }),+ $(,)?) => {
+        #[derive(Debug, Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        pub enum Stmt {
+            $(
+                $variant {
+                    #[serde(flatten)]
+                    origin: Origin,
+                    $($(#[$meta])* $field: $ty,)*
+                },
+            )+
+        }
+
+        impl Stmt {
+            /// Wire `kind` tag of this statement.
+            pub(crate) fn name(&self) -> &'static str {
+                match self {
+                    $(Self::$variant { .. } => $wire,)+
+                }
+            }
+        }
+    };
+}
+
+stmts! {
+    Assign => "assign" { #[serde(default)] decl_init: bool, dst: Place, src: Operand },
+    Eval => "eval" {
         dst: ValueId,
         op: Op,
-        #[serde(deserialize_with = "null_as_empty")]
-        args: Vec<Operand>,
-        #[serde(rename = "type")]
-        ty: TypeId,
+        #[serde(with = "ne")] args: Vec<Operand>,
+        #[serde(rename = "type")] ty: TypeId,
     },
-    Call {
-        #[serde(flatten)]
-        origin: Origin,
-        #[serde(deserialize_with = "null_as_empty")]
-        dsts: Vec<ValueId>,
+    Call => "call" {
+        #[serde(with = "ne")] dsts: Vec<ValueId>,
         callee: Callee,
-        #[serde(deserialize_with = "null_as_empty")]
-        args: Vec<Operand>,
+        #[serde(with = "ne")] args: Vec<Operand>,
     },
-    Load {
-        #[serde(flatten)]
-        origin: Origin,
-        dst: ValueId,
-        src: Place,
-    },
-    AddrOf {
-        #[serde(flatten)]
-        origin: Origin,
-        dst: ValueId,
-        src: Place,
-    },
-    New {
-        #[serde(flatten)]
-        origin: Origin,
-        dst: ValueId,
-        #[serde(rename = "type")]
-        ty: TypeId,
-    },
-    If {
-        #[serde(flatten)]
-        origin: Origin,
+    Load => "load" { dst: ValueId, src: Place },
+    AddrOf => "addr_of" { dst: ValueId, src: Place },
+    New => "new" { dst: ValueId, #[serde(rename = "type")] ty: TypeId },
+    If => "if" {
         cond: Operand,
-        #[serde(deserialize_with = "null_as_empty")]
-        then: Block,
-        #[serde(rename = "else")]
-        #[serde(deserialize_with = "null_as_empty")]
-        els: Block,
+        #[serde(with = "ne")] then: Block,
+        #[serde(rename = "else", with = "ne")] els: Block,
     },
-    Loop {
-        #[serde(flatten)]
-        origin: Origin,
-        #[serde(deserialize_with = "null_as_empty")]
-        head: Block,
+    Loop => "loop" {
+        #[serde(with = "ne")] head: Block,
         cond: Operand,
-        #[serde(deserialize_with = "null_as_empty")]
-        body: Block,
-        #[serde(deserialize_with = "null_as_empty")]
-        post: Block,
+        #[serde(with = "ne")] body: Block,
+        #[serde(with = "ne")] post: Block,
     },
-    Trap {
-        #[serde(flatten)]
-        origin: Origin,
-        trap: TrapKind,
-        cond: Operand,
-    },
-    Assume {
-        #[serde(flatten)]
-        origin: Origin,
-        cond: Operand,
-    },
-    Assert {
-        #[serde(flatten)]
-        origin: Origin,
-        cond: Operand,
-    },
-    Choose {
-        #[serde(flatten)]
-        origin: Origin,
-        dst: ValueId,
-        #[serde(default)]
-        max_cap: u32,
-    },
-    Raw {
-        #[serde(flatten)]
-        origin: Origin,
+    Trap => "trap" { trap: TrapKind, cond: Operand },
+    Assume => "assume" { cond: Operand },
+    Assert => "assert" { cond: Operand },
+    Choose => "choose" { dst: ValueId, #[serde(default)] max_cap: u32 },
+    Raw => "raw" {
         dst: ValueId,
         text: String,
-        #[serde(deserialize_with = "null_as_empty")]
-        binds: Vec<Bind>,
+        #[serde(with = "ne")] binds: Vec<Bind>,
     },
-    Label {
-        #[serde(flatten)]
-        origin: Origin,
-        target: LabelId,
-    },
-    Jump {
-        #[serde(flatten)]
-        origin: Origin,
-        target: LabelId,
-    },
-    Break {
-        #[serde(flatten)]
-        origin: Origin,
-    },
-    Continue {
-        #[serde(flatten)]
-        origin: Origin,
-    },
-    Return {
-        #[serde(flatten)]
-        origin: Origin,
-        #[serde(deserialize_with = "null_as_empty")]
-        vals: Vec<Operand>,
-    },
+    Label => "label" { target: LabelId },
+    Jump => "jump" { target: LabelId },
+    Break => "break" {},
+    Continue => "continue" {},
+    Return => "return" { #[serde(with = "ne")] vals: Vec<Operand> },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -448,41 +441,36 @@ pub enum Op {
     MapHas,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TrapKind {
-    Bounds,
-    SliceBounds,
-    NilDeref,
-    NilMapWrite,
-    DivZero,
-    #[serde(rename = "div64_overflow")]
-    Div64Overflow,
-    BitsCarry,
-    NegativeShift,
-    TypeAssert,
-    MakeBounds,
-    #[serde(rename = "no_panic")]
-    Panic,
+macro_rules! trap_kinds {
+    ($($variant:ident => $wire:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+        pub enum TrapKind {
+            $(#[serde(rename = $wire)] $variant,)+
+        }
+
+        impl TrapKind {
+            /// Wire name, matching the serde names above and internal/ir.
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $wire,)+
+                }
+            }
+        }
+    };
 }
 
-impl TrapKind {
-    /// Wire name, matching the serde names above and internal/ir.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TrapKind::Bounds => "bounds",
-            TrapKind::SliceBounds => "slice_bounds",
-            TrapKind::NilDeref => "nil_deref",
-            TrapKind::NilMapWrite => "nil_map_write",
-            TrapKind::DivZero => "div_zero",
-            TrapKind::Div64Overflow => "div64_overflow",
-            TrapKind::BitsCarry => "bits_carry",
-            TrapKind::NegativeShift => "negative_shift",
-            TrapKind::TypeAssert => "type_assert",
-            TrapKind::MakeBounds => "make_bounds",
-            TrapKind::Panic => "no_panic",
-        }
-    }
+trap_kinds! {
+    Bounds => "bounds",
+    SliceBounds => "slice_bounds",
+    NilDeref => "nil_deref",
+    NilMapWrite => "nil_map_write",
+    DivZero => "div_zero",
+    Div64Overflow => "div64_overflow",
+    BitsCarry => "bits_carry",
+    NegativeShift => "negative_shift",
+    TypeAssert => "type_assert",
+    MakeBounds => "make_bounds",
+    Panic => "no_panic",
 }
 
 #[derive(Debug, Deserialize)]

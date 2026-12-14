@@ -1,0 +1,35 @@
+{
+  "suite_name": "x/tools sparse integer sets",
+  "package_dir": "../../target/x-tools-v0.54.0/container/intsets",
+  "specs": [
+    {
+      "id":"Intsets_block_decomposition",
+      "decls":[{"name":"x","type":"int"}],
+      "steps":[{"call":"offsetAndBitIndex","args":["x"],"returns":["off","i"]}],
+      "postconditions":["(and (= (+ post_off post_i) pre_x) (= (mod post_off 256) 0) (<= 0 post_i 255))"]
+    },
+    {
+      "decls":[{"name":"b","type":"*block"},{"name":"i","type":"uint"}],
+      "steps":[
+        {"call":"block.has","receiver":"b","args":["i"],"returns":["before"]},
+        {"call":"block.insert","receiver":"b","args":["i"],"returns":["first"],"snapshot":"once"},
+        {"call":"block.insert","receiver":"b","args":["i"],"returns":["second"]},
+        {"call":"block.has","receiver":"b","args":["i"],"returns":["after"]}
+      ],
+      "cases":[
+        {
+          "id":"Intsets_repeat_insert_clear_word",
+          "preconditions":["(= pre_i 0)","(= (select pre_b.bits 0) 0)"],
+          "observe":["b.bits"],
+          "postconditions":["(= post_first (not post_before))","(not post_second)","post_after","(= once_b.bits post_b.bits)"]
+        },
+        {
+          "id":"Intsets_repeat_insert",
+          "preconditions":["(< pre_i 256)"],
+          "observe":["b.bits"],
+          "postconditions":["(= post_first (not post_before))","(not post_second)","post_after","(= once_b.bits post_b.bits)"]
+        }
+      ]
+    }
+  ]
+}

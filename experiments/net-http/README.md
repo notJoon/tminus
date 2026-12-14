@@ -72,7 +72,12 @@ You should see output similar to the following (elapsed times may vary):
 | NoBody304 | unsat | unsat | pass | 20 |
 | AllowBody304 | sat | sat | pass | 1 |
 
-**AllowBody304** failed postcondition at postconditions[0]: pre_code = 304, post_ok = false
+**AllowBody304**
+
+failed postcondition: post_ok (postconditions[0])
+
+    pre_code = 304
+    post_ok = false
 
 2 pass, 0 fail, 0 timeout, 0 error
 ```

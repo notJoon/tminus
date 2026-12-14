@@ -486,17 +486,17 @@ func Unsupported(p *T) { panic(1.5) }
 		t.Fatal(err)
 	}
 	// payload matches the lowered statement that must precede the panic trap.
-	isBump := func(draft *lower.CoreDraft, s ir.Stmt) bool {
+	isBump := func(draft *ir.Program, s ir.Stmt) bool {
 		c, ok := s.(ir.Call)
 		return ok && c.Callee.Kind == ir.CalleeFunc && draft.Funcs[c.Callee.Func].Name == "T.bump"
 	}
-	isDivZero := func(_ *lower.CoreDraft, s ir.Stmt) bool {
+	isDivZero := func(_ *ir.Program, s ir.Stmt) bool {
 		trap, ok := s.(ir.Trap)
 		return ok && trap.Kind == ir.TrapDivZero && trap.Span != nil && src[trap.Span.Start:trap.Span.End] == "1 / int(*p)"
 	}
 	for _, tc := range []struct {
 		name, wantErr string
-		payload       func(*lower.CoreDraft, ir.Stmt) bool
+		payload       func(*ir.Program, ir.Stmt) bool
 	}{
 		{name: "Nested"}, {name: "External"}, {name: "Strings"}, {name: "Nil"},
 		{name: "Method", payload: isBump},

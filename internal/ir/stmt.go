@@ -145,6 +145,14 @@ const (
 	BindLiteral    BindRole = "literal"
 )
 
+func (r BindRole) Valid() bool {
+	switch r {
+	case BindPre, BindPost, BindSnapshot, BindPreObserve, BindObserve, BindLiteral:
+		return true
+	}
+	return false
+}
+
 type Bind struct {
 	Role       BindRole `json:"role"`
 	Referenced bool     `json:"referenced,omitempty"`

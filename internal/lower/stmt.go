@@ -26,7 +26,7 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 		if err := fb.lowerStmt(s.Init); err != nil {
 			return err
 		}
-		if v := fb.l.expressions[ast.Unparen(s.Cond)].value; v != nil {
+		if v := fb.l.pkg.Info.Types[s.Cond].Value; v != nil {
 			if constant.BoolVal(v) {
 				return fb.lowerStmt(s.Body)
 			}
@@ -57,15 +57,14 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 		return fb.lowerStmt(s.Stmt)
 	case *ast.BranchStmt:
 		if s.Label == nil {
-			if s.Tok == token.BREAK && fb.breakTo.kind == breakLabel {
+			switch {
+			case s.Tok == token.BREAK && fb.breakTo.kind == breakLabel:
 				fb.emit(ir.Jump{Origin: fb.at(s), Target: fb.breakTo.label})
 				return nil
-			}
-			if s.Tok == token.BREAK && fb.breakTo.kind == breakLoop {
+			case s.Tok == token.BREAK && fb.breakTo.kind == breakLoop:
 				fb.emit(ir.Break{Origin: fb.at(s)})
 				return nil
-			}
-			if s.Tok == token.CONTINUE && fb.inLoop {
+			case s.Tok == token.CONTINUE && fb.inLoop:
 				fb.emit(ir.Continue{Origin: fb.at(s)})
 				return nil
 			}
@@ -79,7 +78,7 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 		fb.emit(ir.Jump{Origin: fb.at(s), Target: fb.label(s.Label)})
 		return nil
 	case *ast.DeclStmt:
-		return fb.lowerVarDecl(s)
+		return fb.lowerDecl(s)
 	case *ast.IncDecStmt:
 		op := ir.OpAdd
 		if s.Tok == token.DEC {
@@ -105,7 +104,7 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 			}
 		}
 		for i, v := range vals {
-			vals[i], err = fb.coerceGo(func() ir.Origin { return fb.at(s) }, v, fb.resultTypes.At(i).Type())
+			vals[i], err = fb.coerceAt(s, v, fb.resultTypes.At(i).Type())
 			if err != nil {
 				return fmt.Errorf("%s: %w", fb.l.pos(s), err)
 			}
@@ -117,8 +116,11 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 	}
 }
 
-func (fb *funcBuilder) lowerVarDecl(s *ast.DeclStmt) error {
+func (fb *funcBuilder) lowerDecl(s *ast.DeclStmt) error {
 	decl, ok := s.Decl.(*ast.GenDecl)
+	if ok && decl.Tok == token.CONST {
+		return nil // go/types supplies the folded value at each use.
+	}
 	if !ok || decl.Tok != token.VAR {
 		return fmt.Errorf("%s: unsupported local declaration", fb.l.pos(s))
 	}
@@ -155,13 +157,13 @@ func (fb *funcBuilder) lowerVarDecl(s *ast.DeclStmt) error {
 
 func (fb *funcBuilder) lowerAssign(s *ast.AssignStmt) error {
 	if s.Tok != token.DEFINE && s.Tok != token.ASSIGN {
-		op := fb.l.expressions[s].op
+		op := assignOp(s.Tok)
 		if op == "" {
 			return fmt.Errorf("%s: unsupported assignment operator %s", fb.l.pos(s), s.Tok)
 		}
 		return fb.update(s, s.Lhs[0], op, s.Rhs[0])
 	}
-	if err := fb.assignmentOrder(s); err != nil {
+	if err := fb.order.checkAssign(s); err != nil {
 		return err
 	}
 	// Capture destination addresses before evaluating the right side.
@@ -186,7 +188,7 @@ func (fb *funcBuilder) lowerAssign(s *ast.AssignStmt) error {
 
 	stmtSpan := fb.l.spanOf(s)
 	for i, lhs := range s.Lhs {
-		rhsOps[i], err = fb.coerceGo(func() ir.Origin { return fb.at(lhs) }, rhsOps[i], fb.l.pkg.Info.TypeOf(lhs))
+		rhsOps[i], err = fb.coerceAt(lhs, rhsOps[i], fb.l.pkg.Info.TypeOf(lhs))
 		if err != nil {
 			return fmt.Errorf("%s: %w", fb.l.pos(lhs), err)
 		}
@@ -199,9 +201,7 @@ func (fb *funcBuilder) lowerAssign(s *ast.AssignStmt) error {
 		if ident.Name == "_" {
 			continue
 		}
-
-		// Defs holds a Var only for names this := newly declares. Redeclared
-		// names and plain = targets resolve through Uses.
+		// Defs holds a Var only for names this := newly declares.
 		var locID ir.LocalID
 		if v, ok := fb.l.pkg.Info.Defs[ident].(*types.Var); ok {
 			locID, err = fb.addLocal(v, fb.l.spanOf(ident))
@@ -211,25 +211,21 @@ func (fb *funcBuilder) lowerAssign(s *ast.AssignStmt) error {
 		if err != nil {
 			return err
 		}
-		fb.emit(ir.Assign{
-			Origin: fb.origin(stmtSpan),
-			Dst:    ir.Local{Local: locID},
-			Src:    rhsOps[i],
-		})
+		fb.emit(ir.Assign{Origin: fb.origin(stmtSpan), Dst: ir.Local{Local: locID}, Src: rhsOps[i]})
 	}
 	return nil
 }
 
 func (fb *funcBuilder) update(n ast.Node, lhs ast.Expr, op ir.Op, rhs ast.Expr) error {
-	if rhs != nil && fb.effects(rhs).calls > 0 && fb.effects(lhs).read {
-		return fmt.Errorf("%s: unsupported compound assignment evaluation order", fb.l.pos(n))
+	if err := fb.order.checkUpdate(n, lhs, rhs); err != nil {
+		return err
 	}
 	place, err := fb.place(lhs)
 	if err != nil {
 		return err
 	}
 	fb.placeTraps(lhs, place)
-	ty, err := fb.l.lowerType(fb.l.pkg.Info.TypeOf(lhs))
+	ty, err := fb.l.types.lower(fb.l.pkg.Info.TypeOf(lhs))
 	if err != nil {
 		return fmt.Errorf("%s: %w", fb.l.pos(lhs), err)
 	}
@@ -243,8 +239,7 @@ func (fb *funcBuilder) update(n ast.Node, lhs ast.Expr, op ir.Op, rhs ast.Expr) 
 			return err
 		}
 	}
-	v = fb.binary(n, op, ty, old, v)
-	fb.emit(ir.Assign{Origin: fb.at(n), Dst: place.Place, Src: v})
+	fb.emit(ir.Assign{Origin: fb.at(n), Dst: place.Place, Src: fb.binary(n, op, ty, old, v)})
 	return nil
 }
 
@@ -258,53 +253,14 @@ func (fb *funcBuilder) label(id *ast.Ident) ir.LabelID {
 	return target
 }
 
-func (fb *funcBuilder) capture(lower func() error) (ir.Block, error) {
-	outer := fb.fn.Body
-	fb.fn.Body = nil
-	err := lower()
-	block := fb.fn.Body
-	fb.fn.Body = outer
-	return block, err
-}
-
-func (fb *funcBuilder) emitIf(n ast.Node, c ir.Operand, then, els ir.Block) {
-	fb.emit(ir.If{Origin: fb.at(n), Cond: c, Then: then, Else: els})
-}
-
-func (fb *funcBuilder) shortCircuit(n ast.Node, left ir.Operand, or bool, right func() (ir.Operand, error)) (ir.Operand, error) {
-	ty := fb.l.intern(ir.BoolType{})
-	tmp := ir.Local{Local: fb.addSpecLocal("", ty)}
-	assign := func(v ir.Operand) ir.Assign { return ir.Assign{Origin: fb.at(n), Dst: tmp, Src: v} }
-	rhs, err := fb.capture(func() error {
-		v, err := right()
-		if err == nil {
-			fb.emit(assign(v))
-		}
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	fixed := ir.Block{assign(ir.Const{Type: ty, Bool: or})}
-	if or {
-		fb.emitIf(n, left, fixed, rhs)
-	} else {
-		fb.emitIf(n, left, rhs, fixed)
-	}
-	return fb.load(n, ty, tmp), nil
-}
-
 func (fb *funcBuilder) lowerFor(s *ast.ForStmt) error {
-	// Loop-local addresses need a fresh storage object on each iteration.
-	for v := range fb.addressed {
-		if v.Pos() >= s.Pos() && v.Pos() < s.End() {
-			return fmt.Errorf("%s: unsupported address of loop variable %s", fb.l.pos(s), v.Name())
-		}
+	if v := fb.order.addressedIn(s.Pos(), s.End()); v != nil {
+		return fmt.Errorf("%s: unsupported address of loop variable %s", fb.l.pos(s), v.Name())
 	}
 	if err := fb.lowerStmt(s.Init); err != nil {
 		return err
 	}
-	var cond ir.Operand = ir.Const{Type: fb.l.intern(ir.BoolType{}), Bool: true}
+	var cond ir.Operand = ir.Const{Type: fb.l.types.boolType(), Bool: true}
 	head, err := fb.capture(func() error {
 		if s.Cond == nil {
 			return nil
@@ -330,13 +286,7 @@ func (fb *funcBuilder) lowerFor(s *ast.ForStmt) error {
 	if err != nil {
 		return err
 	}
-	fb.emit(ir.Loop{
-		Origin: fb.at(s),
-		Head:   head,
-		Cond:   cond,
-		Body:   body,
-		Post:   post,
-	})
+	fb.emit(ir.Loop{Origin: fb.at(s), Head: head, Cond: cond, Body: body, Post: post})
 	return nil
 }
 
@@ -356,7 +306,7 @@ func (fb *funcBuilder) lowerSwitch(s *ast.SwitchStmt) error {
 	return fb.switchCases(s.Body, func(e ast.Expr) (ir.Operand, error) {
 		v, err := fb.evalExpr(e)
 		if err == nil && tag != nil {
-			return fb.equality(e, ir.OpEq, fb.l.intern(ir.BoolType{}), tag, v)
+			return fb.equality(e, ir.OpEq, fb.l.types.boolType(), tag, v)
 		}
 		return v, err
 	}, func(c *ast.CaseClause) error { return fb.lowerStmt(&ast.BlockStmt{List: c.Body}) })
@@ -398,7 +348,6 @@ func (fb *funcBuilder) switchCases(block *ast.BlockStmt, testCase func(ast.Expr)
 		if err != nil {
 			return err
 		}
-		// A returning case cannot reach the next test. Keep such switch tables flat.
 		if len(c.Body) == 1 {
 			if _, returns := c.Body[0].(*ast.ReturnStmt); returns {
 				fb.emitIf(c, match, body, nil)

@@ -13,19 +13,15 @@ func checkBody(p *ir.Program, fn *ir.Func, harness bool) error {
 		return errors.New("negative label count")
 	}
 	fc := &funcChecker{
-		prog: p, fn: fn, harness: harness,
-		defined: make([]bool, len(fn.Values)),
-		seen:    make([]bool, len(fn.Values)),
-		labels:  make(map[ir.LabelID]bool),
-		pending: make(map[ir.LabelID]incoming),
+		prog:    p,
+		fn:      fn,
+		harness: harness,
+		flow:    newFlowState(len(fn.Values), fn.Labels),
 	}
 	if err := fc.block(fn.Body); err != nil {
 		return err
 	}
-	for id := range fc.pending {
-		return fmt.Errorf("func %s: missing label %d", fn.Name, id)
-	}
-	return nil
+	return fc.flow.finish(fn.Name)
 }
 
 type incoming struct {
@@ -33,27 +29,99 @@ type incoming struct {
 	blocks  []int
 }
 
-func (fc *funcChecker) block(body ir.Block) error {
-	fc.nextBlock++
-	fc.blocks = append(fc.blocks, fc.nextBlock)
-	defer func() { fc.blocks = fc.blocks[:len(fc.blocks)-1] }()
-	for i, stmt := range body {
-		if stmt == nil {
-			return fmt.Errorf("func %s body[%d]: nil statement", fc.fn.Name, i)
-		}
+// flowState tracks SSA single-definition, path-intersected value availability,
+// and forward-jump lexical block boundaries within one IR function.
+type flowState struct {
+	seen      []bool
+	defined   []bool
+	labels    map[ir.LabelID]bool
+	pending   map[ir.LabelID]incoming
+	blocks    []int
+	nextBlock int
+	numLabels int
+}
 
-		switch stmt.(type) {
-		case ir.Assume, ir.Assert, ir.Raw:
-			if !fc.harness {
-				return fmt.Errorf("func %s body[%d]: %T outside harness", fc.fn.Name, i, stmt)
-			}
-		}
+func newFlowState(numValues, numLabels int) flowState {
+	return flowState{
+		seen:      make([]bool, numValues),
+		defined:   make([]bool, numValues),
+		labels:    make(map[ir.LabelID]bool),
+		pending:   make(map[ir.LabelID]incoming),
+		numLabels: numLabels,
+	}
+}
 
-		if err := fc.checkStmt(stmt); err != nil {
-			return fmt.Errorf("func %s body[%d]: %w", fc.fn.Name, i, err)
+func (f *flowState) enterBlock() func() {
+	f.nextBlock++
+	f.blocks = append(f.blocks, f.nextBlock)
+	return func() { f.blocks = f.blocks[:len(f.blocks)-1] }
+}
+
+func (f *flowState) snapshot() []bool       { return slices.Clone(f.defined) }
+func (f *flowState) restore(defined []bool) { f.defined = defined }
+
+func (f *flowState) define(v ir.ValueID) error {
+	if !inRange(v, len(f.seen)) {
+		return fmt.Errorf("ValueID %d out of range", v)
+	}
+	if f.seen[v] {
+		return fmt.Errorf("ValueID %d defined more than once", v)
+	}
+	f.seen[v] = true
+	f.defined[v] = true
+	return nil
+}
+
+func (f *flowState) checkDefined(v ir.ValueID) error {
+	if !inRange(v, len(f.defined)) {
+		return fmt.Errorf("ValueID %d out of range", v)
+	}
+	if !f.defined[v] {
+		return fmt.Errorf("ValueID %d used before definition", v)
+	}
+	return nil
+}
+
+func (f *flowState) jump(target ir.LabelID) error {
+	if !inRange(target, f.numLabels) || f.labels[target] {
+		return fmt.Errorf("invalid forward jump to label %d", target)
+	}
+	edge, ok := f.pending[target]
+	if !ok {
+		edge = incoming{slices.Clone(f.defined), slices.Clone(f.blocks)}
+	} else {
+		for i := range edge.defined {
+			edge.defined[i] = edge.defined[i] && f.defined[i]
+		}
+		for len(edge.blocks) > 0 && !slices.Contains(f.blocks, edge.blocks[len(edge.blocks)-1]) {
+			edge.blocks = edge.blocks[:len(edge.blocks)-1]
 		}
 	}
+	f.pending[target] = edge
+	return nil
+}
 
+func (f *flowState) label(target ir.LabelID) error {
+	if !inRange(target, f.numLabels) || f.labels[target] {
+		return fmt.Errorf("invalid label %d", target)
+	}
+	f.labels[target] = true
+	if edge, ok := f.pending[target]; ok {
+		if !slices.Contains(edge.blocks, f.blocks[len(f.blocks)-1]) {
+			return fmt.Errorf("jump enters block at label %d", target)
+		}
+		for i := range f.defined {
+			f.defined[i] = f.defined[i] && edge.defined[i]
+		}
+		delete(f.pending, target)
+	}
+	return nil
+}
+
+func (f *flowState) finish(fnName string) error {
+	for id := range f.pending {
+		return fmt.Errorf("func %s: missing label %d", fnName, id)
+	}
 	return nil
 }
 
@@ -61,37 +129,41 @@ type funcChecker struct {
 	prog      *ir.Program
 	fn        *ir.Func
 	harness   bool
-	seen      []bool
-	labels    map[ir.LabelID]bool
-	pending   map[ir.LabelID]incoming
-	blocks    []int
-	nextBlock int
 	loopDepth int
-	defined   []bool // Available on every incoming path.
+	flow      flowState
+}
+
+func (fc *funcChecker) block(body ir.Block) error {
+	defer fc.flow.enterBlock()()
+	for i, stmt := range body {
+		if stmt == nil {
+			return fmt.Errorf("func %s body[%d]: nil statement", fc.fn.Name, i)
+		}
+		switch stmt.(type) {
+		case ir.Assume, ir.Assert, ir.Raw:
+			if !fc.harness {
+				return fmt.Errorf("func %s body[%d]: %T outside harness", fc.fn.Name, i, stmt)
+			}
+		}
+		if err := fc.checkStmt(stmt); err != nil {
+			return fmt.Errorf("func %s body[%d]: %w", fc.fn.Name, i, err)
+		}
+	}
+	return nil
 }
 
 func (fc *funcChecker) defineValue(v ir.ValueID) (ir.TypeID, error) {
-	if !inRange(v, len(fc.fn.Values)) {
-		return 0, fmt.Errorf("ValueID %d out of range", v)
+	if err := fc.flow.define(v); err != nil {
+		return 0, err
 	}
-
-	if fc.seen[v] {
-		return 0, fmt.Errorf("ValueID %d defined more than once", v)
-	}
-
-	fc.seen[v] = true
-	fc.defined[v] = true
 	return fc.fn.Values[v], nil
 }
 
 func (fc *funcChecker) operandType(op ir.Operand) (ir.TypeID, error) {
 	switch v := op.(type) {
 	case ir.Value:
-		if !inRange(v.ID, len(fc.fn.Values)) {
-			return 0, fmt.Errorf("ValueID %d out of range", v.ID)
-		}
-		if !fc.defined[v.ID] {
-			return 0, fmt.Errorf("ValueID %d used before definition", v.ID)
+		if err := fc.flow.checkDefined(v.ID); err != nil {
+			return 0, err
 		}
 		return fc.fn.Values[v.ID], nil
 	case ir.Const:
@@ -186,67 +258,45 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		if err := fc.checkBoolCond("if", s.Span, s.Cond); err != nil {
 			return err
 		}
-		before := slices.Clone(fc.defined)
+		before := fc.flow.snapshot()
 		if err := fc.block(s.Then); err != nil {
 			return err
 		}
-		fc.defined = slices.Clone(before)
+		fc.flow.restore(slices.Clone(before))
 		if err := fc.block(s.Else); err != nil {
 			return err
 		}
-		fc.defined = before
+		fc.flow.restore(before)
 		return nil
 	case ir.Jump:
-		if !inRange(s.Target, fc.fn.Labels) || fc.labels[s.Target] {
-			return fmt.Errorf("invalid forward jump to label %d", s.Target)
+		if err := fc.flow.jump(s.Target); err != nil {
+			return err
 		}
-		edge, ok := fc.pending[s.Target]
-		if !ok {
-			edge = incoming{slices.Clone(fc.defined), slices.Clone(fc.blocks)}
-		} else {
-			for i := range edge.defined {
-				edge.defined[i] = edge.defined[i] && fc.defined[i]
-			}
-			for len(edge.blocks) > 0 && !slices.Contains(fc.blocks, edge.blocks[len(edge.blocks)-1]) {
-				edge.blocks = edge.blocks[:len(edge.blocks)-1]
-			}
-		}
-		fc.pending[s.Target] = edge
 		return checkSpan(fc.prog, s.Span)
 	case ir.Label:
-		if !inRange(s.Target, fc.fn.Labels) || fc.labels[s.Target] {
-			return fmt.Errorf("invalid label %d", s.Target)
-		}
-		fc.labels[s.Target] = true
-		if edge, ok := fc.pending[s.Target]; ok {
-			if !slices.Contains(edge.blocks, fc.blocks[len(fc.blocks)-1]) {
-				return fmt.Errorf("jump enters block at label %d", s.Target)
-			}
-			for i := range fc.defined {
-				fc.defined[i] = fc.defined[i] && edge.defined[i]
-			}
-			delete(fc.pending, s.Target)
+		if err := fc.flow.label(s.Target); err != nil {
+			return err
 		}
 		return checkSpan(fc.prog, s.Span)
 	case ir.Loop:
-		before := slices.Clone(fc.defined)
+		before := fc.flow.snapshot()
 		if err := fc.block(s.Head); err != nil {
 			return err
 		}
 		if err := fc.checkBoolCond("loop", s.Span, s.Cond); err != nil {
 			return err
 		}
-		head := slices.Clone(fc.defined)
+		head := fc.flow.snapshot()
 		fc.loopDepth++
 		if err := fc.block(s.Body); err != nil {
 			return err
 		}
 		fc.loopDepth--
-		fc.defined = head
+		fc.flow.restore(head)
 		if err := fc.block(s.Post); err != nil {
 			return err
 		}
-		fc.defined = before
+		fc.flow.restore(before)
 		return nil
 	case ir.Break, ir.Continue:
 		if fc.loopDepth > 0 {
@@ -262,7 +312,6 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		default:
 			return errors.New("address requires local or struct field")
 		}
-
 		ty, err := fc.placeType(s.Src)
 		if err != nil {
 			return err
@@ -293,51 +342,41 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		if err := checkSpan(fc.prog, s.Span); err != nil {
 			return err
 		}
-
 		dstTy, err := fc.placeType(s.Dst)
 		if err != nil {
 			return err
 		}
-
 		srcTy, err := fc.operandType(s.Src)
 		if err != nil {
 			return err
 		}
-
 		if !sameType(fc.prog, dstTy, srcTy) {
 			return fmt.Errorf("assign type mismatch: dst=%d src=%d", dstTy, srcTy)
 		}
 		return nil
-
 	case ir.Load:
 		if err := checkSpan(fc.prog, s.Span); err != nil {
 			return err
 		}
-
 		srcTy, err := fc.placeType(s.Src)
 		if err != nil {
 			return err
 		}
-
 		dstTy, err := fc.defineValue(s.Dst)
 		if err != nil {
 			return err
 		}
-
 		if !sameType(fc.prog, dstTy, srcTy) {
 			return fmt.Errorf("load type mismatch: dst=%d src=%d", dstTy, srcTy)
 		}
 		return nil
-
 	case ir.Eval:
 		if err := checkSpan(fc.prog, s.Span); err != nil {
 			return err
 		}
-
 		if !validTypeID(fc.prog, s.Type) {
 			return fmt.Errorf("eval TypeID %d out of range", s.Type)
 		}
-
 		argTys := make([]ir.TypeID, len(s.Args))
 		for i, arg := range s.Args {
 			ty, err := fc.operandType(arg)
@@ -346,12 +385,10 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 			}
 			argTys[i] = ty
 		}
-
 		dstTy, err := fc.defineValue(s.Dst)
 		if err != nil {
 			return err
 		}
-
 		if s.Op == ir.OpTypeIs || s.Op == ir.OpTypeAssert {
 			if len(argTys) != 1 {
 				return errors.New("type test expects one interface")
@@ -378,7 +415,6 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 			return fmt.Errorf("eval result type %d does not match Dst type %d", s.Type, dstTy)
 		}
 		return fc.checkEvalOp(s.Op, argTys, dstTy)
-
 	case ir.Call:
 		if id := s.Callee.Contract; id != nil {
 			if (s.Callee.Kind != ir.CalleeExtern && s.Callee.Kind != ir.CalleeIface) || !inRange(*id, len(fc.prog.ContractTargets)) || fc.prog.ContractTargets[*id] != s.Callee.Name {
@@ -388,8 +424,11 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		if err := checkSpan(fc.prog, s.Span); err != nil {
 			return err
 		}
-
-		if s.Callee.Kind == ir.CalleeBuiltin && s.Callee.Name == "copy" {
+		switch s.Callee.Kind {
+		case ir.CalleeBuiltin:
+			if s.Callee.Name != "copy" {
+				return fmt.Errorf("unsupported builtin %q", s.Callee.Name)
+			}
 			if len(s.Args) != 2 || len(s.Dsts) != 1 {
 				return errors.New("invalid copy arity")
 			}
@@ -407,59 +446,41 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 				}
 				return nil
 			})
-		}
-		if s.Callee.Kind == ir.CalleeExtern {
+		case ir.CalleeExtern:
 			if s.Callee.Name == "" {
 				return errors.New("missing extern name")
 			}
 			return fc.checkCallOperands(s, nil, nil)
-		}
-		if s.Callee.Kind == ir.CalleeIntrinsic {
+		case ir.CalleeIntrinsic:
 			return fc.checkIntrinsic(s)
-		}
-		if s.Callee.Kind == ir.CalleeIface {
+		case ir.CalleeIface:
 			return fc.checkIfaceCallee(s)
-		}
-		if s.Callee.Kind != ir.CalleeFunc {
+		case ir.CalleeFunc:
+			if !validFuncID(fc.prog, s.Callee.Func) {
+				return fmt.Errorf("call FuncID %d out of range", s.Callee.Func)
+			}
+			target := &fc.prog.Funcs[s.Callee.Func]
+			if len(s.Args) != len(target.Params) {
+				return fmt.Errorf("call to %s: got %d args, want %d", target.Name, len(s.Args), len(target.Params))
+			}
+			if len(s.Dsts) != len(target.Results) {
+				return fmt.Errorf("call to %s: got %d dsts, want %d", target.Name, len(s.Dsts), len(target.Results))
+			}
+			return fc.checkCallOperands(s, func(i int, argTy ir.TypeID) error {
+				wantTy := target.Locals[target.Params[i]].Type
+				if !sameType(fc.prog, argTy, wantTy) {
+					return fmt.Errorf("call to %s arg[%d]: type %d != %d", target.Name, i, argTy, wantTy)
+				}
+				return nil
+			}, func(i int, dstTy ir.TypeID) error {
+				if !sameType(fc.prog, dstTy, target.Results[i]) {
+					return fmt.Errorf("call to %s dst[%d]: type %d != %d", target.Name, i, dstTy, target.Results[i])
+				}
+				return nil
+			})
+		default:
 			return fmt.Errorf("unsupported callee kind %q", s.Callee.Kind)
 		}
-
-		if !validFuncID(fc.prog, s.Callee.Func) {
-			return fmt.Errorf("call FuncID %d out of range", s.Callee.Func)
-		}
-
-		target := &fc.prog.Funcs[s.Callee.Func]
-		if len(s.Args) != len(target.Params) {
-			return fmt.Errorf("call to %s: got %d args, want %d", target.Name, len(s.Args), len(target.Params))
-		}
-
-		for i, arg := range s.Args {
-			argTy, err := fc.operandType(arg)
-			if err != nil {
-				return err
-			}
-			// Safe to index: checkSignature validated every callee's Params first.
-			wantTy := target.Locals[target.Params[i]].Type
-			if !sameType(fc.prog, argTy, wantTy) {
-				return fmt.Errorf("call to %s arg[%d]: type %d != %d", target.Name, i, argTy, wantTy)
-			}
-		}
-
-		if len(s.Dsts) != len(target.Results) {
-			return fmt.Errorf("call to %s: got %d dsts, want %d", target.Name, len(s.Dsts), len(target.Results))
-		}
-
-		for i, dst := range s.Dsts {
-			dstTy, err := fc.defineValue(dst)
-			if err != nil {
-				return err
-			}
-			if !sameType(fc.prog, dstTy, target.Results[i]) {
-				return fmt.Errorf("call to %s dst[%d]: type %d != %d", target.Name, i, dstTy, target.Results[i])
-			}
-		}
-		return nil
-
 	case ir.Choose:
 		if err := checkSpan(fc.prog, s.Span); err != nil {
 			return err
@@ -468,33 +489,30 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		if err != nil {
 			return err
 		}
-		base := fc.underlying(dstTy)
-		_, boolean := base.(ir.BoolType)
-		if !fc.harness && !boolean {
-			return errors.New("only evaluation order choices allowed outside harness")
-		}
-		_, array := base.(ir.ArrayType)
-		_, integer := base.(ir.IntType)
-		_, str := base.(ir.StringType)
-		opaque := base == (ir.ExternalType{Name: "func"})
-		_, structure := base.(ir.StructType)
-		_, iface := base.(ir.InterfaceType)
-		if !iface && !array && !integer && !boolean && !str && !opaque && !structure {
-			return fmt.Errorf("unsupported choose destination TypeID %d", dstTy)
+		switch base := fc.underlying(dstTy); base.(type) {
+		case ir.BoolType:
+		case ir.IntType, ir.StringType, ir.ArrayType, ir.StructType, ir.InterfaceType:
+			if !fc.harness {
+				return errors.New("only evaluation order choices allowed outside harness")
+			}
+		default:
+			if !fc.harness {
+				return errors.New("only evaluation order choices allowed outside harness")
+			}
+			if base != (ir.ExternalType{Name: "func"}) {
+				return fmt.Errorf("unsupported choose destination TypeID %d", dstTy)
+			}
 		}
 		if s.MaxCap != 0 {
 			return fmt.Errorf("choose max_cap %d is only valid for slices", s.MaxCap)
 		}
 		return nil
-
 	case ir.Raw:
 		if err := checkSpan(fc.prog, s.Span); err != nil {
 			return err
 		}
 		for i, b := range s.Binds {
-			switch b.Role {
-			case ir.BindPre, ir.BindPost, ir.BindSnapshot, ir.BindPreObserve, ir.BindObserve, ir.BindLiteral:
-			default:
+			if !b.Role.Valid() {
 				return fmt.Errorf("raw bind[%d]: invalid role %q", i, b.Role)
 			}
 			if b.Name == "" {
@@ -504,31 +522,24 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 				return err
 			}
 		}
-
 		_, err := fc.defineValue(s.Dst)
 		return err
-
 	case ir.Trap:
-		if !validTrapKind(s.Kind) {
+		if !s.Kind.Valid() {
 			return fmt.Errorf("unknown trap kind %q", s.Kind)
 		}
 		return fc.checkBoolCond("trap", s.Span, s.Cond)
-
 	case ir.Assert:
 		return fc.checkBoolCond("assert", s.Span, s.Cond)
-
 	case ir.Assume:
 		return fc.checkBoolCond("assume", s.Span, s.Cond)
-
 	case ir.Return:
 		if err := checkSpan(fc.prog, s.Span); err != nil {
 			return err
 		}
-
 		if len(s.Vals) != len(fc.fn.Results) {
 			return fmt.Errorf("return has %d values, want %d", len(s.Vals), len(fc.fn.Results))
 		}
-
 		for i, val := range s.Vals {
 			valTy, err := fc.operandType(val)
 			if err != nil {
@@ -539,7 +550,6 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 			}
 		}
 		return nil
-
 	default:
 		return fmt.Errorf("unsupported statement %T", stmt)
 	}
@@ -549,36 +559,14 @@ func (fc *funcChecker) checkBoolCond(what string, sp *ir.Span, cond ir.Operand) 
 	if err := checkSpan(fc.prog, sp); err != nil {
 		return err
 	}
-
 	condTy, err := fc.operandType(cond)
 	if err != nil {
 		return err
 	}
-
 	if _, ok := fc.underlying(condTy).(ir.BoolType); !ok {
 		return fmt.Errorf("%s condition must be bool, got TypeID %d", what, condTy)
 	}
-
 	return nil
-}
-
-func validTrapKind(k ir.TrapKind) bool {
-	switch k {
-	case ir.TrapBounds,
-		ir.TrapSliceBounds,
-		ir.TrapNilDeref,
-		ir.TrapNilMapWrite,
-		ir.TrapDivZero,
-		ir.TrapDiv64Overflow,
-		ir.TrapBitsCarry,
-		ir.TrapNegativeShift,
-		ir.TrapTypeAssert,
-		ir.TrapMakeBounds,
-		ir.TrapPanic:
-		return true
-	default:
-		return false
-	}
 }
 
 func (fc *funcChecker) checkIfaceCallee(s ir.Call) error {
@@ -616,7 +604,6 @@ func (fc *funcChecker) checkIfaceCallee(s ir.Call) error {
 		if len(target.Params) != len(params) || len(target.Results) != len(method.Results) {
 			return errors.New("dispatch arity mismatch")
 		}
-
 	}
 	return fc.checkCallOperands(s, func(i int, t ir.TypeID) error {
 		if !sameType(fc.prog, t, params[i]) || target != nil && !sameType(fc.prog, t, target.Locals[target.Params[i]].Type) {

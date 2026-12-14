@@ -52,6 +52,16 @@ const (
 	TrapPanic         TrapKind = "no_panic"
 )
 
+func (k TrapKind) Valid() bool {
+	switch k {
+	case TrapBounds, TrapSliceBounds, TrapNilDeref, TrapNilMapWrite,
+		TrapDivZero, TrapDiv64Overflow, TrapBitsCarry, TrapNegativeShift,
+		TrapTypeAssert, TrapMakeBounds, TrapPanic:
+		return true
+	}
+	return false
+}
+
 type CalleeKind string
 
 const (

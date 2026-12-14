@@ -1,3 +1,5 @@
+// Package ircheck validates an ir.Program and emits CheckedProgram,
+// the JSON serialization boundary consumed by the Rust stages.
 package ircheck
 
 import (
@@ -7,19 +9,24 @@ import (
 	"io"
 
 	"github.com/notJoon/tminus/internal/ir"
-	"github.com/notJoon/tminus/internal/lower"
 )
 
+// CheckedProgram is a Program that passed ID range, operand type, call
+// signature and def-before-use checks. It is read-only.
+type CheckedProgram struct {
+	prog ir.Program
+}
+
 // Check validates ID ranges, def-before-use, types, calls, and assertions.
-// The CheckedProgram shares storage with draft, so Check takes ownership of
-// it and callers must not mutate draft afterwards.
-func Check(draft *lower.CoreDraft) (*CheckedProgram, error) {
+// The CheckedProgram shares slice storage with draft, so callers must not
+// mutate draft afterwards.
+func Check(draft *ir.Program) (*CheckedProgram, error) {
 	if draft == nil {
-		return nil, errors.New("nil CoreDraft")
+		return nil, errors.New("nil Program")
 	}
 
-	prog := draft.Program
-	// Hand-built drafts may leave Version unset.
+	prog := *draft
+	// Hand-built programs may leave Version unset.
 	if prog.Version == 0 {
 		prog.Version = ir.Version
 	} else if prog.Version != ir.Version {
@@ -28,7 +35,6 @@ func Check(draft *lower.CoreDraft) (*CheckedProgram, error) {
 	if err := checkProgram(&prog); err != nil {
 		return nil, err
 	}
-
 	return &CheckedProgram{prog: prog}, nil
 }
 
@@ -109,13 +115,11 @@ func checkProgram(p *ir.Program) error {
 	if !validFuncID(p, p.GlobalInit) {
 		return fmt.Errorf("global_init FuncID %d out of range", p.GlobalInit)
 	}
-
 	for i, fid := range p.InitFuncs {
 		if !validFuncID(p, fid) {
 			return fmt.Errorf("init_funcs[%d]: FuncID %d out of range", i, fid)
 		}
 	}
-
 	for i, g := range p.Globals {
 		if !validTypeID(p, g.Type) {
 			return fmt.Errorf("globals[%d]: TypeID %d out of range", i, g.Type)
@@ -157,7 +161,6 @@ func checkProgram(p *ir.Program) error {
 			return err
 		}
 	}
-
 	return nil
 }
 
@@ -168,12 +171,10 @@ func checkSignature(p *ir.Program, fid ir.FuncID, fn *ir.Func) error {
 	if err := checkSpan(p, fn.Span); err != nil {
 		return fmt.Errorf("func %d (%s): %w", fid, fn.Name, err)
 	}
-
 	for i, loc := range fn.Locals {
 		if !validTypeID(p, loc.Type) {
 			return fmt.Errorf("func %s locals[%d]: TypeID %d out of range", fn.Name, i, loc.Type)
 		}
-
 		if err := checkSpan(p, loc.Span); err != nil {
 			return fmt.Errorf("func %s locals[%d]: %w", fn.Name, i, err)
 		}
@@ -211,29 +212,23 @@ func checkSignature(p *ir.Program, fid ir.FuncID, fn *ir.Func) error {
 			return fmt.Errorf("func %s results[%d]: TypeID %d out of range", fn.Name, i, rty)
 		}
 	}
-
 	for i, vty := range fn.Values {
 		if !validTypeID(p, vty) {
 			return fmt.Errorf("func %s values[%d]: TypeID %d out of range", fn.Name, i, vty)
 		}
 	}
-
 	return nil
 }
 
 func checkSpan(p *ir.Program, sp *ir.Span) error {
-	// Spec harness statements have no Go source position.
 	if sp == nil {
 		return nil
 	}
-
 	if !inRange(sp.File, len(p.Files)) {
 		return fmt.Errorf("Span FileID %d out of range", sp.File)
 	}
-
 	if sp.Start < 0 || sp.End < sp.Start {
 		return fmt.Errorf("invalid Span offsets [%d, %d]", sp.Start, sp.End)
 	}
-
 	return nil
 }

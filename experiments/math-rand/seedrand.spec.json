@@ -1,0 +1,27 @@
+{
+  "suite_name": "math/rand.seedrand",
+  "package_dir": "${GOROOT}/src/math/rand",
+  "smt_defs": [
+    "(define-fun valid_seed ((x Int)) Bool (< 0 x 2147483647))",
+    "(define-fun wrap32 ((x Int)) Int (- (mod (+ x 2147483648) 4294967296) 2147483648))",
+    "(define-fun go_rem ((x Int) (m Int)) Int (ite (< x 0) (- (mod (- x) m)) (mod x m)))"
+  ],
+  "specs": [{
+    "decls": [{"name": "x", "type": "int32"}],
+    "steps": [{"call": "seedrand", "args": ["x"], "returns": ["next"]}],
+    "cases": [
+      {
+        "id": "Seedrand_modular_product",
+        "preconditions": ["(valid_seed pre_x)"],
+        "postconditions": ["(= post_next (mod (* 48271 pre_x) 2147483647))"],
+        "expect": "unsat"
+      },
+      {
+        "id": "Wrong_seedrand_int32_product",
+        "preconditions": ["(valid_seed pre_x)"],
+        "postconditions": ["(= post_next (go_rem (wrap32 (* 48271 pre_x)) 2147483647))"],
+        "expect": "sat"
+      }
+    ]
+  }]
+}

@@ -3,52 +3,32 @@ package lower
 import (
 	"fmt"
 	"go/types"
-	"strings"
 )
 
-// Structs with identical Go types share their source-to-projected field indexes.
-type fieldUses struct {
-	byType  map[*types.Struct][]int
-	byShape map[string][]*types.Struct
-}
+// fieldUses maps each Go struct type (up to types.Identical) to its source-to-projected field indexes.
+type fieldUses map[*types.Struct][]int
 
-func (u *fieldUses) projection(st *types.Struct, marking bool) []int {
-	if p, ok := u.byType[st]; ok {
+func (u fieldUses) projection(st *types.Struct) []int {
+	if key, ok := identicalKey(u, st); ok {
+		p := u[key]
+		u[st] = p
 		return p
-	}
-	// Field names are stable across aliases. Identical distinguishes tags and field types.
-	var shape strings.Builder
-	for f := range st.Fields() {
-		shape.WriteString(f.Id())
-		shape.WriteByte(0)
-	}
-	key := shape.String()
-	for _, other := range u.byShape[key] {
-		if types.Identical(st, other) {
-			u.byType[st] = u.byType[other]
-			return u.byType[st]
-		}
 	}
 	p := make([]int, st.NumFields())
 	for i := range p {
 		p[i] = -1
 	}
-	if marking {
-		u.byShape[key] = append(u.byShape[key], st)
-	}
-	u.byType[st] = p
+	u[st] = p
 	return p
 }
 
-func (u *fieldUses) finish() {
-	for _, structs := range u.byShape {
-		for _, st := range structs {
-			next := 0
-			for i, v := range u.byType[st] {
-				if v >= 0 {
-					u.byType[st][i] = next
-					next++
-				}
+func (u fieldUses) finish() {
+	for _, p := range u {
+		next := 0
+		for i, v := range p {
+			if v >= 0 {
+				p[i] = next
+				next++
 			}
 		}
 	}
@@ -73,12 +53,12 @@ func walkFields(t types.Type, path []int, visit func(*types.Struct, int)) types.
 	return t
 }
 
-func (u *fieldUses) mark(t types.Type, path []int) types.Type {
-	return walkFields(t, path, func(st *types.Struct, i int) { u.projection(st, true)[i] = 0 })
+func (u fieldUses) mark(t types.Type, path []int) types.Type {
+	return walkFields(t, path, func(st *types.Struct, i int) { u.projection(st)[i] = 0 })
 }
 
 // An omitted field could otherwise make two different inputs look equal to the solver.
-func (u *fieldUses) functionInput(t types.Type, path map[types.Type]bool) error {
+func (u fieldUses) functionInput(t types.Type, path map[types.Type]bool) error {
 	if path[t] {
 		return fmt.Errorf("recursive reachable type %s has no finite input layout", t)
 	}
@@ -102,7 +82,7 @@ func (u *fieldUses) functionInput(t types.Type, path map[types.Type]bool) error 
 	return nil
 }
 
-func (u *fieldUses) whole(t types.Type) {
+func (u fieldUses) whole(t types.Type) {
 	if st, ok := t.Underlying().(*types.Struct); ok {
 		for i := range st.NumFields() {
 			u.whole(u.mark(st, []int{i}))

@@ -5,7 +5,9 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 
+	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 )
 
@@ -23,11 +25,26 @@ func recvMode(info *types.Info, sel *ast.SelectorExpr) (addr, deref bool) {
 	return want && !got, got && !want
 }
 
-// A call can change a local through a previously captured address.
-func (fb *funcBuilder) markAddresses(body *ast.BlockStmt) {
-	fb.effectCache = make(map[ast.Expr]exprEffects)
-	fb.addressed = make(map[types.Object]bool)
-	info := fb.l.pkg.Info
+type exprEffects struct {
+	calls int
+	read  bool
+}
+
+// effectAnalyzer performs pure static AST analysis of address captures,
+// expression read/call effects, and operand interference within one function body.
+type effectAnalyzer struct {
+	pkg       *frontend.TypedPackage
+	addressed map[types.Object]bool
+	cache     map[ast.Expr]exprEffects
+}
+
+func newEffectAnalyzer(pkg *frontend.TypedPackage, body *ast.BlockStmt) *effectAnalyzer {
+	ea := &effectAnalyzer{
+		pkg:       pkg,
+		addressed: make(map[types.Object]bool),
+		cache:     make(map[ast.Expr]exprEffects),
+	}
+	info := pkg.Info
 	ast.Inspect(body, func(n ast.Node) bool {
 		var e ast.Expr
 		switch x := n.(type) {
@@ -53,35 +70,35 @@ func (fb *funcBuilder) markAddresses(body *ast.BlockStmt) {
 				e = sel.X
 			}
 			if id, ok := ast.Unparen(e).(*ast.Ident); ok {
-				fb.addressed[info.Uses[id]] = true
+				ea.addressed[info.Uses[id]] = true
 			}
 		}
 		return true
 	})
+	return ea
 }
 
-type exprEffects struct {
-	calls int
-	read  bool
+func (ea *effectAnalyzer) pos(n ast.Node) token.Position {
+	return ea.pkg.Fset.PositionFor(n.Pos(), false)
 }
 
-// Combine each child expression once per function.
-func (fb *funcBuilder) effects(e ast.Expr) exprEffects {
-	if fx, ok := fb.effectCache[e]; ok {
+// effects combines each child expression once per function.
+func (ea *effectAnalyzer) effects(e ast.Expr) exprEffects {
+	if fx, ok := ea.cache[e]; ok {
 		return fx
 	}
 	var fx exprEffects
-	info := fb.l.pkg.Info
+	info := ea.pkg.Info
 	ast.Inspect(e, func(n ast.Node) bool {
 		if child, ok := n.(ast.Expr); ok && child != e {
-			sub := fb.effects(child)
+			sub := ea.effects(child)
 			fx.calls += sub.calls
 			fx.read = fx.read || sub.read
 			return false
 		}
 		switch x := n.(type) {
 		case *ast.CallExpr:
-			if f, _ := calleeFunc(info, x.Fun); f != nil && f.Pkg() == fb.l.pkg.Pkg || builtinName(info, x.Fun) == "copy" {
+			if f, _ := calleeFunc(info, x.Fun); f != nil && f.Pkg() == ea.pkg.Pkg || builtinName(info, x.Fun) == "copy" {
 				fx.calls++
 			}
 		case *ast.UnaryExpr:
@@ -91,7 +108,7 @@ func (fb *funcBuilder) effects(e ast.Expr) exprEffects {
 				}
 			}
 		case *ast.Ident:
-			fx.read = fx.read || fb.addressed[info.Uses[x]]
+			fx.read = fx.read || ea.addressed[info.Uses[x]]
 		case *ast.StarExpr:
 			fx.read = true
 		case *ast.IndexExpr:
@@ -114,116 +131,68 @@ func (fb *funcBuilder) effects(e ast.Expr) exprEffects {
 		}
 		return true
 	})
-	fb.effectCache[e] = fx
+	ea.cache[e] = fx
 	return fx
 }
 
-// Each independent scalar read can observe any boundary between sibling calls.
-func (fb *funcBuilder) orderedOperands(es []ast.Expr) ([]ir.Operand, error) {
-	vals := make([]ir.Operand, len(es))
-	var calls []int
-	var reads []bool
-	total := 0
-	if len(es) > 1 {
-		calls = make([]int, len(es))
-		reads = make([]bool, len(es))
-		for i, e := range es {
-			fx := fb.effects(e)
-			calls[i], reads[i] = fx.calls, fx.read
-			total += calls[i]
-		}
+func (ea *effectAnalyzer) repeatableRead(e ast.Expr) bool {
+	switch x := ast.Unparen(e).(type) {
+	case *ast.Ident:
+		return true
+	case *ast.IndexExpr:
+		_, local := ast.Unparen(x.X).(*ast.Ident)
+		_, arr := ea.pkg.Info.TypeOf(x.X).Underlying().(*types.Array)
+		return local && arr && ea.pkg.Info.Types[x.Index].Value != nil
+	default:
+		return false
 	}
-	if total == 0 {
-		for i, e := range es {
-			v, err := fb.evalExpr(e)
-			if err != nil {
-				return nil, err
-			}
-			vals[i] = v
-		}
-		return vals, nil
-	}
-
-	slots := make(map[int]ir.Local)
-	for i, e := range es {
-		if !reads[i] || total == calls[i] {
-			continue
-		}
-		safe := false
-		switch x := ast.Unparen(e).(type) {
-		case *ast.Ident:
-			safe = true
-		case *ast.IndexExpr:
-			_, local := ast.Unparen(x.X).(*ast.Ident)
-			_, arr := fb.l.pkg.Info.TypeOf(x.X).Underlying().(*types.Array)
-			safe = local && arr && fb.l.pkg.Info.Types[x.Index].Value != nil
-		}
-		if !safe {
-			return nil, fmt.Errorf("%s: unsupported evaluation order across calls", fb.l.pos(e))
-		}
-		for _, n := range calls {
-			if n > 1 {
-				return nil, fmt.Errorf("%s: unsupported evaluation order across nested calls", fb.l.pos(e))
-			}
-		}
-		v, err := fb.evalExpr(e)
-		if err != nil {
-			return nil, err
-		}
-		slot := ir.Local{Local: fb.addSpecLocal("", fb.operandType(v))}
-		slots[i] = slot
-		fb.emit(ir.Assign{Origin: fb.at(e), Dst: slot, Src: v})
-	}
-	for i, e := range es {
-		if _, ok := slots[i]; ok {
-			continue
-		}
-		v, err := fb.evalExpr(e)
-		if err != nil {
-			return nil, err
-		}
-		vals[i] = v
-		if calls[i] == 0 {
-			continue
-		}
-		for j, read := range es {
-			slot, ok := slots[j]
-			if !ok {
-				continue
-			}
-			v, err := fb.evalExpr(read)
-			if err != nil {
-				return nil, err
-			}
-			dst := fb.allocValue(fb.l.intern(ir.BoolType{}))
-			fb.emit(ir.Choose{Origin: fb.at(read), Dst: dst})
-			fb.emitIf(read, ir.Value{ID: dst}, ir.Block{ir.Assign{Origin: fb.at(read), Dst: slot, Src: v}}, nil)
-		}
-	}
-	for i, e := range es {
-		if slot, ok := slots[i]; ok {
-			vals[i] = fb.load(e, fb.fn.Locals[slot.Local].Type, slot)
-		}
-	}
-	return vals, nil
 }
 
-// Check reads used to locate destinations against calls in other operands.
-func (fb *funcBuilder) assignmentOrder(s *ast.AssignStmt) error {
+func (ea *effectAnalyzer) addressedIn(start, end token.Pos) types.Object {
+	var hit types.Object
+	for v := range ea.addressed {
+		if v.Pos() >= start && v.Pos() < end && (hit == nil || v.Pos() < hit.Pos()) {
+			hit = v
+		}
+	}
+	return hit
+}
+
+func (ea *effectAnalyzer) checkUpdate(n ast.Node, lhs, rhs ast.Expr) error {
+	if rhs != nil && ea.effects(rhs).calls > 0 && ea.effects(lhs).read {
+		return fmt.Errorf("%s: unsupported compound assignment evaluation order", ea.pos(n))
+	}
+	return nil
+}
+
+func (ea *effectAnalyzer) checkReceiver(recvSel *ast.SelectorExpr, args []ast.Expr) error {
+	recv := recvSel.X
+	sel := ea.pkg.Info.Selections[recvSel]
+	addr, deref := recvMode(ea.pkg.Info, recvSel)
+	if (sel.Indirect() && len(sel.Index()) > 1 || !addr && (deref || ea.effects(recv).read)) &&
+		slices.ContainsFunc(args, func(a ast.Expr) bool { return ea.effects(a).calls > 0 }) {
+		return fmt.Errorf("%s: unsupported receiver evaluation order", ea.pos(recv))
+	}
+	return nil
+}
+
+// checkAssign checks reads used to locate destinations against calls in other operands.
+func (ea *effectAnalyzer) checkAssign(s *ast.AssignStmt) error {
+	info := ea.pkg.Info
 	var operands []ast.Expr
 	for _, lhs := range s.Lhs {
 		switch x := ast.Unparen(lhs).(type) {
 		case *ast.StarExpr:
 			operands = append(operands, x.X)
 		case *ast.SelectorExpr:
-			if fb.l.pkg.Info.Selections[x] == nil {
+			if info.Selections[x] == nil {
 				continue
 			}
-			if _, ptr := fb.l.pkg.Info.TypeOf(x.X).Underlying().(*types.Pointer); ptr {
+			if _, ptr := info.TypeOf(x.X).Underlying().(*types.Pointer); ptr {
 				operands = append(operands, x.X)
 			}
 		case *ast.IndexExpr:
-			if _, ptr := fb.l.pkg.Info.TypeOf(x.X).Underlying().(*types.Pointer); ptr {
+			if _, ptr := info.TypeOf(x.X).Underlying().(*types.Pointer); ptr {
 				operands = append(operands, x.X)
 			}
 			operands = append(operands, x.Index)
@@ -235,58 +204,58 @@ func (fb *funcBuilder) assignmentOrder(s *ast.AssignStmt) error {
 	left := len(operands)
 	operands = append(operands, s.Rhs...)
 	for i, read := range operands {
-		if !fb.effects(read).read {
+		if !ea.effects(read).read {
 			continue
 		}
 		var local types.Object
 		if id, ok := ast.Unparen(read).(*ast.Ident); ok {
-			local = fb.l.pkg.Info.Uses[id]
+			local = info.Uses[id]
 		}
 		for j, other := range operands {
-			if i != j && (i < left || j < left) && fb.callMayWrite(other, local) {
-				return fmt.Errorf("%s: unsupported assignment evaluation order", fb.l.pos(read))
+			if i != j && (i < left || j < left) && ea.callMayWrite(other, local) {
+				return fmt.Errorf("%s: unsupported assignment evaluation order", ea.pos(read))
 			}
 		}
 	}
 	return nil
 }
 
-// Check whether a call argument or receiver can reach the storage being read.
-func (fb *funcBuilder) callMayWrite(e ast.Expr, local types.Object) bool {
-	if fb.effects(e).calls == 0 {
-		return false
-	}
-	info := fb.l.pkg.Info
+func typeCanReach(ty types.Type, local types.Object) bool {
 	var localArray *types.Array
 	if local != nil {
 		localArray, _ = local.Type().Underlying().(*types.Array)
 	}
-	reaches := func(arg ast.Expr, ty types.Type, implicitAddr bool) bool {
-		addr, explicit := ast.Unparen(arg).(*ast.UnaryExpr)
-		if explicit && addr.Op == token.AND {
-			arg = addr.X
-			implicitAddr = true
-		}
-		for {
-			if sl, ok := types.Unalias(ty).(*types.Slice); ok {
-				return local == nil || localArray != nil && types.Identical(localArray.Elem(), sl.Elem())
-			}
-			ptr, ok := types.Unalias(ty).(*types.Pointer)
-			if !ok {
-				return false
-			}
-			ty = ptr.Elem()
-			if local == nil {
+	for {
+		switch t := types.Unalias(ty).(type) {
+		case *types.Slice:
+			return local == nil || localArray != nil && types.Identical(localArray.Elem(), t.Elem())
+		case *types.Pointer:
+			if local == nil || types.Identical(t.Elem(), local.Type()) {
 				return true
 			}
-			if types.Identical(ty, local.Type()) {
-				id, named := ast.Unparen(arg).(*ast.Ident)
-				if !implicitAddr || !named || info.Uses[id] == local {
-					return true
-				}
-			}
-			implicitAddr = false
+			ty = t.Elem()
+		default:
+			return false
 		}
+	}
+}
+
+func (ea *effectAnalyzer) callMayWrite(e ast.Expr, local types.Object) bool {
+	if ea.effects(e).calls == 0 {
+		return false
+	}
+	info := ea.pkg.Info
+	reaches := func(arg ast.Expr, ty types.Type, implicitAddr bool) bool {
+		if u, ok := ast.Unparen(arg).(*ast.UnaryExpr); ok && u.Op == token.AND {
+			arg, implicitAddr = u.X, true
+		}
+		if implicitAddr {
+			if id, ok := ast.Unparen(arg).(*ast.Ident); ok && local != nil {
+				obj := info.Uses[id]
+				return obj == local || typeCanReach(obj.Type(), local)
+			}
+		}
+		return typeCanReach(ty, local)
 	}
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
@@ -298,7 +267,7 @@ func (fb *funcBuilder) callMayWrite(e ast.Expr, local types.Object) bool {
 			return true
 		}
 		if builtinName(info, c.Fun) == "copy" && len(c.Args) > 0 {
-			found = found || reaches(c.Args[0], info.TypeOf(c.Args[0]), false)
+			found = reaches(c.Args[0], info.TypeOf(c.Args[0]), false)
 			return !found
 		}
 		if _, sel := calleeFunc(info, c.Fun); sel != nil {
@@ -313,6 +282,73 @@ func (fb *funcBuilder) callMayWrite(e ast.Expr, local types.Object) bool {
 		return !found
 	})
 	return found
+}
+
+// Each independent scalar read can observe any boundary between sibling calls.
+func (fb *funcBuilder) orderedOperands(es []ast.Expr) ([]ir.Operand, error) {
+	vals := make([]ir.Operand, len(es))
+	var calls []int
+	slots := make(map[int]ir.Local)
+	if len(es) > 1 {
+		calls = make([]int, len(es))
+		reads := make([]bool, len(es))
+		total := 0
+		for i, e := range es {
+			fx := fb.order.effects(e)
+			calls[i], reads[i] = fx.calls, fx.read
+			total += fx.calls
+		}
+		for i, e := range es {
+			if !reads[i] || total == calls[i] {
+				continue
+			}
+			if !fb.order.repeatableRead(e) {
+				return nil, fmt.Errorf("%s: unsupported evaluation order across calls", fb.l.pos(e))
+			}
+			if slices.ContainsFunc(calls, func(n int) bool { return n > 1 }) {
+				return nil, fmt.Errorf("%s: unsupported evaluation order across nested calls", fb.l.pos(e))
+			}
+			v, err := fb.evalExpr(e)
+			if err != nil {
+				return nil, err
+			}
+			slot := fb.tempLocal(fb.operandType(v))
+			slots[i] = slot
+			fb.emit(ir.Assign{Origin: fb.at(e), Dst: slot, Src: v})
+		}
+	}
+	for i, e := range es {
+		if _, ok := slots[i]; ok {
+			continue
+		}
+		v, err := fb.evalExpr(e)
+		if err != nil {
+			return nil, err
+		}
+		vals[i] = v
+		if len(slots) == 0 || calls[i] == 0 {
+			continue
+		}
+		for j, read := range es {
+			slot, ok := slots[j]
+			if !ok {
+				continue
+			}
+			v, err := fb.evalExpr(read)
+			if err != nil {
+				return nil, err
+			}
+			dst := fb.allocValue(fb.l.types.boolType())
+			fb.emit(ir.Choose{Origin: fb.at(read), Dst: dst})
+			fb.emitIf(read, ir.Value{ID: dst}, ir.Block{ir.Assign{Origin: fb.at(read), Dst: slot, Src: v}}, nil)
+		}
+	}
+	for i, e := range es {
+		if slot, ok := slots[i]; ok {
+			vals[i] = fb.load(e, fb.fn.Locals[slot.Local].Type, slot)
+		}
+	}
+	return vals, nil
 }
 
 func builtinName(info *types.Info, fun ast.Expr) string {

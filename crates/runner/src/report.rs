@@ -30,6 +30,8 @@ pub struct ReportedObligation {
     pub col: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predicate: Option<String>,
     pub included: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<std::collections::BTreeMap<String, String>>,

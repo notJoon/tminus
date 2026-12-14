@@ -7,60 +7,57 @@ import (
 
 	"github.com/notJoon/tminus/internal/ir"
 	"github.com/notJoon/tminus/internal/ircheck"
-	"github.com/notJoon/tminus/internal/lower"
 )
 
-func validDraft() *lower.CoreDraft {
-	return &lower.CoreDraft{
-		Program: ir.Program{
-			Files: []ir.File{{Path: "quotient.go"}},
-			Types: []ir.Type{
-				ir.IntType{Bits: 64, Signed: true},
-				ir.BoolType{},
-			},
-			GlobalInit: 0,
-			Funcs: []ir.Func{
-				{Name: "global_init"},
-				{
-					Name:    "Quotient",
-					Params:  []ir.LocalID{0},
-					Results: []ir.TypeID{0},
-					Locals:  []ir.LocalDecl{{Name: "d", Type: 0}},
-					Values:  []ir.TypeID{0, 1, 0},
-					Body: ir.Block{
-						ir.Load{Origin: ir.Origin{Stmt: 0}, Dst: 0, Src: ir.Local{Local: 0}},
-						ir.Eval{Origin: ir.Origin{Stmt: 1}, Dst: 1, Op: ir.OpEq, Args: []ir.Operand{ir.Value{ID: 0}, ir.Const{Type: 0, Int: big.NewInt(0)}}, Type: 1},
-						ir.Trap{Origin: ir.Origin{Stmt: 2}, Kind: ir.TrapDivZero, Cond: ir.Value{ID: 1}},
-						ir.Eval{Origin: ir.Origin{Stmt: 3}, Dst: 2, Op: ir.OpQuo, Args: []ir.Operand{ir.Const{Type: 0, Int: big.NewInt(12)}, ir.Value{ID: 0}}, Type: 0},
-						ir.Return{Origin: ir.Origin{Stmt: 4}, Vals: []ir.Operand{ir.Value{ID: 2}}},
-					},
-				},
-				{
-					Name:    "Quotient_d3_is_4",
-					Params:  []ir.LocalID{},
-					Results: []ir.TypeID{},
-					Locals:  []ir.LocalDecl{{Name: "d", Type: 0}},
-					Values:  []ir.TypeID{0, 1, 0, 0, 1},
-					Body: ir.Block{
-						ir.Choose{Origin: ir.Origin{Stmt: 0}, Dst: 0},
-						ir.Assign{Origin: ir.Origin{Stmt: 1}, Dst: ir.Local{Local: 0}, Src: ir.Value{ID: 0}},
-						ir.Raw{Origin: ir.Origin{Stmt: 2}, Dst: 1, Text: "(= pre_d 3)", Binds: []ir.Bind{{Role: ir.BindPre, Referenced: true, Name: "pre_d", Val: ir.Value{ID: 0}}}},
-						ir.Assume{Origin: ir.Origin{Stmt: 3}, Cond: ir.Value{ID: 1}},
-						ir.Load{Origin: ir.Origin{Stmt: 4}, Dst: 2, Src: ir.Local{Local: 0}},
-						ir.Call{Origin: ir.Origin{Stmt: 5}, Dsts: []ir.ValueID{3}, Callee: ir.Callee{Kind: ir.CalleeFunc, Func: 1}, Args: []ir.Operand{ir.Value{ID: 2}}},
-						ir.Raw{Origin: ir.Origin{Stmt: 6}, Dst: 4, Text: "(= post_r 4)", Binds: []ir.Bind{{Role: ir.BindPost, Referenced: true, Name: "post_r", Val: ir.Value{ID: 3}}}},
-						ir.Assert{Origin: ir.Origin{Stmt: 7}, Cond: ir.Value{ID: 4}},
-					},
-				},
-			},
-			Specs: []ir.Spec{{
-				ID:          "Quotient_d3_is_4",
-				Harness:     2,
-				Expect:      "unsat",
-				CheckSafety: true,
-				LoopFuel:    34,
-			}},
+func validDraft() *ir.Program {
+	return &ir.Program{
+		Files: []ir.File{{Path: "quotient.go"}},
+		Types: []ir.Type{
+			ir.IntType{Bits: 64, Signed: true},
+			ir.BoolType{},
 		},
+		GlobalInit: 0,
+		Funcs: []ir.Func{
+			{Name: "global_init"},
+			{
+				Name:    "Quotient",
+				Params:  []ir.LocalID{0},
+				Results: []ir.TypeID{0},
+				Locals:  []ir.LocalDecl{{Name: "d", Type: 0}},
+				Values:  []ir.TypeID{0, 1, 0},
+				Body: ir.Block{
+					ir.Load{Origin: ir.Origin{Stmt: 0}, Dst: 0, Src: ir.Local{Local: 0}},
+					ir.Eval{Origin: ir.Origin{Stmt: 1}, Dst: 1, Op: ir.OpEq, Args: []ir.Operand{ir.Value{ID: 0}, ir.Const{Type: 0, Int: big.NewInt(0)}}, Type: 1},
+					ir.Trap{Origin: ir.Origin{Stmt: 2}, Kind: ir.TrapDivZero, Cond: ir.Value{ID: 1}},
+					ir.Eval{Origin: ir.Origin{Stmt: 3}, Dst: 2, Op: ir.OpQuo, Args: []ir.Operand{ir.Const{Type: 0, Int: big.NewInt(12)}, ir.Value{ID: 0}}, Type: 0},
+					ir.Return{Origin: ir.Origin{Stmt: 4}, Vals: []ir.Operand{ir.Value{ID: 2}}},
+				},
+			},
+			{
+				Name:    "Quotient_d3_is_4",
+				Params:  []ir.LocalID{},
+				Results: []ir.TypeID{},
+				Locals:  []ir.LocalDecl{{Name: "d", Type: 0}},
+				Values:  []ir.TypeID{0, 1, 0, 0, 1},
+				Body: ir.Block{
+					ir.Choose{Origin: ir.Origin{Stmt: 0}, Dst: 0},
+					ir.Assign{Origin: ir.Origin{Stmt: 1}, Dst: ir.Local{Local: 0}, Src: ir.Value{ID: 0}},
+					ir.Raw{Origin: ir.Origin{Stmt: 2}, Dst: 1, Text: "(= pre_d 3)", Binds: []ir.Bind{{Role: ir.BindPre, Referenced: true, Name: "pre_d", Val: ir.Value{ID: 0}}}},
+					ir.Assume{Origin: ir.Origin{Stmt: 3}, Cond: ir.Value{ID: 1}},
+					ir.Load{Origin: ir.Origin{Stmt: 4}, Dst: 2, Src: ir.Local{Local: 0}},
+					ir.Call{Origin: ir.Origin{Stmt: 5}, Dsts: []ir.ValueID{3}, Callee: ir.Callee{Kind: ir.CalleeFunc, Func: 1}, Args: []ir.Operand{ir.Value{ID: 2}}},
+					ir.Raw{Origin: ir.Origin{Stmt: 6}, Dst: 4, Text: "(= post_r 4)", Binds: []ir.Bind{{Role: ir.BindPost, Referenced: true, Name: "post_r", Val: ir.Value{ID: 3}}}},
+					ir.Assert{Origin: ir.Origin{Stmt: 7}, Cond: ir.Value{ID: 4}},
+				},
+			},
+		},
+		Specs: []ir.Spec{{
+			ID:          "Quotient_d3_is_4",
+			Harness:     2,
+			Expect:      "unsat",
+			CheckSafety: true,
+			LoopFuel:    34,
+		}},
 	}
 }
 
@@ -78,66 +75,66 @@ func TestCheckAcceptsValidDraft(t *testing.T) {
 func TestCheckRejectsBrokenIR(t *testing.T) {
 	cases := []struct {
 		name   string
-		mutate func(d *lower.CoreDraft)
+		mutate func(d *ir.Program)
 	}{
-		{"stale_version", func(d *lower.CoreDraft) { d.Version = 3 }},
-		{"unknown_intrinsic", func(d *lower.CoreDraft) {
+		{"stale_version", func(d *ir.Program) { d.Version = 3 }},
+		{"unknown_intrinsic", func(d *ir.Program) {
 			d.Funcs[1].Body[0] = ir.Call{Callee: ir.Callee{Kind: ir.CalleeIntrinsic, Name: "bits.RotateLeft64"}, Dsts: []ir.ValueID{0}}
 		}},
-		{"intrinsic_arity", func(d *lower.CoreDraft) {
+		{"intrinsic_arity", func(d *ir.Program) {
 			d.Funcs[1].Body[0] = ir.Call{Callee: ir.Callee{Kind: ir.CalleeIntrinsic, Name: "bits.Add64"}, Dsts: []ir.ValueID{0}}
 		}},
-		{"intrinsic_signed_arg", func(d *lower.CoreDraft) {
+		{"intrinsic_signed_arg", func(d *ir.Program) {
 			d.Funcs[1].Body[0] = ir.Call{Callee: ir.Callee{Kind: ir.CalleeIntrinsic, Name: "bits.Len64"}, Args: []ir.Operand{ir.Const{Type: 0}}, Dsts: []ir.ValueID{0}}
 		}},
-		{"bool_shift", func(d *lower.CoreDraft) {
+		{"bool_shift", func(d *ir.Program) {
 			d.Funcs[1].Body[0] = ir.Eval{Op: ir.OpShr, Type: 0, Dst: 0, Args: []ir.Operand{ir.Const{Type: 0}, ir.Const{Type: 1}}}
 		}},
-		{"branch_only_value", func(d *lower.CoreDraft) {
+		{"branch_only_value", func(d *ir.Program) {
 			f := &d.Funcs[1]
 			f.Body[0] = ir.If{Cond: ir.Const{Type: 1}, Then: ir.Block{f.Body[0]}}
 		}},
-		{"missing_label", func(d *lower.CoreDraft) { d.Funcs[1].Labels = 1; d.Funcs[1].Body = ir.Block{ir.Jump{}} }},
-		{"backward_jump", func(d *lower.CoreDraft) { d.Funcs[1].Labels = 1; d.Funcs[1].Body = ir.Block{ir.Label{}, ir.Jump{}} }},
-		{"jump_into_branch", func(d *lower.CoreDraft) {
+		{"missing_label", func(d *ir.Program) { d.Funcs[1].Labels = 1; d.Funcs[1].Body = ir.Block{ir.Jump{}} }},
+		{"backward_jump", func(d *ir.Program) { d.Funcs[1].Labels = 1; d.Funcs[1].Body = ir.Block{ir.Label{}, ir.Jump{}} }},
+		{"jump_into_branch", func(d *ir.Program) {
 			d.Funcs[1].Labels = 1
 			d.Funcs[1].Body = ir.Block{ir.Jump{}, ir.If{Cond: ir.Const{Type: 1}, Then: ir.Block{ir.Label{}}}}
 		}},
-		{"jump_skips_value", func(d *lower.CoreDraft) {
+		{"jump_skips_value", func(d *ir.Program) {
 			f := &d.Funcs[1]
 			f.Labels = 1
 			f.Body = append(ir.Block{ir.Jump{}, f.Body[0], ir.Label{}}, f.Body[1:]...)
 		}},
-		{"break_outside_loop", func(d *lower.CoreDraft) { d.Funcs[1].Body = ir.Block{ir.Break{}} }},
-		{"array_elem", func(d *lower.CoreDraft) { d.Types = append(d.Types, ir.ArrayType{Elem: 90}) }},
-		{"named_method", func(d *lower.CoreDraft) {
+		{"break_outside_loop", func(d *ir.Program) { d.Funcs[1].Body = ir.Block{ir.Break{}} }},
+		{"array_elem", func(d *ir.Program) { d.Types = append(d.Types, ir.ArrayType{Elem: 90}) }},
+		{"named_method", func(d *ir.Program) {
 			d.Types = append(d.Types, ir.NamedType{Underlying: 0, Methods: []ir.FuncID{1}})
 		}},
-		{"receiver", func(d *lower.CoreDraft) { d.Funcs[1].Recv = &ir.Receiver{Type: 0, Ptr: true} }},
-		{"new_dst", func(d *lower.CoreDraft) { d.Funcs[1].Body[0] = ir.New{Dst: 0, Type: 0} }},
-		{"deref_int", func(d *lower.CoreDraft) { d.Funcs[1].Body[0] = ir.Load{Dst: 0, Src: ir.Deref{Ptr: ir.Const{Type: 0}}} }},
-		{"index_int", func(d *lower.CoreDraft) {
+		{"receiver", func(d *ir.Program) { d.Funcs[1].Recv = &ir.Receiver{Type: 0, Ptr: true} }},
+		{"new_dst", func(d *ir.Program) { d.Funcs[1].Body[0] = ir.New{Dst: 0, Type: 0} }},
+		{"deref_int", func(d *ir.Program) { d.Funcs[1].Body[0] = ir.Load{Dst: 0, Src: ir.Deref{Ptr: ir.Const{Type: 0}}} }},
+		{"index_int", func(d *ir.Program) {
 			d.Funcs[1].Body[0] = ir.Load{Dst: 0, Src: ir.Index{Base: ir.Local{Local: 0}, Index: ir.Const{Type: 0}}}
 		}},
-		{"choose_outside_harness", func(d *lower.CoreDraft) {
+		{"choose_outside_harness", func(d *ir.Program) {
 			d.Funcs[1].Body[0] = ir.Choose{Dst: 0}
 		}},
-		{"assume_outside_harness", func(d *lower.CoreDraft) {
+		{"assume_outside_harness", func(d *ir.Program) {
 			d.Funcs[1].Body[2] = ir.Assume{Cond: ir.Value{ID: 1}}
 		}},
-		{"use_before_def", func(d *lower.CoreDraft) {
+		{"use_before_def", func(d *ir.Program) {
 			d.Funcs[1].Body = ir.Block{
 				ir.Return{Origin: ir.Origin{Stmt: 0}, Vals: []ir.Operand{ir.Value{ID: 0}}},
 			}
 		}},
-		{"out_of_range_local", func(d *lower.CoreDraft) {
+		{"out_of_range_local", func(d *ir.Program) {
 			d.Funcs[1].Body[0] = ir.Assign{
 				Origin: ir.Origin{Stmt: 0},
 				Dst:    ir.Local{Local: 99},
 				Src:    ir.Const{Type: 0, Int: big.NewInt(1)},
 			}
 		}},
-		{"type_mismatch", func(d *lower.CoreDraft) {
+		{"type_mismatch", func(d *ir.Program) {
 			d.Funcs[1].Body[3] = ir.Eval{
 				Origin: ir.Origin{Stmt: 3},
 				Dst:    2,
@@ -146,7 +143,7 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 				Type:   0,
 			}
 		}},
-		{"distinct_struct_types", func(d *lower.CoreDraft) {
+		{"distinct_struct_types", func(d *ir.Program) {
 			d.Types = append(d.Types,
 				ir.StructType{Fields: []ir.Field{{Name: "x", Type: 0}}},
 				ir.StructType{Fields: []ir.Field{{Name: "x", Type: 0}}},
@@ -158,23 +155,23 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 				ir.Assign{Origin: ir.Origin{Stmt: 1}, Dst: ir.Local{Local: 1}, Src: ir.Value{ID: 3}},
 			}
 		}},
-		{"non_bool_cond", func(d *lower.CoreDraft) {
+		{"non_bool_cond", func(d *ir.Program) {
 			d.Funcs[2].Body[7] = ir.Assert{Origin: ir.Origin{Stmt: 7}, Cond: ir.Value{ID: 3}}
 		}},
-		{"unknown_trap_kind", func(d *lower.CoreDraft) {
+		{"unknown_trap_kind", func(d *ir.Program) {
 			d.Funcs[1].Body[2] = ir.Trap{
 				Origin: ir.Origin{Stmt: 2},
 				Kind:   ir.TrapKind("bogus"),
 				Cond:   ir.Value{ID: 1},
 			}
 		}},
-		{"out_of_range_value_def", func(d *lower.CoreDraft) {
+		{"out_of_range_value_def", func(d *ir.Program) {
 			d.Funcs[2].Body[0] = ir.Choose{Origin: ir.Origin{Stmt: 0}, Dst: 99}
 		}},
-		{"choose_nonzero_max_cap_on_int", func(d *lower.CoreDraft) {
+		{"choose_nonzero_max_cap_on_int", func(d *ir.Program) {
 			d.Funcs[2].Body[0] = ir.Choose{Origin: ir.Origin{Stmt: 0}, Dst: 0, MaxCap: 4}
 		}},
-		{"call_arity_mismatch", func(d *lower.CoreDraft) {
+		{"call_arity_mismatch", func(d *ir.Program) {
 			d.Funcs[2].Body[5] = ir.Call{
 				Origin: ir.Origin{Stmt: 5},
 				Dsts:   []ir.ValueID{3},
