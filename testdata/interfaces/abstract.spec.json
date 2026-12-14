@@ -1,10 +1,59 @@
 {
   "suite_name": "Abstract interface results",
   "package_dir": ".",
-  "implementors": {"any": ["*Link"], "Node": ["Low"]},
+  "implementors": {
+    "any": [
+      "*Link"
+    ],
+    "Node": [
+      "Low"
+    ]
+  },
   "specs": [
-    {"id":"EndLink","steps":[{"call":"EndLink","returns":["v"]}],"postconditions":["post_v"]},
-    {"id":"BoxedLow_correct","opaque":["Box"],"steps":[{"call":"BoxedLow","returns":["v"]}],"postconditions":["(>= (* post_v post_v) 0)"]},
-    {"id":"BoxedLow_wrong","opaque":["Box"],"steps":[{"call":"BoxedLow","returns":["v"]}],"postconditions":["(= post_v 0)"],"expect":"sat"}
+    {
+      "id": "EndLink",
+      "steps": [
+        {
+          "call": "EndLink",
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "postconditions": [
+        "post_v"
+      ]
+    },
+    {
+      "steps": [
+        {
+          "call": "BoxedLow",
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "BoxedLow_correct",
+          "opaque": [
+            "Box"
+          ],
+          "postconditions": [
+            "(>= (* post_v post_v) 0)"
+          ]
+        },
+        {
+          "id": "BoxedLow_wrong",
+          "opaque": [
+            "Box"
+          ],
+          "postconditions": [
+            "(= post_v 0)"
+          ],
+          "expect": "sat"
+        }
+      ]
+    }
   ]
 }

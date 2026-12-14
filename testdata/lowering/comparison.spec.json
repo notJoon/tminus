@@ -9,18 +9,42 @@
   },
   "specs": [
     {
-      "id": "Compare_unsat",
-      "decls": [{"name": "x", "type": "First"}],
-      "steps": [{"call": "Compare", "args": ["x"], "returns": ["first", "equal", "second", "nil"]}],
-      "postconditions": ["(and (= post_first (ite (= pre_x 1) 1 0)) (= post_equal (= pre_x 1)) (= post_second 2) (= post_nil 3))"],
-      "expect": "unsat"
-    },
-    {
-      "id": "Compare_sat",
-      "decls": [{"name": "x", "type": "First"}],
-      "steps": [{"call": "Compare", "args": ["x"], "returns": ["first", "equal", "second", "nil"]}],
-      "postconditions": ["(not (and (= post_first (ite (= pre_x 1) 1 0)) (= post_equal (= pre_x 1)) (= post_second 2) (= post_nil 3)))"],
-      "expect": "sat"
+      "decls": [
+        {
+          "name": "x",
+          "type": "First"
+        }
+      ],
+      "steps": [
+        {
+          "call": "Compare",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "first",
+            "equal",
+            "second",
+            "nil"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "Compare_unsat",
+          "postconditions": [
+            "(and (= post_first (ite (= pre_x 1) 1 0)) (= post_equal (= pre_x 1)) (= post_second 2) (= post_nil 3))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Compare_sat",
+          "postconditions": [
+            "(not (and (= post_first (ite (= pre_x 1) 1 0)) (= post_equal (= pre_x 1)) (= post_second 2) (= post_nil 3)))"
+          ],
+          "expect": "sat"
+        }
+      ]
     }
   ]
 }

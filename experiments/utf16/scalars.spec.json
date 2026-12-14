@@ -3,82 +3,188 @@
   "package_dir": "${GOROOT}/src/unicode/utf16",
   "specs": [
     {
-      "id": "IsSurrogate_range",
-      "decls": [{"name": "x", "type": "int32"}],
-      "steps": [{"call": "IsSurrogate", "args": ["x"], "returns": ["s"]}],
-      "postconditions": ["(= post_s (and (<= 55296 pre_x) (< pre_x 57344)))"],
-      "expect": "unsat"
+      "decls": [
+        {
+          "name": "x",
+          "type": "int32"
+        }
+      ],
+      "steps": [
+        {
+          "call": "IsSurrogate",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "s"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "IsSurrogate_range",
+          "postconditions": [
+            "(= post_s (and (<= 55296 pre_x) (< pre_x 57344)))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "IsSurrogate_wrong",
+          "postconditions": [
+            "(not post_s)"
+          ],
+          "expect": "sat",
+          "preconditions": [
+            "(= pre_x 55296)"
+          ]
+        }
+      ]
     },
     {
-      "id": "IsSurrogate_wrong",
-      "decls": [{"name": "x", "type": "int32"}],
-      "steps": [{"call": "IsSurrogate", "args": ["x"], "returns": ["s"]}],
-      "postconditions": ["(not post_s)"],
-      "expect": "sat",
-      "preconditions": ["(= pre_x 55296)"]
+      "decls": [
+        {
+          "name": "x",
+          "type": "int32"
+        }
+      ],
+      "steps": [
+        {
+          "call": "RuneLen",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "n"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "RuneLen_domain",
+          "postconditions": [
+            "(= post_n (ite (and (<= 65536 pre_x) (<= pre_x 1114111)) 2 (ite (and (<= 0 pre_x) (< pre_x 65536) (not (and (<= 55296 pre_x) (< pre_x 57344)))) 1 (- 1))))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "RuneLen_wrong",
+          "postconditions": [
+            "(= post_n 1)"
+          ],
+          "expect": "sat",
+          "preconditions": [
+            "(= pre_x 65536)"
+          ]
+        }
+      ]
     },
     {
-      "id": "RuneLen_domain",
-      "decls": [{"name": "x", "type": "int32"}],
-      "steps": [{"call": "RuneLen", "args": ["x"], "returns": ["n"]}],
-      "postconditions": ["(= post_n (ite (and (<= 65536 pre_x) (<= pre_x 1114111)) 2 (ite (and (<= 0 pre_x) (< pre_x 65536) (not (and (<= 55296 pre_x) (< pre_x 57344)))) 1 (- 1))))"],
-      "expect": "unsat"
+      "decls": [
+        {
+          "name": "x",
+          "type": "int32"
+        }
+      ],
+      "steps": [
+        {
+          "call": "EncodeRune",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "h",
+            "l"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "EncodeRune_pair",
+          "postconditions": [
+            "(and (= post_h (+ 55296 (div (- pre_x 65536) 1024))) (= post_l (+ 56320 (mod (- pre_x 65536) 1024))))"
+          ],
+          "expect": "unsat",
+          "preconditions": [
+            "(and (<= 65536 pre_x) (<= pre_x 1114111))"
+          ]
+        },
+        {
+          "id": "EncodeRune_fallback",
+          "postconditions": [
+            "(and (= post_h 65533) (= post_l 65533))"
+          ],
+          "expect": "unsat",
+          "preconditions": [
+            "(not (and (<= 65536 pre_x) (<= pre_x 1114111)))"
+          ]
+        },
+        {
+          "id": "EncodeRune_wrong",
+          "postconditions": [
+            "(= post_h post_l)"
+          ],
+          "expect": "sat",
+          "preconditions": [
+            "(= pre_x 65536)"
+          ]
+        }
+      ]
     },
     {
-      "id": "RuneLen_wrong",
-      "decls": [{"name": "x", "type": "int32"}],
-      "steps": [{"call": "RuneLen", "args": ["x"], "returns": ["n"]}],
-      "postconditions": ["(= post_n 1)"],
-      "expect": "sat",
-      "preconditions": ["(= pre_x 65536)"]
-    },
-    {
-      "id": "EncodeRune_pair",
-      "decls": [{"name": "x", "type": "int32"}],
-      "steps": [{"call": "EncodeRune", "args": ["x"], "returns": ["h", "l"]}],
-      "postconditions": ["(and (= post_h (+ 55296 (div (- pre_x 65536) 1024))) (= post_l (+ 56320 (mod (- pre_x 65536) 1024))))"],
-      "expect": "unsat",
-      "preconditions": ["(and (<= 65536 pre_x) (<= pre_x 1114111))"]
-    },
-    {
-      "id": "EncodeRune_fallback",
-      "decls": [{"name": "x", "type": "int32"}],
-      "steps": [{"call": "EncodeRune", "args": ["x"], "returns": ["h", "l"]}],
-      "postconditions": ["(and (= post_h 65533) (= post_l 65533))"],
-      "expect": "unsat",
-      "preconditions": ["(not (and (<= 65536 pre_x) (<= pre_x 1114111)))"]
-    },
-    {
-      "id": "EncodeRune_wrong",
-      "decls": [{"name": "x", "type": "int32"}],
-      "steps": [{"call": "EncodeRune", "args": ["x"], "returns": ["h", "l"]}],
-      "postconditions": ["(= post_h post_l)"],
-      "expect": "sat",
-      "preconditions": ["(= pre_x 65536)"]
-    },
-    {
-      "id": "DecodeRune_pair",
-      "decls": [{"name": "h", "type": "int32"}, {"name": "l", "type": "int32"}],
-      "steps": [{"call": "DecodeRune", "args": ["h", "l"], "returns": ["r"]}],
-      "postconditions": ["(= post_r (+ 65536 (* 1024 (- pre_h 55296)) (- pre_l 56320)))"],
-      "expect": "unsat",
-      "preconditions": ["(and (<= 55296 pre_h) (< pre_h 56320) (<= 56320 pre_l) (< pre_l 57344))"]
-    },
-    {
-      "id": "DecodeRune_fallback",
-      "decls": [{"name": "h", "type": "int32"}, {"name": "l", "type": "int32"}],
-      "steps": [{"call": "DecodeRune", "args": ["h", "l"], "returns": ["r"]}],
-      "postconditions": ["(= post_r 65533)"],
-      "expect": "unsat",
-      "preconditions": ["(not (and (<= 55296 pre_h) (< pre_h 56320) (<= 56320 pre_l) (< pre_l 57344)))"]
-    },
-    {
-      "id": "DecodeRune_wrong",
-      "decls": [{"name": "h", "type": "int32"}, {"name": "l", "type": "int32"}],
-      "steps": [{"call": "DecodeRune", "args": ["h", "l"], "returns": ["r"]}],
-      "postconditions": ["(= post_r 65536)"],
-      "expect": "sat",
-      "preconditions": ["(and (= pre_h 56319) (= pre_l 57343))"]
+      "decls": [
+        {
+          "name": "h",
+          "type": "int32"
+        },
+        {
+          "name": "l",
+          "type": "int32"
+        }
+      ],
+      "steps": [
+        {
+          "call": "DecodeRune",
+          "args": [
+            "h",
+            "l"
+          ],
+          "returns": [
+            "r"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "DecodeRune_pair",
+          "postconditions": [
+            "(= post_r (+ 65536 (* 1024 (- pre_h 55296)) (- pre_l 56320)))"
+          ],
+          "expect": "unsat",
+          "preconditions": [
+            "(and (<= 55296 pre_h) (< pre_h 56320) (<= 56320 pre_l) (< pre_l 57344))"
+          ]
+        },
+        {
+          "id": "DecodeRune_fallback",
+          "postconditions": [
+            "(= post_r 65533)"
+          ],
+          "expect": "unsat",
+          "preconditions": [
+            "(not (and (<= 55296 pre_h) (< pre_h 56320) (<= 56320 pre_l) (< pre_l 57344)))"
+          ]
+        },
+        {
+          "id": "DecodeRune_wrong",
+          "postconditions": [
+            "(= post_r 65536)"
+          ],
+          "expect": "sat",
+          "preconditions": [
+            "(and (= pre_h 56319) (= pre_l 57343))"
+          ]
+        }
+      ]
     }
   ]
 }

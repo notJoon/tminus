@@ -1,9 +1,35 @@
 {
   "suite_name": "Exchange polarity control",
   "package_dir": ".",
-  "files": ["exchange.go"],
+  "files": [
+    "exchange.go"
+  ],
   "specs": [
-    {"id": "Exchange_correct", "steps": [{"call": "Exchange", "returns": ["r"]}], "postconditions": ["(= post_r 7)"], "expect": "unsat"},
-    {"id": "Exchange_incorrect", "steps": [{"call": "Exchange", "returns": ["r"]}], "postconditions": ["(= post_r 8)"], "expect": "sat"}
+    {
+      "steps": [
+        {
+          "call": "Exchange",
+          "returns": [
+            "r"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "Exchange_correct",
+          "postconditions": [
+            "(= post_r 7)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Exchange_incorrect",
+          "postconditions": [
+            "(= post_r 8)"
+          ],
+          "expect": "sat"
+        }
+      ]
+    }
   ]
 }

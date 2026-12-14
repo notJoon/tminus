@@ -3,20 +3,56 @@
   "package_dir": "${GOROOT}/src/math/bits",
   "specs": [
     {
-      "id": "Sub32_exact",
-      "decls": [{"name":"x","type":"uint32"},{"name":"y","type":"uint32"},{"name":"b","type":"uint32"}],
-      "preconditions": ["(<= pre_b 1)"],
-      "steps": [{"call":"Sub32","args":["x","y","b"],"returns":["diff","borrow"]}],
-      "postconditions": ["(= (- post_diff (* 4294967296 post_borrow)) (- pre_x pre_y pre_b))"],
-      "expect": "unsat"
-    },
-    {
-      "id": "Sub32_no_borrow_wrong",
-      "decls": [{"name":"x","type":"uint32"},{"name":"y","type":"uint32"},{"name":"b","type":"uint32"}],
-      "preconditions": ["(<= pre_b 1)"],
-      "steps": [{"call":"Sub32","args":["x","y","b"],"returns":["diff","borrow"]}],
-      "postconditions": ["(= post_borrow 0)"],
-      "expect": "sat"
+      "decls": [
+        {
+          "name": "x",
+          "type": "uint32"
+        },
+        {
+          "name": "y",
+          "type": "uint32"
+        },
+        {
+          "name": "b",
+          "type": "uint32"
+        }
+      ],
+      "steps": [
+        {
+          "call": "Sub32",
+          "args": [
+            "x",
+            "y",
+            "b"
+          ],
+          "returns": [
+            "diff",
+            "borrow"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "Sub32_exact",
+          "preconditions": [
+            "(<= pre_b 1)"
+          ],
+          "postconditions": [
+            "(= (- post_diff (* 4294967296 post_borrow)) (- pre_x pre_y pre_b))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Sub32_no_borrow_wrong",
+          "preconditions": [
+            "(<= pre_b 1)"
+          ],
+          "postconditions": [
+            "(= post_borrow 0)"
+          ],
+          "expect": "sat"
+        }
+      ]
     }
   ]
 }

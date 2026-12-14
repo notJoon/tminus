@@ -2,7 +2,65 @@
   "suite_name": "Opaque string input",
   "package_dir": ".",
   "specs": [
-    {"id":"OpaqueString_correct","opaque_function":["Different"],"decls":[{"name":"x","type":"string"},{"name":"y","type":"string"}],"preconditions":["(= pre_x pre_y)"],"steps":[{"call":"Different","args":["x"],"returns":["a"]},{"call":"Different","args":["y"],"returns":["b"]}],"postconditions":["(= post_a post_b)"],"expect":"unsat"},
-    {"id":"OpaqueString_wrong","opaque_function":["Different"],"decls":[{"name":"x","type":"string"},{"name":"y","type":"string"}],"preconditions":["(= pre_x pre_y)"],"steps":[{"call":"Different","args":["x"],"returns":["a"]},{"call":"Different","args":["y"],"returns":["b"]}],"postconditions":["(not (= post_a post_b))"],"expect":"sat"}
+    {
+      "decls": [
+        {
+          "name": "x",
+          "type": "string"
+        },
+        {
+          "name": "y",
+          "type": "string"
+        }
+      ],
+      "steps": [
+        {
+          "call": "Different",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "a"
+          ]
+        },
+        {
+          "call": "Different",
+          "args": [
+            "y"
+          ],
+          "returns": [
+            "b"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "OpaqueString_correct",
+          "opaque_function": [
+            "Different"
+          ],
+          "preconditions": [
+            "(= pre_x pre_y)"
+          ],
+          "postconditions": [
+            "(= post_a post_b)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "OpaqueString_wrong",
+          "opaque_function": [
+            "Different"
+          ],
+          "preconditions": [
+            "(= pre_x pre_y)"
+          ],
+          "postconditions": [
+            "(not (= post_a post_b))"
+          ],
+          "expect": "sat"
+        }
+      ]
+    }
   ]
 }

@@ -3,104 +3,148 @@
   "package_dir": "${GOROOT}/src/net/http",
   "specs": [
     {
-      "id": "BodyAllowedForStatus_exact",
-      "decls": [{"name": "code", "type": "int"}],
-      "steps": [{"call": "bodyAllowedForStatus", "args": ["code"], "returns": ["ok"]}],
-      "postconditions": ["(= post_ok (not (or (and (<= 100 pre_code) (< pre_code 200)) (= pre_code 204) (= pre_code 304))))"],
-      "expect": "unsat"
-    },
-    {
-      "id": "Wrong_body_allowed_for_304",
-      "decls": [{"name": "code", "type": "int"}],
-      "preconditions": ["(= pre_code 304)"],
-      "steps": [{"call": "bodyAllowedForStatus", "args": ["code"], "returns": ["ok"]}],
-      "postconditions": ["post_ok"],
-      "expect": "sat"
-    },
-    {
-      "id": "StatusText_known_codes",
-      "decls": [{"name": "code", "type": "int"}],
-      "steps": [{"call": "StatusText", "args": ["code"], "returns": ["text"]}],
-      "postconditions": [
-        "(=> (= pre_code 100) (= post_text \"Continue\"))",
-        "(=> (= pre_code 101) (= post_text \"Switching Protocols\"))",
-        "(=> (= pre_code 102) (= post_text \"Processing\"))",
-        "(=> (= pre_code 103) (= post_text \"Early Hints\"))",
-        "(=> (= pre_code 200) (= post_text \"OK\"))",
-        "(=> (= pre_code 201) (= post_text \"Created\"))",
-        "(=> (= pre_code 202) (= post_text \"Accepted\"))",
-        "(=> (= pre_code 203) (= post_text \"Non-Authoritative Information\"))",
-        "(=> (= pre_code 204) (= post_text \"No Content\"))",
-        "(=> (= pre_code 205) (= post_text \"Reset Content\"))",
-        "(=> (= pre_code 206) (= post_text \"Partial Content\"))",
-        "(=> (= pre_code 207) (= post_text \"Multi-Status\"))",
-        "(=> (= pre_code 208) (= post_text \"Already Reported\"))",
-        "(=> (= pre_code 226) (= post_text \"IM Used\"))",
-        "(=> (= pre_code 300) (= post_text \"Multiple Choices\"))",
-        "(=> (= pre_code 301) (= post_text \"Moved Permanently\"))",
-        "(=> (= pre_code 302) (= post_text \"Found\"))",
-        "(=> (= pre_code 303) (= post_text \"See Other\"))",
-        "(=> (= pre_code 304) (= post_text \"Not Modified\"))",
-        "(=> (= pre_code 305) (= post_text \"Use Proxy\"))",
-        "(=> (= pre_code 307) (= post_text \"Temporary Redirect\"))",
-        "(=> (= pre_code 308) (= post_text \"Permanent Redirect\"))",
-        "(=> (= pre_code 400) (= post_text \"Bad Request\"))",
-        "(=> (= pre_code 401) (= post_text \"Unauthorized\"))",
-        "(=> (= pre_code 402) (= post_text \"Payment Required\"))",
-        "(=> (= pre_code 403) (= post_text \"Forbidden\"))",
-        "(=> (= pre_code 404) (= post_text \"Not Found\"))",
-        "(=> (= pre_code 405) (= post_text \"Method Not Allowed\"))",
-        "(=> (= pre_code 406) (= post_text \"Not Acceptable\"))",
-        "(=> (= pre_code 407) (= post_text \"Proxy Authentication Required\"))",
-        "(=> (= pre_code 408) (= post_text \"Request Timeout\"))",
-        "(=> (= pre_code 409) (= post_text \"Conflict\"))",
-        "(=> (= pre_code 410) (= post_text \"Gone\"))",
-        "(=> (= pre_code 411) (= post_text \"Length Required\"))",
-        "(=> (= pre_code 412) (= post_text \"Precondition Failed\"))",
-        "(=> (= pre_code 413) (= post_text \"Request Entity Too Large\"))",
-        "(=> (= pre_code 414) (= post_text \"Request URI Too Long\"))",
-        "(=> (= pre_code 415) (= post_text \"Unsupported Media Type\"))",
-        "(=> (= pre_code 416) (= post_text \"Requested Range Not Satisfiable\"))",
-        "(=> (= pre_code 417) (= post_text \"Expectation Failed\"))",
-        "(=> (= pre_code 418) (= post_text \"I'm a teapot\"))",
-        "(=> (= pre_code 421) (= post_text \"Misdirected Request\"))",
-        "(=> (= pre_code 422) (= post_text \"Unprocessable Entity\"))",
-        "(=> (= pre_code 423) (= post_text \"Locked\"))",
-        "(=> (= pre_code 424) (= post_text \"Failed Dependency\"))",
-        "(=> (= pre_code 425) (= post_text \"Too Early\"))",
-        "(=> (= pre_code 426) (= post_text \"Upgrade Required\"))",
-        "(=> (= pre_code 428) (= post_text \"Precondition Required\"))",
-        "(=> (= pre_code 429) (= post_text \"Too Many Requests\"))",
-        "(=> (= pre_code 431) (= post_text \"Request Header Fields Too Large\"))",
-        "(=> (= pre_code 451) (= post_text \"Unavailable For Legal Reasons\"))",
-        "(=> (= pre_code 500) (= post_text \"Internal Server Error\"))",
-        "(=> (= pre_code 501) (= post_text \"Not Implemented\"))",
-        "(=> (= pre_code 502) (= post_text \"Bad Gateway\"))",
-        "(=> (= pre_code 503) (= post_text \"Service Unavailable\"))",
-        "(=> (= pre_code 504) (= post_text \"Gateway Timeout\"))",
-        "(=> (= pre_code 505) (= post_text \"HTTP Version Not Supported\"))",
-        "(=> (= pre_code 506) (= post_text \"Variant Also Negotiates\"))",
-        "(=> (= pre_code 507) (= post_text \"Insufficient Storage\"))",
-        "(=> (= pre_code 508) (= post_text \"Loop Detected\"))",
-        "(=> (= pre_code 510) (= post_text \"Not Extended\"))",
-        "(=> (= pre_code 511) (= post_text \"Network Authentication Required\"))"
+      "decls": [
+        {
+          "name": "code",
+          "type": "int"
+        }
       ],
-      "expect": "unsat"
+      "steps": [
+        {
+          "call": "bodyAllowedForStatus",
+          "args": [
+            "code"
+          ],
+          "returns": [
+            "ok"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "BodyAllowedForStatus_exact",
+          "postconditions": [
+            "(= post_ok (not (or (and (<= 100 pre_code) (< pre_code 200)) (= pre_code 204) (= pre_code 304))))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Wrong_body_allowed_for_304",
+          "preconditions": [
+            "(= pre_code 304)"
+          ],
+          "postconditions": [
+            "post_ok"
+          ],
+          "expect": "sat"
+        }
+      ]
     },
     {
-      "id": "StatusText_known_domain",
-      "decls": [{"name": "code", "type": "int"}],
-      "steps": [{"call": "StatusText", "args": ["code"], "returns": ["text"]}],
-      "postconditions": ["(= (not (= post_text \"\")) (or (and (<= 100 pre_code) (<= pre_code 103)) (and (<= 200 pre_code) (<= pre_code 208)) (= pre_code 226) (and (<= 300 pre_code) (<= pre_code 305)) (and (<= 307 pre_code) (<= pre_code 308)) (and (<= 400 pre_code) (<= pre_code 418)) (and (<= 421 pre_code) (<= pre_code 426)) (and (<= 428 pre_code) (<= pre_code 429)) (= pre_code 431) (= pre_code 451) (and (<= 500 pre_code) (<= pre_code 508)) (and (<= 510 pre_code) (<= pre_code 511))))"],
-      "expect": "unsat"
-    },
-    {
-      "id": "Wrong_all_2xx_have_text",
-      "decls": [{"name": "code", "type": "int"}],
-      "preconditions": ["(and (<= 200 pre_code) (< pre_code 300))"],
-      "steps": [{"call": "StatusText", "args": ["code"], "returns": ["text"]}],
-      "postconditions": ["(not (= post_text \"\"))"],
-      "expect": "sat"
+      "decls": [
+        {
+          "name": "code",
+          "type": "int"
+        }
+      ],
+      "steps": [
+        {
+          "call": "StatusText",
+          "args": [
+            "code"
+          ],
+          "returns": [
+            "text"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "StatusText_known_codes",
+          "postconditions": [
+            "(=> (= pre_code 100) (= post_text \"Continue\"))",
+            "(=> (= pre_code 101) (= post_text \"Switching Protocols\"))",
+            "(=> (= pre_code 102) (= post_text \"Processing\"))",
+            "(=> (= pre_code 103) (= post_text \"Early Hints\"))",
+            "(=> (= pre_code 200) (= post_text \"OK\"))",
+            "(=> (= pre_code 201) (= post_text \"Created\"))",
+            "(=> (= pre_code 202) (= post_text \"Accepted\"))",
+            "(=> (= pre_code 203) (= post_text \"Non-Authoritative Information\"))",
+            "(=> (= pre_code 204) (= post_text \"No Content\"))",
+            "(=> (= pre_code 205) (= post_text \"Reset Content\"))",
+            "(=> (= pre_code 206) (= post_text \"Partial Content\"))",
+            "(=> (= pre_code 207) (= post_text \"Multi-Status\"))",
+            "(=> (= pre_code 208) (= post_text \"Already Reported\"))",
+            "(=> (= pre_code 226) (= post_text \"IM Used\"))",
+            "(=> (= pre_code 300) (= post_text \"Multiple Choices\"))",
+            "(=> (= pre_code 301) (= post_text \"Moved Permanently\"))",
+            "(=> (= pre_code 302) (= post_text \"Found\"))",
+            "(=> (= pre_code 303) (= post_text \"See Other\"))",
+            "(=> (= pre_code 304) (= post_text \"Not Modified\"))",
+            "(=> (= pre_code 305) (= post_text \"Use Proxy\"))",
+            "(=> (= pre_code 307) (= post_text \"Temporary Redirect\"))",
+            "(=> (= pre_code 308) (= post_text \"Permanent Redirect\"))",
+            "(=> (= pre_code 400) (= post_text \"Bad Request\"))",
+            "(=> (= pre_code 401) (= post_text \"Unauthorized\"))",
+            "(=> (= pre_code 402) (= post_text \"Payment Required\"))",
+            "(=> (= pre_code 403) (= post_text \"Forbidden\"))",
+            "(=> (= pre_code 404) (= post_text \"Not Found\"))",
+            "(=> (= pre_code 405) (= post_text \"Method Not Allowed\"))",
+            "(=> (= pre_code 406) (= post_text \"Not Acceptable\"))",
+            "(=> (= pre_code 407) (= post_text \"Proxy Authentication Required\"))",
+            "(=> (= pre_code 408) (= post_text \"Request Timeout\"))",
+            "(=> (= pre_code 409) (= post_text \"Conflict\"))",
+            "(=> (= pre_code 410) (= post_text \"Gone\"))",
+            "(=> (= pre_code 411) (= post_text \"Length Required\"))",
+            "(=> (= pre_code 412) (= post_text \"Precondition Failed\"))",
+            "(=> (= pre_code 413) (= post_text \"Request Entity Too Large\"))",
+            "(=> (= pre_code 414) (= post_text \"Request URI Too Long\"))",
+            "(=> (= pre_code 415) (= post_text \"Unsupported Media Type\"))",
+            "(=> (= pre_code 416) (= post_text \"Requested Range Not Satisfiable\"))",
+            "(=> (= pre_code 417) (= post_text \"Expectation Failed\"))",
+            "(=> (= pre_code 418) (= post_text \"I'm a teapot\"))",
+            "(=> (= pre_code 421) (= post_text \"Misdirected Request\"))",
+            "(=> (= pre_code 422) (= post_text \"Unprocessable Entity\"))",
+            "(=> (= pre_code 423) (= post_text \"Locked\"))",
+            "(=> (= pre_code 424) (= post_text \"Failed Dependency\"))",
+            "(=> (= pre_code 425) (= post_text \"Too Early\"))",
+            "(=> (= pre_code 426) (= post_text \"Upgrade Required\"))",
+            "(=> (= pre_code 428) (= post_text \"Precondition Required\"))",
+            "(=> (= pre_code 429) (= post_text \"Too Many Requests\"))",
+            "(=> (= pre_code 431) (= post_text \"Request Header Fields Too Large\"))",
+            "(=> (= pre_code 451) (= post_text \"Unavailable For Legal Reasons\"))",
+            "(=> (= pre_code 500) (= post_text \"Internal Server Error\"))",
+            "(=> (= pre_code 501) (= post_text \"Not Implemented\"))",
+            "(=> (= pre_code 502) (= post_text \"Bad Gateway\"))",
+            "(=> (= pre_code 503) (= post_text \"Service Unavailable\"))",
+            "(=> (= pre_code 504) (= post_text \"Gateway Timeout\"))",
+            "(=> (= pre_code 505) (= post_text \"HTTP Version Not Supported\"))",
+            "(=> (= pre_code 506) (= post_text \"Variant Also Negotiates\"))",
+            "(=> (= pre_code 507) (= post_text \"Insufficient Storage\"))",
+            "(=> (= pre_code 508) (= post_text \"Loop Detected\"))",
+            "(=> (= pre_code 510) (= post_text \"Not Extended\"))",
+            "(=> (= pre_code 511) (= post_text \"Network Authentication Required\"))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "StatusText_known_domain",
+          "postconditions": [
+            "(= (not (= post_text \"\")) (or (and (<= 100 pre_code) (<= pre_code 103)) (and (<= 200 pre_code) (<= pre_code 208)) (= pre_code 226) (and (<= 300 pre_code) (<= pre_code 305)) (and (<= 307 pre_code) (<= pre_code 308)) (and (<= 400 pre_code) (<= pre_code 418)) (and (<= 421 pre_code) (<= pre_code 426)) (and (<= 428 pre_code) (<= pre_code 429)) (= pre_code 431) (= pre_code 451) (and (<= 500 pre_code) (<= pre_code 508)) (and (<= 510 pre_code) (<= pre_code 511))))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Wrong_all_2xx_have_text",
+          "preconditions": [
+            "(and (<= 200 pre_code) (< pre_code 300))"
+          ],
+          "postconditions": [
+            "(not (= post_text \"\"))"
+          ],
+          "expect": "sat"
+        }
+      ]
     }
   ]
 }

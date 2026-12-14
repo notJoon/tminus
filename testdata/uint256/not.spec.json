@@ -9,8 +9,6 @@
   ],
   "specs": [
     {
-      "id": "U256_BIT_Not",
-      "description": "Not: z = 2^256 - 1 - x",
       "decls": [
         {
           "name": "x",
@@ -30,36 +28,23 @@
           ]
         }
       ],
-      "postconditions": [
-        "(= (v256 post_z_elems_arr) (- (- T256 1) (v256 pre_x_elems_arr)))"
+      "cases": [
+        {
+          "id": "U256_BIT_Not",
+          "description": "Not: z = 2^256 - 1 - x",
+          "postconditions": [
+            "(= (v256 post_z_elems_arr) (- (- T256 1) (v256 pre_x_elems_arr)))"
+          ]
+        },
+        {
+          "id": "U256_BIT_Not_wrong",
+          "description": "Not: z = 2^256 - 1 - x",
+          "postconditions": [
+            "(= (v256 post_z_elems_arr) (v256 pre_x_elems_arr))"
+          ],
+          "expect": "sat"
+        }
       ]
-    },
-    {
-      "id": "U256_BIT_Not_wrong",
-      "description": "Not: z = 2^256 - 1 - x",
-      "decls": [
-        {
-          "name": "x",
-          "type": "*Uint"
-        },
-        {
-          "name": "z",
-          "type": "*Uint"
-        }
-      ],
-      "steps": [
-        {
-          "receiver": "z",
-          "call": "Uint.Not",
-          "args": [
-            "x"
-          ]
-        }
-      ],
-      "postconditions": [
-        "(= (v256 post_z_elems_arr) (v256 pre_x_elems_arr))"
-      ],
-      "expect": "sat"
     }
   ]
 }

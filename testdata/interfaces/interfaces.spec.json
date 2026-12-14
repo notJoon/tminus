@@ -1,59 +1,1122 @@
 {
   "suite_name": "Interfaces",
   "package_dir": ".",
-  "implementors": {"Node": ["Low", "High", "Mid"], "Recur": ["Leaf"], "any": ["int", "int64", "string"]},
+  "implementors": {
+    "Node": [
+      "Low",
+      "High",
+      "Mid"
+    ],
+    "Recur": [
+      "Leaf"
+    ],
+    "any": [
+      "int",
+      "int64",
+      "string"
+    ]
+  },
   "specs": [
-    {"id":"Switch0_correct","decls":[{"name":"r","type":"Record"}],"steps":[{"call":"Classify","args":["r"],"returns":["v"]}],"observe":["r.Value"],"preconditions":["(= pre_r.Value 0)"],"postconditions":["(= post_v 0)"],"expect":"unsat"},
-    {"id":"Switch0_wrong","decls":[{"name":"r","type":"Record"}],"steps":[{"call":"Classify","args":["r"],"returns":["v"]}],"observe":["r.Value"],"preconditions":["(= pre_r.Value 0)"],"postconditions":["(not (= post_v 0))"],"expect":"sat"},
-    {"id":"Switch1_correct","decls":[{"name":"r","type":"Record"}],"steps":[{"call":"Classify","args":["r"],"returns":["v"]}],"observe":["r.Value"],"preconditions":["(= pre_r.Value 1)"],"postconditions":["(= post_v 1)"],"expect":"unsat"},
-    {"id":"Switch1_wrong","decls":[{"name":"r","type":"Record"}],"steps":[{"call":"Classify","args":["r"],"returns":["v"]}],"observe":["r.Value"],"preconditions":["(= pre_r.Value 1)"],"postconditions":["(not (= post_v 1))"],"expect":"sat"},
-    {"id":"Switch2_correct","decls":[{"name":"r","type":"Record"}],"steps":[{"call":"Classify","args":["r"],"returns":["v"]}],"observe":["r.Value"],"preconditions":["(= pre_r.Value 2)"],"postconditions":["(= post_v 7)"],"expect":"unsat"},
-    {"id":"Switch2_wrong","decls":[{"name":"r","type":"Record"}],"steps":[{"call":"Classify","args":["r"],"returns":["v"]}],"observe":["r.Value"],"preconditions":["(= pre_r.Value 2)"],"postconditions":["(not (= post_v 7))"],"expect":"sat"},
-    {"id":"Comma1_correct","decls":[{"name":"x","type":"Node"}],"steps":[{"call":"TestLow","args":["x"],"returns":["v","ok"]}],"preconditions":["(= pre_x 1)"],"postconditions":["post_ok"],"expect":"unsat"},
-    {"id":"Comma1_wrong","decls":[{"name":"x","type":"Node"}],"steps":[{"call":"TestLow","args":["x"],"returns":["v","ok"]}],"preconditions":["(= pre_x 1)"],"postconditions":["(not post_ok)"],"expect":"sat"},
-    {"id":"Dispatch1_correct","decls":[{"name":"x","type":"Node"}],"steps":[{"call":"Read","args":["x"],"returns":["v"]}],"preconditions":["(= pre_x 1)"],"postconditions":["(= post_v 3)"],"expect":"unsat"},
-    {"id":"Dispatch1_wrong","decls":[{"name":"x","type":"Node"}],"steps":[{"call":"Read","args":["x"],"returns":["v"]}],"preconditions":["(= pre_x 1)"],"postconditions":["(not (= post_v 3))"],"expect":"sat"},
-    {"id":"Comma2_correct","decls":[{"name":"x","type":"Node"}],"steps":[{"call":"TestLow","args":["x"],"returns":["v","ok"]}],"preconditions":["(= pre_x 2)"],"postconditions":["(and (not post_ok) (= post_v 0))"],"expect":"unsat"},
-    {"id":"Comma2_wrong","decls":[{"name":"x","type":"Node"}],"steps":[{"call":"TestLow","args":["x"],"returns":["v","ok"]}],"preconditions":["(= pre_x 2)"],"postconditions":["(not (and (not post_ok) (= post_v 0)))"],"expect":"sat"},
-    {"id":"Dispatch2_correct","decls":[{"name":"x","type":"Node"}],"steps":[{"call":"Read","args":["x"],"returns":["v"]}],"preconditions":["(= pre_x 2)"],"postconditions":["(= post_v 7)"],"expect":"unsat"},
-    {"id":"Dispatch2_wrong","decls":[{"name":"x","type":"Node"}],"steps":[{"call":"Read","args":["x"],"returns":["v"]}],"preconditions":["(= pre_x 2)"],"postconditions":["(not (= post_v 7))"],"expect":"sat"},
-    {"id":"ErrorNil_correct","decls":[{"name":"e","type":"error"}],"steps":[{"call":"NilError","args":["e"],"returns":["v"]}],"postconditions":["(= post_v (= pre_e 0))"],"expect":"unsat"},
-    {"id":"ErrorNil_wrong","decls":[{"name":"e","type":"error"}],"steps":[{"call":"NilError","args":["e"],"returns":["v"]}],"postconditions":["(not (= post_v (= pre_e 0)))"],"expect":"sat"},
-    {"id":"Box_correct","decls":[{"name":"x","type":"Low"}],"steps":[{"call":"Box","args":["x"],"returns":["v"]}],"postconditions":["(= post_v 1)"],"expect":"unsat"},
-    {"id":"Box_wrong","decls":[{"name":"x","type":"Low"}],"steps":[{"call":"Box","args":["x"],"returns":["v"]}],"postconditions":["(not (= post_v 1))"],"expect":"sat"},
-    {"id":"Nil_correct","decls":[],"steps":[{"call":"Nil","args":[],"returns":["v"]}],"postconditions":["(= post_v 0)"],"expect":"unsat"},
-    {"id":"Nil_wrong","decls":[],"steps":[{"call":"Nil","args":[],"returns":["v"]}],"postconditions":["(not (= post_v 0))"],"expect":"sat"},
-    {"id":"Depth_correct","decls":[{"name":"x","type":"Node"}],"steps":[{"call":"Chain","args":["x","2"],"returns":["v"]}],"recursion_depth":2,"preconditions":["(= pre_x 2)"],"postconditions":["(= post_v 7)"],"expect":"unsat"},
-    {"id":"Depth_wrong","decls":[{"name":"x","type":"Node"}],"steps":[{"call":"Chain","args":["x","2"],"returns":["v"]}],"recursion_depth":2,"preconditions":["(= pre_x 2)"],"postconditions":["(not (= post_v 7))"],"expect":"sat"},
-    {"id":"Depth_cut","decls":[{"name":"x","type":"Node"}],"steps":[{"call":"Chain","args":["x","2"],"returns":["v"]}],"preconditions":["(= pre_x 2)"],"postconditions":["(= post_v 7)"],"expect":"sat","recursion_depth":1},
-    {"id":"Require1","decls":[{"name":"x","type":"Node"}],"steps":[{"call":"RequireLow","args":["x"],"returns":["v"]}],"preconditions":["(= pre_x 1)"],"postconditions":["true"],"expect":"unsat"},
-    {"id":"Require2","decls":[{"name":"x","type":"Node"}],"steps":[{"call":"RequireLow","args":["x"],"returns":["v"]}],"preconditions":["(= pre_x 2)"],"postconditions":["true"],"expect":"sat"},
-    {"id":"SummaryFree","decls":[{"name":"x","type":"Unknown"}],"preconditions":["(not (= pre_x 0))"],"steps":[{"call":"Fetch","args":["x"],"returns":["v"]}],"postconditions":["(= post_v post_v)"],"expect":"unsat"},
-    {"id":"Summary_wrong","decls":[{"name":"x","type":"Unknown"}],"preconditions":["(not (= pre_x 0))"],"steps":[{"call":"Fetch","args":["x"],"returns":["v"]}],"postconditions":["(= post_v 4)"],"expect":"sat"},
-    {"id":"SwitchDefaultTrue","decls":[{"name":"r","type":"Record"}],"preconditions":["(= pre_r.Value 3)"],"observe":["r.Value"],"steps":[{"call":"Classify","args":["r"],"returns":["v"]}],"postconditions":["(= post_v (- 1))"],"expect":"unsat"},
-    {"id":"WalkTrue","decls":[{"name":"x","type":"Recur"}],"preconditions":["(= pre_x 1)"],"steps":[{"call":"Walk","args":["x","2"],"returns":["v"]}],"postconditions":["(= post_v 1)"],"expect":"unsat","recursion_depth":2},
-    {"id":"Basic1True","decls":[{"name":"x","type":"any"}],"preconditions":["(= pre_x 1)"],"steps":[{"call":"Builtin","args":["x"],"returns":["v"]}],"postconditions":["(= post_v 1)"],"expect":"unsat"},
-    {"id":"Basic2True","decls":[{"name":"x","type":"any"}],"preconditions":["(= pre_x 2)"],"steps":[{"call":"Builtin","args":["x"],"returns":["v"]}],"postconditions":["(= post_v 2)"],"expect":"unsat"},
-    {"id":"Basic3True","decls":[{"name":"x","type":"any"}],"preconditions":["(= pre_x 3)"],"steps":[{"call":"Builtin","args":["x"],"returns":["v"]}],"postconditions":["(= post_v 3)"],"expect":"unsat"},
-    {"id":"SwitchDefaultFalse","decls":[{"name":"r","type":"Record"}],"preconditions":["(= pre_r.Value 3)"],"observe":["r.Value"],"steps":[{"call":"Classify","args":["r"],"returns":["v"]}],"postconditions":["(= post_v 0)"],"expect":"sat"},
-    {"id":"WalkFalse","decls":[{"name":"x","type":"Recur"}],"preconditions":["(= pre_x 1)"],"steps":[{"call":"Walk","args":["x","2"],"returns":["v"]}],"postconditions":["(= post_v 0)"],"expect":"sat","recursion_depth":2},
-    {"id":"Basic1False","decls":[{"name":"x","type":"any"}],"preconditions":["(= pre_x 1)"],"steps":[{"call":"Builtin","args":["x"],"returns":["v"]}],"postconditions":["(= post_v 0)"],"expect":"sat"},
-    {"id":"Basic2False","decls":[{"name":"x","type":"any"}],"preconditions":["(= pre_x 2)"],"steps":[{"call":"Builtin","args":["x"],"returns":["v"]}],"postconditions":["(= post_v 0)"],"expect":"sat"},
-    {"id":"Basic3False","decls":[{"name":"x","type":"any"}],"preconditions":["(= pre_x 3)"],"steps":[{"call":"Builtin","args":["x"],"returns":["v"]}],"postconditions":["(= post_v 0)"],"expect":"sat"},
-    {"id":"Walk_cut","decls":[{"name":"x","type":"Recur"}],"preconditions":["(= pre_x 1)"],"steps":[{"call":"Walk","args":["x","2"],"returns":["v"]}],"postconditions":["(= post_v 1)"],"expect":"sat","recursion_depth":1},
-    {"id":"OverCap_correct","decls":[{"name":"x","type":"A"},{"name":"s","type":"Score"}],"steps":[{"call":"ReadScore","args":["s"],"returns":["v"]}],"postconditions":["true"],"preconditions":["(not (= pre_s 0))"]},
-    {"id":"OverCap_wrong","decls":[{"name":"x","type":"B"},{"name":"s","type":"Score"}],"steps":[{"call":"ReadScore","args":["s"],"returns":["v"]}],"postconditions":["(= post_v 8)"],"preconditions":["(not (= pre_s 0))"],"expect":"sat"},
-    {"id":"SummaryContract","decls":[{"name":"x","type":"Unknown"}],"preconditions":["(not (= pre_x 0))"],"steps":[{"call":"Fetch","args":["x"],"returns":["v"]}],"contracts":{"Unknown.Fetch":["(= result0 8)"]},"postconditions":["(= post_v 8)"]},
-    {"id":"AsScoreTrue","decls":[{"name":"x","type":"Node"}],"steps":[{"call":"AsScore","args":["x"],"returns":["v"]}],"postconditions":["(= post_v (not (= pre_x 0)))"],"expect":"unsat"},
-    {"id":"BoxStringTrue","decls":[{"name":"s","type":"string"}],"steps":[{"call":"BoxString","args":["s"],"returns":["v"]}],"postconditions":["(= post_v 3)"],"expect":"unsat"},
-    {"id":"PayloadTrue","decls":[{"name":"x","type":"Low"}],"steps":[{"call":"TestLow","args":["x"],"returns":["v","ok"]}],"postconditions":["(and post_ok (= post_v pre_x))"],"expect":"unsat"},
-    {"id":"AsScoreFalse","decls":[{"name":"x","type":"Node"}],"steps":[{"call":"AsScore","args":["x"],"returns":["v"]}],"postconditions":["(not (= post_v (not (= pre_x 0))))"],"expect":"sat"},
-    {"id":"BoxStringFalse","decls":[{"name":"s","type":"string"}],"steps":[{"call":"BoxString","args":["s"],"returns":["v"]}],"postconditions":["(not (= post_v 3))"],"expect":"sat"},
-    {"id":"PayloadFalse","decls":[{"name":"x","type":"Low"}],"steps":[{"call":"TestLow","args":["x"],"returns":["v","ok"]}],"postconditions":["(not (and post_ok (= post_v pre_x)))"],"expect":"sat"},
-    {"id":"TypedNilTrue","steps":[{"call":"TypedNil","returns":["v"]}],"postconditions":["post_v"],"expect":"unsat"},
-    {"id":"BreakTrue","decls":[{"name":"x","type":"Node"}],"steps":[{"call":"Break","args":["x"],"returns":["v"]}],"postconditions":["(= post_v (ite (= pre_x 2) 1 0))"],"expect":"unsat"},
-    {"id":"TypedNilFalse","steps":[{"call":"TypedNil","returns":["v"]}],"postconditions":["(not post_v)"],"expect":"sat"},
-    {"id":"BreakFalse","decls":[{"name":"x","type":"Node"}],"steps":[{"call":"Break","args":["x"],"returns":["v"]}],"postconditions":["(not (= post_v (ite (= pre_x 2) 1 0)))"],"expect":"sat"},
-    {"id":"SummaryFresh","decls":[{"name":"x","type":"Unknown"}],"preconditions":["(not (= pre_x 0))"],"steps":[{"call":"Fetch","args":["x"],"returns":["a"]},{"call":"Fetch","args":["x"],"returns":["b"]}],"postconditions":["(= post_a post_b)"],"expect":"sat"}
+    {
+      "decls": [
+        {
+          "name": "r",
+          "type": "Record"
+        }
+      ],
+      "steps": [
+        {
+          "call": "Classify",
+          "args": [
+            "r"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "Switch0_correct",
+          "observe": [
+            "r.Value"
+          ],
+          "preconditions": [
+            "(= pre_r.Value 0)"
+          ],
+          "postconditions": [
+            "(= post_v 0)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Switch0_wrong",
+          "observe": [
+            "r.Value"
+          ],
+          "preconditions": [
+            "(= pre_r.Value 0)"
+          ],
+          "postconditions": [
+            "(not (= post_v 0))"
+          ],
+          "expect": "sat"
+        },
+        {
+          "id": "Switch1_correct",
+          "observe": [
+            "r.Value"
+          ],
+          "preconditions": [
+            "(= pre_r.Value 1)"
+          ],
+          "postconditions": [
+            "(= post_v 1)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Switch1_wrong",
+          "observe": [
+            "r.Value"
+          ],
+          "preconditions": [
+            "(= pre_r.Value 1)"
+          ],
+          "postconditions": [
+            "(not (= post_v 1))"
+          ],
+          "expect": "sat"
+        },
+        {
+          "id": "Switch2_correct",
+          "observe": [
+            "r.Value"
+          ],
+          "preconditions": [
+            "(= pre_r.Value 2)"
+          ],
+          "postconditions": [
+            "(= post_v 7)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Switch2_wrong",
+          "observe": [
+            "r.Value"
+          ],
+          "preconditions": [
+            "(= pre_r.Value 2)"
+          ],
+          "postconditions": [
+            "(not (= post_v 7))"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {
+          "name": "x",
+          "type": "Node"
+        }
+      ],
+      "steps": [
+        {
+          "call": "TestLow",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "v",
+            "ok"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "Comma1_correct",
+          "preconditions": [
+            "(= pre_x 1)"
+          ],
+          "postconditions": [
+            "post_ok"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Comma1_wrong",
+          "preconditions": [
+            "(= pre_x 1)"
+          ],
+          "postconditions": [
+            "(not post_ok)"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {
+          "name": "x",
+          "type": "Node"
+        }
+      ],
+      "steps": [
+        {
+          "call": "Read",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "Dispatch1_correct",
+          "preconditions": [
+            "(= pre_x 1)"
+          ],
+          "postconditions": [
+            "(= post_v 3)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Dispatch1_wrong",
+          "preconditions": [
+            "(= pre_x 1)"
+          ],
+          "postconditions": [
+            "(not (= post_v 3))"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {
+          "name": "x",
+          "type": "Node"
+        }
+      ],
+      "steps": [
+        {
+          "call": "TestLow",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "v",
+            "ok"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "Comma2_correct",
+          "preconditions": [
+            "(= pre_x 2)"
+          ],
+          "postconditions": [
+            "(and (not post_ok) (= post_v 0))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Comma2_wrong",
+          "preconditions": [
+            "(= pre_x 2)"
+          ],
+          "postconditions": [
+            "(not (and (not post_ok) (= post_v 0)))"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {
+          "name": "x",
+          "type": "Node"
+        }
+      ],
+      "steps": [
+        {
+          "call": "Read",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "Dispatch2_correct",
+          "preconditions": [
+            "(= pre_x 2)"
+          ],
+          "postconditions": [
+            "(= post_v 7)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Dispatch2_wrong",
+          "preconditions": [
+            "(= pre_x 2)"
+          ],
+          "postconditions": [
+            "(not (= post_v 7))"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {
+          "name": "e",
+          "type": "error"
+        }
+      ],
+      "steps": [
+        {
+          "call": "NilError",
+          "args": [
+            "e"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "ErrorNil_correct",
+          "postconditions": [
+            "(= post_v (= pre_e 0))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "ErrorNil_wrong",
+          "postconditions": [
+            "(not (= post_v (= pre_e 0)))"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {
+          "name": "x",
+          "type": "Low"
+        }
+      ],
+      "steps": [
+        {
+          "call": "Box",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "Box_correct",
+          "postconditions": [
+            "(= post_v 1)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Box_wrong",
+          "postconditions": [
+            "(not (= post_v 1))"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [],
+      "steps": [
+        {
+          "call": "Nil",
+          "args": [],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "Nil_correct",
+          "postconditions": [
+            "(= post_v 0)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Nil_wrong",
+          "postconditions": [
+            "(not (= post_v 0))"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {
+          "name": "x",
+          "type": "Node"
+        }
+      ],
+      "steps": [
+        {
+          "call": "Chain",
+          "args": [
+            "x",
+            "2"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "Depth_correct",
+          "recursion_depth": 2,
+          "preconditions": [
+            "(= pre_x 2)"
+          ],
+          "postconditions": [
+            "(= post_v 7)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Depth_wrong",
+          "recursion_depth": 2,
+          "preconditions": [
+            "(= pre_x 2)"
+          ],
+          "postconditions": [
+            "(not (= post_v 7))"
+          ],
+          "expect": "sat"
+        },
+        {
+          "id": "Depth_cut",
+          "preconditions": [
+            "(= pre_x 2)"
+          ],
+          "postconditions": [
+            "(= post_v 7)"
+          ],
+          "expect": "sat",
+          "recursion_depth": 1
+        }
+      ]
+    },
+    {
+      "decls": [
+        {
+          "name": "x",
+          "type": "Node"
+        }
+      ],
+      "steps": [
+        {
+          "call": "RequireLow",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "Require1",
+          "preconditions": [
+            "(= pre_x 1)"
+          ],
+          "postconditions": [
+            "true"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Require2",
+          "preconditions": [
+            "(= pre_x 2)"
+          ],
+          "postconditions": [
+            "true"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {
+          "name": "x",
+          "type": "Unknown"
+        }
+      ],
+      "steps": [
+        {
+          "call": "Fetch",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "SummaryFree",
+          "preconditions": [
+            "(not (= pre_x 0))"
+          ],
+          "postconditions": [
+            "(= post_v post_v)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Summary_wrong",
+          "preconditions": [
+            "(not (= pre_x 0))"
+          ],
+          "postconditions": [
+            "(= post_v 4)"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "id": "SwitchDefaultTrue",
+      "decls": [
+        {
+          "name": "r",
+          "type": "Record"
+        }
+      ],
+      "preconditions": [
+        "(= pre_r.Value 3)"
+      ],
+      "observe": [
+        "r.Value"
+      ],
+      "steps": [
+        {
+          "call": "Classify",
+          "args": [
+            "r"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(= post_v (- 1))"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "WalkTrue",
+      "decls": [
+        {
+          "name": "x",
+          "type": "Recur"
+        }
+      ],
+      "preconditions": [
+        "(= pre_x 1)"
+      ],
+      "steps": [
+        {
+          "call": "Walk",
+          "args": [
+            "x",
+            "2"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(= post_v 1)"
+      ],
+      "expect": "unsat",
+      "recursion_depth": 2
+    },
+    {
+      "decls": [
+        {
+          "name": "x",
+          "type": "any"
+        }
+      ],
+      "steps": [
+        {
+          "call": "Builtin",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "Basic1True",
+          "preconditions": [
+            "(= pre_x 1)"
+          ],
+          "postconditions": [
+            "(= post_v 1)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Basic2True",
+          "preconditions": [
+            "(= pre_x 2)"
+          ],
+          "postconditions": [
+            "(= post_v 2)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Basic3True",
+          "preconditions": [
+            "(= pre_x 3)"
+          ],
+          "postconditions": [
+            "(= post_v 3)"
+          ],
+          "expect": "unsat"
+        }
+      ]
+    },
+    {
+      "id": "SwitchDefaultFalse",
+      "decls": [
+        {
+          "name": "r",
+          "type": "Record"
+        }
+      ],
+      "preconditions": [
+        "(= pre_r.Value 3)"
+      ],
+      "observe": [
+        "r.Value"
+      ],
+      "steps": [
+        {
+          "call": "Classify",
+          "args": [
+            "r"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(= post_v 0)"
+      ],
+      "expect": "sat"
+    },
+    {
+      "id": "WalkFalse",
+      "decls": [
+        {
+          "name": "x",
+          "type": "Recur"
+        }
+      ],
+      "preconditions": [
+        "(= pre_x 1)"
+      ],
+      "steps": [
+        {
+          "call": "Walk",
+          "args": [
+            "x",
+            "2"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(= post_v 0)"
+      ],
+      "expect": "sat",
+      "recursion_depth": 2
+    },
+    {
+      "decls": [
+        {
+          "name": "x",
+          "type": "any"
+        }
+      ],
+      "steps": [
+        {
+          "call": "Builtin",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "Basic1False",
+          "preconditions": [
+            "(= pre_x 1)"
+          ],
+          "postconditions": [
+            "(= post_v 0)"
+          ],
+          "expect": "sat"
+        },
+        {
+          "id": "Basic2False",
+          "preconditions": [
+            "(= pre_x 2)"
+          ],
+          "postconditions": [
+            "(= post_v 0)"
+          ],
+          "expect": "sat"
+        },
+        {
+          "id": "Basic3False",
+          "preconditions": [
+            "(= pre_x 3)"
+          ],
+          "postconditions": [
+            "(= post_v 0)"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "id": "Walk_cut",
+      "decls": [
+        {
+          "name": "x",
+          "type": "Recur"
+        }
+      ],
+      "preconditions": [
+        "(= pre_x 1)"
+      ],
+      "steps": [
+        {
+          "call": "Walk",
+          "args": [
+            "x",
+            "2"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(= post_v 1)"
+      ],
+      "expect": "sat",
+      "recursion_depth": 1
+    },
+    {
+      "id": "OverCap_correct",
+      "decls": [
+        {
+          "name": "x",
+          "type": "A"
+        },
+        {
+          "name": "s",
+          "type": "Score"
+        }
+      ],
+      "steps": [
+        {
+          "call": "ReadScore",
+          "args": [
+            "s"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "postconditions": [
+        "true"
+      ],
+      "preconditions": [
+        "(not (= pre_s 0))"
+      ]
+    },
+    {
+      "id": "OverCap_wrong",
+      "decls": [
+        {
+          "name": "x",
+          "type": "B"
+        },
+        {
+          "name": "s",
+          "type": "Score"
+        }
+      ],
+      "steps": [
+        {
+          "call": "ReadScore",
+          "args": [
+            "s"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(= post_v 8)"
+      ],
+      "preconditions": [
+        "(not (= pre_s 0))"
+      ],
+      "expect": "sat"
+    },
+    {
+      "id": "SummaryContract",
+      "decls": [
+        {
+          "name": "x",
+          "type": "Unknown"
+        }
+      ],
+      "preconditions": [
+        "(not (= pre_x 0))"
+      ],
+      "steps": [
+        {
+          "call": "Fetch",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "contracts": {
+        "Unknown.Fetch": [
+          "(= result0 8)"
+        ]
+      },
+      "postconditions": [
+        "(= post_v 8)"
+      ]
+    },
+    {
+      "id": "AsScoreTrue",
+      "decls": [
+        {
+          "name": "x",
+          "type": "Node"
+        }
+      ],
+      "steps": [
+        {
+          "call": "AsScore",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(= post_v (not (= pre_x 0)))"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "BoxStringTrue",
+      "decls": [
+        {
+          "name": "s",
+          "type": "string"
+        }
+      ],
+      "steps": [
+        {
+          "call": "BoxString",
+          "args": [
+            "s"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(= post_v 3)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "PayloadTrue",
+      "decls": [
+        {
+          "name": "x",
+          "type": "Low"
+        }
+      ],
+      "steps": [
+        {
+          "call": "TestLow",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "v",
+            "ok"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(and post_ok (= post_v pre_x))"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "AsScoreFalse",
+      "decls": [
+        {
+          "name": "x",
+          "type": "Node"
+        }
+      ],
+      "steps": [
+        {
+          "call": "AsScore",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(not (= post_v (not (= pre_x 0))))"
+      ],
+      "expect": "sat"
+    },
+    {
+      "id": "BoxStringFalse",
+      "decls": [
+        {
+          "name": "s",
+          "type": "string"
+        }
+      ],
+      "steps": [
+        {
+          "call": "BoxString",
+          "args": [
+            "s"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(not (= post_v 3))"
+      ],
+      "expect": "sat"
+    },
+    {
+      "id": "PayloadFalse",
+      "decls": [
+        {
+          "name": "x",
+          "type": "Low"
+        }
+      ],
+      "steps": [
+        {
+          "call": "TestLow",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "v",
+            "ok"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(not (and post_ok (= post_v pre_x)))"
+      ],
+      "expect": "sat"
+    },
+    {
+      "id": "TypedNilTrue",
+      "steps": [
+        {
+          "call": "TypedNil",
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "postconditions": [
+        "post_v"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "BreakTrue",
+      "decls": [
+        {
+          "name": "x",
+          "type": "Node"
+        }
+      ],
+      "steps": [
+        {
+          "call": "Break",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(= post_v (ite (= pre_x 2) 1 0))"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "TypedNilFalse",
+      "steps": [
+        {
+          "call": "TypedNil",
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(not post_v)"
+      ],
+      "expect": "sat"
+    },
+    {
+      "id": "BreakFalse",
+      "decls": [
+        {
+          "name": "x",
+          "type": "Node"
+        }
+      ],
+      "steps": [
+        {
+          "call": "Break",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "v"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(not (= post_v (ite (= pre_x 2) 1 0)))"
+      ],
+      "expect": "sat"
+    },
+    {
+      "id": "SummaryFresh",
+      "decls": [
+        {
+          "name": "x",
+          "type": "Unknown"
+        }
+      ],
+      "preconditions": [
+        "(not (= pre_x 0))"
+      ],
+      "steps": [
+        {
+          "call": "Fetch",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "a"
+          ]
+        },
+        {
+          "call": "Fetch",
+          "args": [
+            "x"
+          ],
+          "returns": [
+            "b"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(= post_a post_b)"
+      ],
+      "expect": "sat"
+    }
   ]
 }

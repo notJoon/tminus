@@ -1,11 +1,105 @@
 {
   "suite_name": "Closed interface candidates",
   "package_dir": ".",
-  "implementors": {"Node": ["Low"], "Score": ["Low", "High"], "any": []},
+  "implementors": {
+    "Node": [
+      "Low"
+    ],
+    "Score": [
+      "Low",
+      "High"
+    ],
+    "any": []
+  },
   "specs": [
-    {"id":"Narrow_unsat","decls":[{"name":"v","type":"Node"}],"preconditions":["(not (= pre_v 0))"],"steps":[{"call":"Read","args":["v"],"returns":["r"]}],"postconditions":["(= post_r 3)"],"expect":"unsat"},
-    {"id":"Narrow_sat","decls":[{"name":"v","type":"Node"}],"preconditions":["(not (= pre_v 0))"],"steps":[{"call":"Read","args":["v"],"returns":["r"]}],"postconditions":["(= post_r 7)"],"expect":"sat"},
-    {"id":"Concrete_low","decls":[{"name":"v","type":"Low"}],"steps":[{"call":"Read","args":["v"],"returns":["r"]}],"postconditions":["(= post_r 3)"],"expect":"unsat"},
-    {"id":"Assert_score","decls":[{"name":"v","type":"Low"}],"steps":[{"call":"AnyAsScore","args":["v"],"returns":["ok"]}],"postconditions":["post_ok"],"expect":"unsat"}
+    {
+      "decls": [
+        {
+          "name": "v",
+          "type": "Node"
+        }
+      ],
+      "steps": [
+        {
+          "call": "Read",
+          "args": [
+            "v"
+          ],
+          "returns": [
+            "r"
+          ]
+        }
+      ],
+      "cases": [
+        {
+          "id": "Narrow_unsat",
+          "preconditions": [
+            "(not (= pre_v 0))"
+          ],
+          "postconditions": [
+            "(= post_r 3)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Narrow_sat",
+          "preconditions": [
+            "(not (= pre_v 0))"
+          ],
+          "postconditions": [
+            "(= post_r 7)"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "id": "Concrete_low",
+      "decls": [
+        {
+          "name": "v",
+          "type": "Low"
+        }
+      ],
+      "steps": [
+        {
+          "call": "Read",
+          "args": [
+            "v"
+          ],
+          "returns": [
+            "r"
+          ]
+        }
+      ],
+      "postconditions": [
+        "(= post_r 3)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "Assert_score",
+      "decls": [
+        {
+          "name": "v",
+          "type": "Low"
+        }
+      ],
+      "steps": [
+        {
+          "call": "AnyAsScore",
+          "args": [
+            "v"
+          ],
+          "returns": [
+            "ok"
+          ]
+        }
+      ],
+      "postconditions": [
+        "post_ok"
+      ],
+      "expect": "unsat"
+    }
   ]
 }
