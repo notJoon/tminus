@@ -250,42 +250,6 @@ func (fb *funcBuilder) label(id *ast.Ident) ir.LabelID {
 	return target
 }
 
-func (fb *funcBuilder) capture(lower func() error) (ir.Block, error) {
-	outer := fb.fn.Body
-	fb.fn.Body = nil
-	err := lower()
-	block := fb.fn.Body
-	fb.fn.Body = outer
-	return block, err
-}
-
-func (fb *funcBuilder) emitIf(n ast.Node, c ir.Operand, then, els ir.Block) {
-	fb.emit(ir.If{Origin: fb.at(n), Cond: c, Then: then, Else: els})
-}
-
-func (fb *funcBuilder) shortCircuit(n ast.Node, left ir.Operand, or bool, right func() (ir.Operand, error)) (ir.Operand, error) {
-	ty := fb.l.boolType()
-	tmp := fb.tempLocal(ty)
-	assign := func(v ir.Operand) ir.Assign { return ir.Assign{Origin: fb.at(n), Dst: tmp, Src: v} }
-	rhs, err := fb.capture(func() error {
-		v, err := right()
-		if err == nil {
-			fb.emit(assign(v))
-		}
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	fixed := ir.Block{assign(ir.Const{Type: ty, Bool: or})}
-	if or {
-		fb.emitIf(n, left, fixed, rhs)
-	} else {
-		fb.emitIf(n, left, rhs, fixed)
-	}
-	return fb.load(n, ty, tmp), nil
-}
-
 func (fb *funcBuilder) lowerFor(s *ast.ForStmt) error {
 	if v := fb.order.addressedIn(s.Pos(), s.End()); v != nil {
 		return fmt.Errorf("%s: unsupported address of loop variable %s", fb.l.pos(s), v.Name())

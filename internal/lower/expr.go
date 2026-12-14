@@ -162,8 +162,8 @@ func (fb *funcBuilder) binary(e ast.Node, op ir.Op, tyID ir.TypeID, lhs, rhs ir.
 	return fb.emitEval(e, op, tyID, lhs, rhs)
 }
 
-func (fb *funcBuilder) constOperand(tyID ir.TypeID, val constant.Value) (ir.Operand, error) {
-	switch fb.l.baseType(tyID).(type) {
+func (b *irBuilder) constOperand(tyID ir.TypeID, val constant.Value) (ir.Operand, error) {
+	switch b.l.types.base(tyID).(type) {
 	case ir.IntType:
 		iv := constant.ToInt(val)
 		if iv.Kind() != constant.Int {
@@ -302,7 +302,7 @@ func (fb *funcBuilder) fieldPlace(e *ast.SelectorExpr) (ir.Place, error) {
 	return base, err
 }
 
-func (fb *funcBuilder) selectionPath(n ast.Node, base ir.Place, t types.Type, path []int) (ir.Place, types.Type, error) {
+func (b *irBuilder) selectionPath(n ast.Node, base ir.Place, t types.Type, path []int) (ir.Place, types.Type, error) {
 	for i, index := range path {
 		if ptr, ok := t.Underlying().(*types.Pointer); ok {
 			if i > 0 {
@@ -344,7 +344,7 @@ func (fb *funcBuilder) place(e ast.Expr) (loweredPlace, error) {
 	}
 }
 
-func (fb *funcBuilder) placeTraps(n ast.Node, place loweredPlace) {
+func (b *irBuilder) placeTraps(n ast.Node, place loweredPlace) {
 	switch dst := ir.Root(place.Place).(type) {
 	case ir.Deref:
 		fb.nilTrap(n, dst.Ptr)
@@ -482,7 +482,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	switch {
 	case recvSel != nil && types.IsInterface(info.TypeOf(recvSel.X)):
 		var err error
-		callee, err = fb.dispatch(c, info.Selections[recvSel])
+		callee, err = fb.l.dispatch(c, info.Selections[recvSel])
 		if err != nil {
 			return nil, err
 		}
@@ -577,8 +577,8 @@ func (fb *funcBuilder) evalReceiver(c *ast.CallExpr, recvSel *ast.SelectorExpr, 
 	return fb.load(recv, ty, ir.Deref{Ptr: v}), nil
 }
 
-func (fb *funcBuilder) adaptReceiver(n ast.Node, base ir.Place, t, want types.Type) (ir.Operand, error) {
-	ty, err := fb.l.lowerType(want)
+func (b *irBuilder) adaptReceiver(n ast.Node, base ir.Place, t, want types.Type) (ir.Operand, error) {
+	ty, err := b.l.types.lower(want)
 	if err != nil {
 		return nil, err
 	}

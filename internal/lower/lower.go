@@ -320,7 +320,12 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 		return fmt.Errorf("%s: func %s: variadic parameter requires packing arguments into a callee slice (#8)", l.pos(decl), name)
 	}
 
-	fb := l.newFuncBuilder(name, l.spanOf(decl))
+	fb := &funcBuilder{
+		irBuilder:   l.newIRBuilder(name, l.spanOf(decl)),
+		locals:      make(map[*types.Var]ir.LocalID),
+		labels:      make(map[string]ir.LabelID),
+		resultTypes: sig.Results(),
+	}
 	fb.fn.Contract = l.contractIDs[obj.Origin()]
 	fb.resultTypes = sig.Results()
 	if body {
@@ -355,7 +360,7 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 			if err != nil {
 				return fmt.Errorf("%s: %w", l.pos(field), err)
 			}
-			fb.fn.Params = append(fb.fn.Params, fb.addSpecLocal("", ty))
+			fb.fn.Params = append(fb.fn.Params, fb.addLocalDecl("", ty, nil))
 			continue
 		}
 		for _, ident := range field.Names {
@@ -406,27 +411,19 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 	return nil
 }
 
-type funcBuilder struct {
-	effectCache map[ast.Expr]exprEffects
-	addressed   map[types.Object]bool
-	results     []ir.LocalID
-	l           *lowerer
-	fn          ir.Func
-	locals      map[*types.Var]ir.LocalID
-	labels      map[string]ir.LabelID
-	nextStmt    ir.StmtID
-	inLoop      bool
-	breakTo     breakTo
-	resultTypes *types.Tuple
+// irBuilder emits IR statements, values, and local declarations for one IR function.
+// Shared by Go functions, synthetic interface dispatchers, and spec harnesses.
+type irBuilder struct {
+	l        *lowerer
+	fn       ir.Func
+	nextStmt ir.StmtID
 }
 
-// newFuncBuilder starts slices empty rather than nil so they serialize as []
+// newIRBuilder starts slices empty rather than nil so they serialize as []
 // and the golden JSON stays stable.
-func (l *lowerer) newFuncBuilder(name string, span *ir.Span) *funcBuilder {
-	return &funcBuilder{
-		l:      l,
-		locals: make(map[*types.Var]ir.LocalID),
-		labels: make(map[string]ir.LabelID),
+func (l *lowerer) newIRBuilder(name string, span *ir.Span) irBuilder {
+	return irBuilder{
+		l: l,
 		fn: ir.Func{
 			Name:    name,
 			Params:  []ir.LocalID{},
@@ -439,73 +436,127 @@ func (l *lowerer) newFuncBuilder(name string, span *ir.Span) *funcBuilder {
 	}
 }
 
-func (fb *funcBuilder) origin(span *ir.Span) ir.Origin {
-	id := fb.nextStmt
-	fb.nextStmt++
+func (b *irBuilder) origin(span *ir.Span) ir.Origin {
+	id := b.nextStmt
+	b.nextStmt++
 	return ir.Origin{Stmt: id, Span: span}
 }
 
-func (fb *funcBuilder) at(n ast.Node) ir.Origin { return fb.origin(fb.l.spanOf(n)) }
-func (fb *funcBuilder) emit(stmts ...ir.Stmt)   { fb.fn.Body = append(fb.fn.Body, stmts...) }
+func (b *irBuilder) at(n ast.Node) ir.Origin { return b.origin(b.l.spanOf(n)) }
+func (b *irBuilder) emit(stmts ...ir.Stmt)   { b.fn.Body = append(b.fn.Body, stmts...) }
 
-func (fb *funcBuilder) emitEval(n ast.Node, op ir.Op, ty ir.TypeID, args ...ir.Operand) ir.Operand {
-	dst := fb.allocValue(ty)
-	fb.emit(ir.Eval{Origin: fb.at(n), Dst: dst, Op: op, Args: args, Type: ty})
+func (b *irBuilder) emitEval(n ast.Node, op ir.Op, ty ir.TypeID, args ...ir.Operand) ir.Operand {
+	dst := b.allocValue(ty)
+	b.emit(ir.Eval{Origin: b.at(n), Dst: dst, Op: op, Args: args, Type: ty})
 	return ir.Value{ID: dst}
 }
 
-func (fb *funcBuilder) loadAt(o ir.Origin, ty ir.TypeID, src ir.Place) ir.Value {
-	dst := fb.allocValue(ty)
-	fb.emit(ir.Load{Origin: o, Dst: dst, Src: src})
+func (b *irBuilder) emitIf(n ast.Node, c ir.Operand, then, els ir.Block) {
+	b.emit(ir.If{Origin: b.at(n), Cond: c, Then: then, Else: els})
+}
+
+func (b *irBuilder) capture(lower func() error) (ir.Block, error) {
+	outer := b.fn.Body
+	b.fn.Body = nil
+	err := lower()
+	block := b.fn.Body
+	b.fn.Body = outer
+	return block, err
+}
+
+func (b *irBuilder) shortCircuit(n ast.Node, left ir.Operand, or bool, right func() (ir.Operand, error)) (ir.Operand, error) {
+	ty := b.l.types.boolType()
+	tmp := b.tempLocal(ty)
+	assign := func(v ir.Operand) ir.Assign { return ir.Assign{Origin: b.at(n), Dst: tmp, Src: v} }
+	rhs, err := b.capture(func() error {
+		v, err := right()
+		if err == nil {
+			b.emit(assign(v))
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	fixed := ir.Block{assign(ir.Const{Type: ty, Bool: or})}
+	if or {
+		b.emitIf(n, left, fixed, rhs)
+	} else {
+		b.emitIf(n, left, rhs, fixed)
+	}
+	return b.load(n, ty, tmp), nil
+}
+
+func (b *irBuilder) loadAt(o ir.Origin, ty ir.TypeID, src ir.Place) ir.Value {
+	dst := b.allocValue(ty)
+	b.emit(ir.Load{Origin: o, Dst: dst, Src: src})
 	return ir.Value{ID: dst}
 }
 
-func (fb *funcBuilder) load(n ast.Node, ty ir.TypeID, src ir.Place) ir.Operand {
-	return fb.loadAt(fb.at(n), ty, src)
+func (b *irBuilder) load(n ast.Node, ty ir.TypeID, src ir.Place) ir.Operand {
+	return b.loadAt(b.at(n), ty, src)
 }
 
-func (fb *funcBuilder) trap(n ast.Node, k ir.TrapKind, op ir.Op, a, b ir.Operand) {
-	fb.trapAt(fb.at(n), k, op, a, b)
+func (b *irBuilder) trap(n ast.Node, k ir.TrapKind, op ir.Op, lhs, rhs ir.Operand) {
+	b.trapAt(b.at(n), k, op, lhs, rhs)
 }
 
-func (fb *funcBuilder) trapAt(o ir.Origin, k ir.TrapKind, op ir.Op, a, b ir.Operand) {
-	ty := fb.l.boolType()
-	dst := fb.allocValue(ty)
-	fb.emit(ir.Eval{Origin: o, Dst: dst, Op: op, Type: ty, Args: []ir.Operand{a, b}})
-	trap := fb.origin(o.Span)
+func (b *irBuilder) trapAt(o ir.Origin, k ir.TrapKind, op ir.Op, lhs, rhs ir.Operand) {
+	ty := b.l.types.boolType()
+	dst := b.allocValue(ty)
+	b.emit(ir.Eval{Origin: o, Dst: dst, Op: op, Type: ty, Args: []ir.Operand{lhs, rhs}})
+	trap := b.origin(o.Span)
 	trap.Spec = o.Spec
 	fb.emit(ir.Trap{Origin: trap, Kind: k, Cond: ir.Value{ID: dst}})
 }
 
-func (fb *funcBuilder) nilTrap(n ast.Node, p ir.Operand) {
-	fb.trap(n, ir.TrapNilDeref, ir.OpEq, p, ir.Const{Type: fb.operandType(p)})
+func (b *irBuilder) nilTrap(n ast.Node, p ir.Operand) {
+	b.trap(n, ir.TrapNilDeref, ir.OpEq, p, ir.Const{Type: b.operandType(p)})
+}
+
+func (b *irBuilder) addLocalDecl(name string, tyID ir.TypeID, span *ir.Span) ir.LocalID {
+	id := ir.LocalID(len(b.fn.Locals))
+	b.fn.Locals = append(b.fn.Locals, ir.LocalDecl{Name: name, Type: tyID, Span: span})
+	return id
+}
+
+func (b *irBuilder) tempLocal(tyID ir.TypeID) ir.Local {
+	return ir.Local{Local: b.addLocalDecl("", tyID, nil)}
+}
+
+func (b *irBuilder) allocValue(ty ir.TypeID) ir.ValueID {
+	id := ir.ValueID(len(b.fn.Values))
+	b.fn.Values = append(b.fn.Values, ty)
+	return id
+}
+
+func (b *irBuilder) operandType(v ir.Operand) ir.TypeID {
+	if c, ok := v.(ir.Const); ok {
+		return c.Type
+	}
+	return b.fn.Values[v.(ir.Value).ID]
+}
+
+// funcBuilder lowers one Go source function body into IR.
+type funcBuilder struct {
+	irBuilder
+	order       *effectAnalyzer
+	locals      map[*types.Var]ir.LocalID
+	labels      map[string]ir.LabelID
+	results     []ir.LocalID
+	resultTypes *types.Tuple
+	inLoop      bool
+	breakTo     breakTo
 }
 
 func (fb *funcBuilder) addLocal(v *types.Var, span *ir.Span) (ir.LocalID, error) {
-	tyID, err := fb.l.lowerType(v.Type())
+	tyID, err := fb.l.types.lower(v.Type())
 	if err != nil {
 		return 0, err
 	}
-	id := ir.LocalID(len(fb.fn.Locals))
-	fb.fn.Locals = append(fb.fn.Locals, ir.LocalDecl{Name: v.Name(), Type: tyID, Span: span})
+	id := fb.addLocalDecl(v.Name(), tyID, span)
 	fb.locals[v] = id
 	return id, nil
-}
-
-func (fb *funcBuilder) addSpecLocal(name string, tyID ir.TypeID) ir.LocalID {
-	id := ir.LocalID(len(fb.fn.Locals))
-	fb.fn.Locals = append(fb.fn.Locals, ir.LocalDecl{Name: name, Type: tyID})
-	return id
-}
-
-func (fb *funcBuilder) tempLocal(tyID ir.TypeID) ir.Local {
-	return ir.Local{Local: fb.addSpecLocal("", tyID)}
-}
-
-func (fb *funcBuilder) allocValue(ty ir.TypeID) ir.ValueID {
-	id := ir.ValueID(len(fb.fn.Values))
-	fb.fn.Values = append(fb.fn.Values, ty)
-	return id
 }
 
 func (fb *funcBuilder) lookupLocal(ident *ast.Ident) (ir.LocalID, error) {
@@ -522,30 +573,4 @@ func (fb *funcBuilder) lookupLocal(ident *ast.Ident) (ir.LocalID, error) {
 		return 0, fmt.Errorf("%s: non-local variable %s is not supported yet", fb.l.pos(ident), ident.Name)
 	}
 	return locID, nil
-}
-
-func (fb *funcBuilder) operandType(v ir.Operand) ir.TypeID {
-	if c, ok := v.(ir.Const); ok {
-		return c.Type
-	}
-	return fb.fn.Values[v.(ir.Value).ID]
-}
-
-func (fb *funcBuilder) int64Type() ir.TypeID {
-	return fb.l.intern(ir.IntType{Bits: 64, Signed: true})
-}
-
-func identicalKey[T interface {
-	types.Type
-	comparable
-}, V any](table map[T]V, t T) (T, bool) {
-	if _, ok := table[t]; ok {
-		return t, true
-	}
-	for other := range table {
-		if types.Identical(other, t) {
-			return other, true
-		}
-	}
-	return t, false
 }

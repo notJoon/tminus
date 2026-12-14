@@ -61,7 +61,7 @@ type declSlot struct {
 }
 
 type specBuilder struct {
-	*funcBuilder
+	irBuilder
 	specSelection
 	spec    *frontend.VerificationSpec
 	decls   map[string]declSlot
@@ -93,8 +93,8 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 	}
 
 	sb := &specBuilder{
+		irBuilder:     l.newIRBuilder(spec.ID, nil),
 		specSelection: selected,
-		funcBuilder:   l.newFuncBuilder(spec.ID, nil),
 		spec:          spec,
 		decls:         make(map[string]declSlot, len(spec.Decls)),
 		returns:       make(map[string]bool),
@@ -180,7 +180,7 @@ func (sb *specBuilder) initDecl(field, name string, tyID ir.TypeID) ir.Value {
 		valueTy = ptr.Elem
 	}
 	chosen := sb.allocValue(valueTy)
-	locID := sb.addSpecLocal(name, tyID)
+	locID := sb.addLocalDecl(name, tyID, nil)
 	sb.emit(ir.Choose{Origin: sb.specOrigin(field), Dst: chosen})
 	value := ir.Value{ID: chosen}
 	if isPtr {

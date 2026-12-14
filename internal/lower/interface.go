@@ -226,8 +226,27 @@ func (l *lowerer) lowerMethod(m *types.Func, index int, site ast.Node) (ir.Iface
 	return method, nil
 }
 
-func (fb *funcBuilder) equality(n ast.Node, op ir.Op, result ir.TypeID, a, b ir.Operand) (ir.Operand, error) {
-	left, right := fb.operandType(a), fb.operandType(b)
+func (tt *typeTable) canBox(got ir.TypeID, iface ir.InterfaceType) bool {
+	if iface.Open {
+		return true
+	}
+	candidates := []ir.TypeID{got}
+	if source, ok := tt.base(got).(ir.InterfaceType); ok {
+		if source.Open {
+			return false
+		}
+		candidates = source.Implementors
+	}
+	return len(candidates) > 0 && !slices.ContainsFunc(candidates, func(t ir.TypeID) bool { return !slices.Contains(iface.Implementors, t) })
+}
+
+func (tt *typeTable) canWiden(source, target ir.TypeID) bool {
+	iface, ok := tt.base(target).(ir.InterfaceType)
+	return ok && tt.canBox(source, iface) && types.AssignableTo(tt.goTypes[source], tt.goTypes[target])
+}
+
+func (b *irBuilder) equality(n ast.Node, op ir.Op, result ir.TypeID, a, bOp ir.Operand) (ir.Operand, error) {
+	left, right := b.operandType(a), b.operandType(bOp)
 	if isUntypedNil(a) {
 		return fb.emitEval(n, op, result, ir.Const{Type: right}, b), nil
 	}
@@ -254,10 +273,10 @@ func (fb *funcBuilder) equality(n ast.Node, op ir.Op, result ir.TypeID, a, b ir.
 	default:
 		return nil, fmt.Errorf("%s: unsupported interface payload comparison for %s", fb.l.pos(n), concrete)
 	}
-	match := fb.typeIs(n, a, right)
-	equal, err := fb.shortCircuit(n, match, false, func() (ir.Operand, error) {
-		payload := fb.assertedValue(n, a, right)
-		return fb.emitEval(n, ir.OpEq, result, payload, b), nil
+	match := b.typeIs(n, a, right)
+	equal, err := b.shortCircuit(n, match, false, func() (ir.Operand, error) {
+		payload := b.assertedValue(n, a, right)
+		return b.emitEval(n, ir.OpEq, result, payload, bOp), nil
 	})
 	if err == nil && op == ir.OpNe {
 		equal = fb.emitEval(n, ir.OpNot, result, equal)
@@ -265,35 +284,27 @@ func (fb *funcBuilder) equality(n ast.Node, op ir.Op, result ir.TypeID, a, b ir.
 	return equal, err
 }
 
-func (fb *funcBuilder) typeIs(n ast.Node, v ir.Operand, target ir.TypeID) ir.Operand {
-	if fb.interfaceWidening(v, target) {
-		return fb.emitEval(n, ir.OpNe, fb.l.boolType(), v, ir.Const{Type: fb.operandType(v)})
+func (b *irBuilder) typeIs(n ast.Node, v ir.Operand, target ir.TypeID) ir.Operand {
+	if b.l.types.canWiden(b.operandType(v), target) {
+		return b.emitEval(n, ir.OpNe, b.l.types.boolType(), v, ir.Const{Type: b.operandType(v)})
 	}
 	dst := fb.allocValue(fb.l.boolType())
 	fb.emit(ir.Eval{Origin: fb.at(n), Dst: dst, Op: ir.OpTypeIs, Type: target, Args: []ir.Operand{v}})
 	return ir.Value{ID: dst}
 }
 
-func (fb *funcBuilder) interfaceWidening(v ir.Operand, target ir.TypeID) bool {
-	iface, ok := fb.l.baseType(target).(ir.InterfaceType)
-	if !ok {
-		return false
+func (b *irBuilder) assertedValue(n ast.Node, v ir.Operand, target ir.TypeID) ir.Operand {
+	if b.l.types.canWiden(b.operandType(v), target) {
+		return b.emitEval(n, ir.OpConvert, target, v)
 	}
 	source := fb.operandType(v)
 	return fb.canBox(source, iface) && types.AssignableTo(fb.l.goTypes[source], fb.l.goTypes[target])
 }
 
-func (fb *funcBuilder) assertedValue(n ast.Node, v ir.Operand, target ir.TypeID) ir.Operand {
-	if fb.interfaceWidening(v, target) {
-		return fb.emitEval(n, ir.OpConvert, target, v)
-	}
-	return fb.emitEval(n, ir.OpTypeAssert, target, v)
-}
-
-func (fb *funcBuilder) checkAssertion(n ast.Node, v ir.Operand, target ir.TypeID) error {
-	source := fb.operandType(v)
-	iface := fb.l.baseType(source).(ir.InterfaceType)
-	if iface.Open || fb.interfaceWidening(v, target) || slices.Contains(iface.Implementors, target) {
+func (b *irBuilder) checkAssertion(n ast.Node, v ir.Operand, target ir.TypeID) error {
+	source := b.operandType(v)
+	iface := b.l.types.base(source).(ir.InterfaceType)
+	if iface.Open || b.l.types.canWiden(source, target) || slices.Contains(iface.Implementors, target) {
 		return nil
 	}
 	return fmt.Errorf("%s: assertion type %s outside implementors of %s", fb.l.pos(n), fb.l.goTypes[target], fb.l.goTypes[source])
@@ -321,8 +332,7 @@ func (fb *funcBuilder) assertion(e *ast.TypeAssertExpr, comma bool) ([]ir.Operan
 
 // dispatch builds an ordinary IR body so receiver adaptation, method contracts
 // and recursion cutoffs follow the static call path.
-func (fb *funcBuilder) dispatch(c *ast.CallExpr, sel *types.Selection) (ir.Callee, error) {
-	l := fb.l
+func (l *lowerer) dispatch(c *ast.CallExpr, sel *types.Selection) (ir.Callee, error) {
 	t := sel.Recv()
 	iface, err := l.lowerType(t)
 	if err != nil {
@@ -348,9 +358,9 @@ func (fb *funcBuilder) dispatch(c *ast.CallExpr, sel *types.Selection) (ir.Calle
 		callee.Func = id
 		return callee, nil
 	}
-	b := l.newFuncBuilder("$dispatch."+name, l.spanOf(c))
+	b := l.newIRBuilder("$dispatch."+name, l.spanOf(c))
 	param := func(ty ir.TypeID) ir.Operand {
-		loc := b.addSpecLocal("", ty)
+		loc := b.addLocalDecl("", ty, nil)
 		b.fn.Params = append(b.fn.Params, loc)
 		return b.load(c, ty, ir.Local{Local: loc})
 	}
@@ -427,11 +437,11 @@ func isUntypedNil(v ir.Operand) bool {
 	return ok && c.Type == untypedNil().Type
 }
 
-func (fb *funcBuilder) coerceAt(n ast.Node, v ir.Operand, target types.Type) (ir.Operand, error) {
-	return fb.coerceGo(func() ir.Origin { return fb.at(n) }, v, target)
+func (b *irBuilder) coerceAt(n ast.Node, v ir.Operand, target types.Type) (ir.Operand, error) {
+	return b.coerceGo(func() ir.Origin { return b.at(n) }, v, target)
 }
 
-func (fb *funcBuilder) coerceGo(origin func() ir.Origin, v ir.Operand, target types.Type) (ir.Operand, error) {
+func (b *irBuilder) coerceGo(origin func() ir.Origin, v ir.Operand, target types.Type) (ir.Operand, error) {
 	if target == nil || (!isUntypedNil(v) && !types.IsInterface(target)) {
 		return v, nil
 	}
