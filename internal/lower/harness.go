@@ -37,6 +37,26 @@ func intrinsic(f *types.Func) string {
 	return ""
 }
 
+func (fb *funcBuilder) harnessStatement(stmt ast.Stmt) (string, ast.Expr, error) {
+	expr, ok := stmt.(*ast.ExprStmt)
+	if !ok {
+		return "", nil, nil
+	}
+	call, ok := expr.X.(*ast.CallExpr)
+	if !ok {
+		return "", nil, nil
+	}
+	f, _ := calleeFunc(fb.l.pkg.Info, call.Fun)
+	name := intrinsic(f)
+	if name == "" {
+		return "", nil, nil
+	}
+	if len(call.Args) != 1 || !types.Identical(f.Type().(*types.Signature).Params().At(0).Type(), types.Typ[types.Bool]) {
+		return "", nil, fmt.Errorf("%s: %s requires one bool argument", fb.l.pos(call), name)
+	}
+	return name, call.Args[0], nil
+}
+
 func harnessScalar(t types.Type) bool {
 	b, ok := t.Underlying().(*types.Basic)
 	return ok && b.Info()&(types.IsInteger|types.IsBoolean|types.IsString) != 0
@@ -85,19 +105,9 @@ func (fb *funcBuilder) lowerHarness(decl *ast.FuncDecl) error {
 	fb.fn.Params = nil
 	started, claimed := false, false
 	for _, stmt := range decl.Body.List {
-		var kind string
-		var arg ast.Expr
-		if e, ok := stmt.(*ast.ExprStmt); ok {
-			if call, ok := e.X.(*ast.CallExpr); ok {
-				f, _ := calleeFunc(fb.l.pkg.Info, call.Fun)
-				kind = intrinsic(f)
-				if kind != "" {
-					if len(call.Args) != 1 || !types.Identical(f.Type().(*types.Signature).Params().At(0).Type(), types.Typ[types.Bool]) {
-						return fmt.Errorf("%s: %s requires one bool argument", fb.l.pos(call), kind)
-					}
-					arg = call.Args[0]
-				}
-			}
+		kind, arg, err := fb.harnessStatement(stmt)
+		if err != nil {
+			return err
 		}
 		switch kind {
 		case "Assume":

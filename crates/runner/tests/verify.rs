@@ -876,3 +876,55 @@ fn ir_drift_compares_the_reachable_program_across_reports() {
     assert!(run(true).0.get("ir_drift").is_none());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn safety_scan_reports_each_reachable_failure_and_keeps_unsupported_rows() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let report = std::env::temp_dir().join(format!("tminus-scan-{}.json", std::process::id()));
+    let run = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tminus"))
+            .current_dir(&root)
+            .args(["scan", "testdata/safety", "--json"])
+            .arg(&report)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let out = run(&[]);
+    assert_eq!(out.status.code(), Some(1));
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    let branch = row("Branch")["obligations"].as_array().unwrap();
+    assert_eq!(branch.len(), 2);
+    assert_eq!(branch[0]["kind"], "no_panic");
+    assert_eq!(branch[0]["model"]["input x"], "7");
+    assert_eq!(branch[1]["kind"], "div_zero");
+    assert_eq!(branch[1]["model"]["input x"], "0");
+    let read = &row("Cell.Read")["obligations"][0];
+    assert_eq!(read["model"]["input c"], "nil");
+    assert_eq!(read["path"], "testdata/safety/safety.go");
+    let alias = row("Aliases")["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["kind"] == "no_panic")
+        .unwrap();
+    assert_eq!(alias["model"]["*input a"], "4");
+    assert_eq!(alias["model"]["input a"], alias["model"]["input b"]);
+    assert_eq!(row("WithPremise")["verdict"], "unsat");
+    assert!(
+        row("Unsupported")["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unsupported symbolic input")
+    );
+    assert!(
+        row("Overlap")["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("same scalar element type")
+    );
+    assert!(run(&["--only", "WithPremise"]).status.success());
+    assert!(!run(&["--only", "Missing"]).status.success());
+    fs::remove_file(report).unwrap();
+}

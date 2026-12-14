@@ -37,6 +37,7 @@ type specSelection struct {
 
 // Selection lists source declarations and their required initializers in execution order.
 type Selection struct {
+	scanRoot        *types.Func
 	contractIDs     map[*types.Func]*ir.ContractID
 	contractTargets []string
 	methods         methodUses
@@ -226,7 +227,7 @@ func (s *selector) resolveOpaques(spec *frontend.VerificationSpec) (map[types.Ob
 		for i, name := range group.names {
 			f := resolveCall(s.pkg, name)
 			where := fmt.Sprintf("spec %s %s[%d]", spec.ID, group.field, i)
-			if f == nil || f.Pkg() != s.pkg.Pkg || name != localFuncName(f) || s.sel.nodes[f] == nil {
+			if f == nil || f.Pkg() != s.pkg.Pkg || name != LocalFuncName(f) || s.sel.nodes[f] == nil {
 				return nil, fmt.Errorf("%s: unknown opaque function %q", where, name)
 			}
 			if opaque[f] {
@@ -618,10 +619,11 @@ func callName(pkg *frontend.TypedPackage, f *types.Func) string {
 	if f.Pkg() != nil && f.Pkg() != pkg.Pkg {
 		return f.FullName()
 	}
-	return localFuncName(f)
+	return LocalFuncName(f)
 }
 
-func localFuncName(f *types.Func) string {
+// LocalFuncName returns the package-local function or receiver-qualified method name.
+func LocalFuncName(f *types.Func) string {
 	if r := f.Type().(*types.Signature).Recv(); r != nil {
 		t := r.Type()
 		if p, ok := t.(*types.Pointer); ok {

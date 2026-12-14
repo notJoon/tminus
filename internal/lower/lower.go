@@ -102,6 +102,11 @@ func lowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 	if err := l.types.finishInterfaces(); err != nil {
 		return nil, err
 	}
+	if f := selection.scanRoot; f != nil {
+		if err := l.addScanHarness(f, selection.nodes[f].(*ast.FuncDecl)); err != nil {
+			return nil, err
+		}
+	}
 	l.prog.Types = l.types.list
 	l.prog.TypeLabels = l.types.labels
 	return &l.prog, nil

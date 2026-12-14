@@ -491,7 +491,20 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	if f == nil {
 		return nil, fmt.Errorf("%s: unsupported call target", fb.l.pos(c))
 	}
-	if intrinsic(f) != "" || fb.l.roots[f] {
+	// A false premise in an ordinary call panics, as it does in Go.
+	if intrinsic(f) == "Assume" {
+		if len(c.Args) != 1 {
+			return nil, fmt.Errorf("%s: Assume requires one bool argument", fb.l.pos(c))
+		}
+		v, err := fb.evalExpr(c.Args[0])
+		if err != nil {
+			return nil, err
+		}
+		bad := fb.emitEval(c, ir.OpNot, fb.l.types.boolType(), v)
+		fb.emit(ir.Trap{Origin: fb.at(c), Kind: ir.TrapPanic, Cond: bad})
+		return nil, nil
+	}
+	if intrinsic(f) == "Assert" || fb.l.roots[f] {
 		return nil, fmt.Errorf("%s: %s can only be used as a harness entry point or top-level verification statement", fb.l.pos(c), f.FullName())
 	}
 	var recvSel *ast.SelectorExpr

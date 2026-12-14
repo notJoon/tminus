@@ -42,6 +42,9 @@ pub(crate) struct CreationContext<'a> {
 /// Role of a synthesized symbolic value, governing pointer, slice, and uninterpreted-result rules.
 pub(crate) enum Choice<'b> {
     Declaration,
+    Input {
+        root: bool,
+    },
     Payload,
     Component,
     AbstractResult,
@@ -112,6 +115,24 @@ impl<'a> Executor<'a> {
         choice: Choice<'_>,
         ctx: &CreationContext<'a>,
     ) -> Result<Val, VcError> {
+        let component = || {
+            if matches!(choice, Choice::Input { .. }) {
+                Choice::Input { root: false }
+            } else {
+                Choice::Component
+            }
+        };
+        if let Choice::Input { root } = choice {
+            match self.program.underlying(id)? {
+                Type::Bool
+                | Type::Int { .. }
+                | Type::String
+                | Type::Struct { .. }
+                | Type::Array { .. } => {}
+                Type::Pointer { .. } if root => {}
+                ty => return unsupported!("symbolic harness input {ty:?}"),
+            }
+        }
         let nested_ptr = matches!(choice, Choice::Payload)
             .then(|| nested_pointer_path(self.program, id))
             .transpose()?
@@ -171,15 +192,17 @@ impl<'a> Executor<'a> {
                 return Ok(Val::Struct(
                     fields
                         .iter()
-                        .map(|f| self.fresh_val(f.ty, Choice::Component, ctx))
+                        .map(|f| self.fresh_val(f.ty, component(), ctx))
                         .collect::<Result<_, _>>()?,
                 ));
             }
             Type::Pointer { .. } if matches!(choice, Choice::Declaration) => {
                 return unsupported!("symbolic pointer");
             }
-            Type::Pointer { elem } if matches!(choice, Choice::Payload) => {
-                let data = self.fresh_val(*elem, Choice::Component, ctx)?;
+            Type::Pointer { elem }
+                if matches!(choice, Choice::Payload | Choice::Input { root: true }) =>
+            {
+                let data = self.fresh_val(*elem, component(), ctx)?;
                 self.storage.alloc(*elem, data);
                 let mut ptr = self.terms.math_int(0);
                 for (j, obj) in self.storage.objects.iter().enumerate() {

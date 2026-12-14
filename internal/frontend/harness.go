@@ -10,24 +10,46 @@ import (
 	"unicode/utf8"
 )
 
-// LoadHarnesses uses the Go command's active build configuration to select
-// production and same-package harness files. Ordinary tests are independent.
-func LoadHarnesses(dir, only string) (*TypedPackage, []*ast.FuncDecl, error) {
+type packageFiles struct{ GoFiles, CgoFiles, TestGoFiles []string }
+
+func listPackageFiles(dir string) (*packageFiles, error) {
 	cmd := exec.Command("go", "list", "-mod=readonly", "-json=GoFiles,CgoFiles,TestGoFiles", ".")
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
 		if exit, ok := err.(*exec.ExitError); ok {
-			return nil, nil, fmt.Errorf("go list %s: %w: %s", dir, err, exit.Stderr)
+			return nil, fmt.Errorf("go list %s: %w: %s", dir, err, exit.Stderr)
 		}
-		return nil, nil, err
+		return nil, err
 	}
-	var files struct{ GoFiles, CgoFiles, TestGoFiles []string }
+	var files packageFiles
 	if err := json.Unmarshal(out, &files); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if len(files.CgoFiles) > 0 {
-		return nil, nil, fmt.Errorf("cgo package %s is unsupported", dir)
+		return nil, fmt.Errorf("cgo package %s is unsupported", dir)
+	}
+	return &files, nil
+}
+
+// LoadProduction loads only the production Go files selected by the active build.
+func LoadProduction(dir string) (*TypedPackage, error) {
+	files, err := listPackageFiles(dir)
+	if err != nil {
+		return nil, err
+	}
+	if len(files.GoFiles) == 0 {
+		return nil, fmt.Errorf("no production Go files in %s", dir)
+	}
+	return Load(dir, files.GoFiles)
+}
+
+// LoadHarnesses uses the Go command's active build configuration to select
+// production and same-package harness files. Ordinary tests are independent.
+func LoadHarnesses(dir, only string) (*TypedPackage, []*ast.FuncDecl, error) {
+	files, err := listPackageFiles(dir)
+	if err != nil {
+		return nil, nil, err
 	}
 	names := files.GoFiles
 	for _, name := range files.TestGoFiles {

@@ -448,18 +448,32 @@ impl<'a> Executor<'a> {
                     origin: frame.to_origin(origin),
                     call: None,
                 };
-                let val = self.choose_val(id, Choice::Declaration, &ctx)?;
+                let choice = if input.is_some() {
+                    Choice::Input { root: true }
+                } else {
+                    Choice::Declaration
+                };
+                let val = self.choose_val(id, choice, &ctx)?;
                 if let Some(name) = input {
-                    let Val::Scalar(term) = val else {
-                        return invalid_ir!("expected scalar harness input");
-                    };
-                    self.model_values.push(ModelValue {
-                        scope: crate::WitnessScope::Input,
-                        ty: id,
-                        name: format!("input {name}"),
-                        term,
-                        active,
-                    });
+                    let scope = crate::WitnessScope::Input;
+                    self.record_value(scope, &format!("input {name}"), "", active, id, &val)?;
+                    if let (Val::Ptr(ptr), Type::Pointer { elem }) =
+                        (&val, self.program.underlying(id)?)
+                    {
+                        let data = self.deref(*ptr, *elem)?;
+                        let zero = self.terms.math_int(0);
+                        let nil = self.terms.eq(*ptr, zero);
+                        let nonnil = self.terms.not(nil);
+                        let guard = self.terms.and(active, nonnil);
+                        self.record_value(
+                            scope,
+                            &format!("*input {name}"),
+                            "",
+                            guard,
+                            *elem,
+                            &data,
+                        )?;
+                    }
                 }
                 self.set_value(frame, *dst, val)
             }

@@ -213,6 +213,47 @@ pub fn run_with_model(
     }
 }
 
+/// Search the remaining obligations after each counterexample. Mutually
+/// exclusive failures require different models, within one function's budget.
+pub fn run_safety_scan(
+    query: &mut SmtQuery,
+    expected: Expect,
+    timeout: Duration,
+    program: Option<&vcgen::ir::Program>,
+) -> SolverOutcome {
+    let start = Instant::now();
+    let mut result = run_with_model(query, expected, timeout, program);
+    while result.verdict == Verdict::Sat && result.witness_error.is_none() {
+        query
+            .witnesses
+            .retain(|w| !result.models.contains_key(&w.obligation));
+        if query.witnesses.is_empty() {
+            break;
+        }
+        let remaining = timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            result.verdict = Verdict::Timeout;
+            break;
+        }
+        let holds = query
+            .witnesses
+            .iter()
+            .map(|w| query.probes[w.holds].as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        query.goal = format!("(assert (not (and {holds})))");
+        let next = run_with_model(query, expected, remaining, program);
+        if next.verdict == Verdict::Unsat {
+            break;
+        }
+        result.verdict = next.verdict;
+        result.witness_error = next.witness_error;
+        result.models.extend(next.models);
+    }
+    result.elapsed = start.elapsed();
+    result
+}
+
 /// Solves the full query. Unsat premises prove anything, so an unsat candidate with
 /// assumptions is rechecked without its goal, within the same budget.
 fn solve_query(

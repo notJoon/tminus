@@ -29,6 +29,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("tminus-lower", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	specPath := flags.String("spec", "", "path to .spec.json")
+	scan := flags.String("scan", "", "package directory to scan for safety violations")
 	harness := flags.String("harness", "", "package directory containing Go harnesses")
 	id := flags.String("spec-id", "", "select one verification spec")
 	keep := flags.Bool("keep-going", false, "record each spec independently")
@@ -38,6 +39,12 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return nil
 		}
 		return flagError{err}
+	}
+	if *scan != "" {
+		if *harness != "" || *specPath != "" || *keep || *out != "" || flags.NArg() != 0 {
+			return errors.New("usage: tminus-lower -scan <package directory> [-spec-id <function>]")
+		}
+		return scanPackage(*scan, *id, stdout)
 	}
 	if *harness != "" {
 		if *specPath != "" || *keep || *out != "" || flags.NArg() != 0 {

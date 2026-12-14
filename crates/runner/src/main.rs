@@ -16,46 +16,58 @@ use vcgen::ir::{Expect, Program};
 use vcgen::{ObligationId, ObligationKind, generate};
 
 #[derive(Parser)]
-#[command(version, about = "Verify specs and report counterexamples")]
+#[command(
+    subcommand_negates_reqs = true,
+    version,
+    about = "Verify specs and report counterexamples"
+)]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<CommandMode>,
     /// Verify Go harnesses in the given package directory
-    #[arg(long)]
+    #[arg(global = true, long)]
     harness: bool,
     /// Print raw solver values in counterexamples
-    #[arg(long)]
+    #[arg(global = true, long)]
     raw_model: bool,
     /// Verify only the spec with this ID
-    #[arg(long, value_name = "ID")]
+    #[arg(global = true, long, value_name = "ID")]
     only: Option<String>,
     /// Z3 timeout per spec in seconds
-    #[arg(long, value_name = "SECS", default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..))]
+    #[arg(global = true, long, value_name = "SECS", default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..))]
     timeout: u64,
     /// Also write the Markdown report to this file
-    #[arg(long, value_name = "FILE.md")]
+    #[arg(global = true, long, value_name = "FILE.md")]
     out: Option<PathBuf>,
     /// Compare per-spec IR hashes against a previous JSON report
-    #[arg(long, value_name = "REPORT.json")]
+    #[arg(global = true, long, value_name = "REPORT.json")]
     baseline: Option<PathBuf>,
     /// Write the JSON report to this file
-    #[arg(long, value_name = "FILE")]
+    #[arg(global = true, long, value_name = "FILE")]
     json: Option<PathBuf>,
     /// Spec files, directories of specs, or lowered JSON programs
     #[arg(required = true, value_name = "PATH")]
     paths: Vec<PathBuf>,
 }
 
+#[derive(clap::Subcommand)]
+enum CommandMode {
+    /// Check runtime safety of exported Go functions and methods
+    Scan { package: PathBuf },
+}
+
 fn is_spec(path: &Path) -> bool {
     path.as_os_str().as_encoded_bytes().ends_with(b".spec.json")
 }
 
-fn lower(path: &Path, harness: bool, only: Option<&str>) -> io::Result<std::process::Output> {
+fn lower(path: &Path, flag: &str, only: Option<&str>) -> io::Result<std::process::Output> {
     let invoke = |mut cmd: Command, path: &Path| {
-        if harness && let Some(id) = only {
+        if flag != "-spec"
+            && let Some(id) = only
+        {
             cmd.args(["-spec-id", id]);
         }
-        cmd.arg(if harness { "-harness" } else { "-spec" })
-            .arg(path)
-            .output()
+        cmd.arg(flag).arg(path).output()
     };
     if let Some(bin) = env::var_os("TMINUS_LOWER") {
         return invoke(Command::new(&bin), path).map_err(|err| {
@@ -160,37 +172,60 @@ impl Report {
         inputs
     }
 
-    fn load_program(
+    fn load_programs(
         &mut self,
         path: &Path,
+        scan: bool,
         harness: bool,
         only: Option<&str>,
-        hash_requested: bool,
-    ) -> Result<(Program, Option<serde_json::Value>), String> {
-        let raw = if harness || is_spec(path) {
-            let output = lower(path, harness, only).map_err(|e| {
+    ) -> Result<Vec<Vec<u8>>, String> {
+        let flag = if scan {
+            "-scan"
+        } else if harness {
+            "-harness"
+        } else {
+            "-spec"
+        };
+        if scan || harness || is_spec(path) {
+            let output = lower(path, flag, only).map_err(|e| {
                 self.missing_lower |= e.kind() == io::ErrorKind::NotFound;
                 e.to_string()
             })?;
             if !output.status.success() {
                 return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
             }
-            output.stdout
+            if !scan {
+                return Ok(vec![output.stdout]);
+            }
+            #[derive(serde::Deserialize)]
+            struct ScanRow {
+                id: String,
+                error: Option<String>,
+                program: Option<Box<serde_json::value::RawValue>>,
+            }
+            let mut programs = Vec::new();
+            for row in serde_json::Deserializer::from_slice(&output.stdout).into_iter::<ScanRow>() {
+                let row = row.map_err(|e| e.to_string())?;
+                if let Some(error) = row.error {
+                    self.input_error(row.id, error);
+                } else if let Some(program) = row.program {
+                    programs.push(program.get().as_bytes().to_vec());
+                } else {
+                    return Err(format!("missing scan result for {}", row.id));
+                }
+            }
+            if programs.is_empty() && self.rows.is_empty() {
+                return Err("scan produced no results".into());
+            }
+            Ok(programs)
         } else {
             if path.extension().is_none_or(|ext| ext != "json") {
                 return Err("expected a .spec.json file, a directory, or a .json program".into());
             }
-            fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?
-        };
-        let program = vcgen::parse_program(&raw).map_err(|e| e.to_string())?;
-        if program.specs.is_empty() {
-            return Err("program contains no specs".into());
+            fs::read(path)
+                .map(|p| vec![p])
+                .map_err(|e| format!("read {}: {e}", path.display()))
         }
-        let ir = hash_requested
-            .then(|| serde_json::from_slice(&raw))
-            .transpose()
-            .map_err(|e| e.to_string())?;
-        Ok((program, ir))
     }
 
     fn to_markdown(&self) -> String {
@@ -333,7 +368,14 @@ fn main() -> ExitCode {
         BTreeMap::new()
     };
     let mut report = Report::default();
-    let inputs = if cli.harness {
+    let scan = cli.command.is_some();
+    let inputs = if let Some(CommandMode::Scan { package }) = cli.command {
+        if cli.harness || !cli.paths.is_empty() {
+            eprintln!("scan takes one package directory");
+            return ExitCode::from(2);
+        }
+        vec![package]
+    } else if cli.harness {
         if cli.paths.len() != 1 || !cli.paths[0].is_dir() {
             eprintln!("--harness requires one package directory");
             return ExitCode::from(2);
@@ -349,55 +391,99 @@ fn main() -> ExitCode {
     let timeout = Duration::from_secs(cli.timeout);
     let mut ids = HashSet::new();
     for path in inputs {
-        let (program, ir) = match report.load_program(
-            &path,
-            cli.harness,
-            cli.only.as_deref(),
-            cli.json.is_some() || cli.baseline.is_some(),
-        ) {
-            Ok(program) => program,
+        let programs = match report.load_programs(&path, scan, cli.harness, cli.only.as_deref()) {
+            Ok(programs) => programs,
             Err(message) => {
                 report.input_error(path.display().to_string(), message);
                 continue;
             }
         };
-        for (index, spec) in program.specs.iter().enumerate() {
-            if cli.only.as_ref().is_some_and(|id| *id != spec.id) {
-                continue;
-            }
-            if !ids.insert(spec.id.clone()) {
-                report.input_error(
-                    spec.id.clone(),
-                    format!("{}: duplicate spec id {}", path.display(), spec.id),
-                );
-                continue;
-            }
-            let hash = match ir.as_ref().map(|ir| drift::ir_hash(ir, index)).transpose() {
-                Ok(hash) => hash,
-                Err(error) => {
-                    report.input_error(spec.id.clone(), error.into());
+        for raw in programs {
+            let program = match vcgen::parse_program(&raw) {
+                Ok(program) if !program.specs.is_empty() => program,
+                Ok(_) => {
+                    report.input_error(
+                        path.display().to_string(),
+                        "program contains no specs".into(),
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    report.input_error(path.display().to_string(), e.to_string());
                     continue;
                 }
             };
-            let mut row = verify_spec(&program, spec, timeout, cli.raw_model);
-            if let Some(current) = &hash
-                && let Some(previous) = baseline.get(&row.id)
-                && let Some(old) = &previous.ir_hash
-                && old != current
-            {
-                row.ir_drift = Some(IrDrift {
-                    previous_hash: old.clone(),
-                    previous_verdict: previous.verdict.clone(),
-                });
+            let ir = if cli.json.is_some() || cli.baseline.is_some() {
+                match serde_json::from_slice(&raw) {
+                    Ok(ir) => Some(ir),
+                    Err(e) => {
+                        report.input_error(path.display().to_string(), e.to_string());
+                        continue;
+                    }
+                }
+            } else {
+                None
+            };
+            for (index, spec) in program.specs.iter().enumerate() {
+                if cli.only.as_ref().is_some_and(|id| *id != spec.id) {
+                    continue;
+                }
+                if !ids.insert(spec.id.clone()) {
+                    report.input_error(
+                        spec.id.clone(),
+                        format!("{}: duplicate spec id {}", path.display(), spec.id),
+                    );
+                    continue;
+                }
+                let hash = match ir.as_ref().map(|ir| drift::ir_hash(ir, index)).transpose() {
+                    Ok(hash) => hash,
+                    Err(error) => {
+                        report.input_error(spec.id.clone(), error.into());
+                        continue;
+                    }
+                };
+                let mut row = verify_spec(&program, spec, timeout, cli.raw_model, scan);
+                if let Some(current) = &hash
+                    && let Some(previous) = baseline.get(&row.id)
+                    && let Some(old) = &previous.ir_hash
+                    && old != current
+                {
+                    row.ir_drift = Some(IrDrift {
+                        previous_hash: old.clone(),
+                        previous_verdict: previous.verdict.clone(),
+                    });
+                }
+                row.ir_hash = hash;
+                report.rows.push(row);
             }
-            row.ir_hash = hash;
-            report.rows.push(row);
         }
     }
     if let Some(id) = cli.only
         && ids.is_empty()
+        && (!scan || report.rows.is_empty())
     {
         report.input_error(id.clone(), format!("no spec matched {id}"));
+    }
+    if scan {
+        fn priority(ob: &ReportedObligation) -> u8 {
+            match &ob.model {
+                None => 2,
+                Some(model)
+                    if model
+                        .values()
+                        .all(|v| matches!(v.as_str(), "0" | "nil" | "false" | "\"\"")) =>
+                {
+                    1
+                }
+                Some(_) => 0,
+            }
+        }
+        for row in &mut report.rows {
+            row.obligations.sort_by_key(priority);
+        }
+        report
+            .rows
+            .sort_by_key(|r| r.obligations.first().map_or(2, priority));
     }
     let markdown = report.to_markdown();
     print!("{markdown}");
@@ -436,6 +522,7 @@ fn verify_spec(
     spec: &vcgen::ir::Spec,
     timeout: Duration,
     raw_model: bool,
+    scan: bool,
 ) -> SpecResult {
     let start = Instant::now();
     let expect = expect_label(spec.expect);
@@ -487,13 +574,22 @@ fn verify_spec(
                         message: e.to_string(),
                     })
                 }
-                Ok(query) => {
-                    let outcome = run_with_model(
-                        &query,
-                        spec.expect,
-                        timeout,
-                        (!raw_model).then_some(program),
-                    );
+                Ok(mut query) => {
+                    let outcome = if scan {
+                        runner::run_safety_scan(
+                            &mut query,
+                            spec.expect,
+                            timeout,
+                            (!raw_model).then_some(program),
+                        )
+                    } else {
+                        run_with_model(
+                            &query,
+                            spec.expect,
+                            timeout,
+                            (!raw_model).then_some(program),
+                        )
+                    };
                     result.verdict = verdict_label(&outcome.verdict);
                     if let Verdict::Error(reason) = outcome.verdict {
                         result.error = Some(BuildError {
@@ -506,9 +602,8 @@ fn verify_spec(
                             stage: "witness".into(),
                             message,
                         });
-                    } else {
-                        models = outcome.models;
                     }
+                    models = outcome.models;
                     included = outcome.obligations;
                 }
             }

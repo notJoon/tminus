@@ -42,6 +42,27 @@ informational. The verification result determines success. A new spec or an olde
 report without a hash establishes a first measurement when the new report is saved.
 
 
+## Safety scan
+
+Run `tminus scan ./pkg` on one Go package to check exported functions and methods
+with symbolic arguments. For example, `tminus scan ./testdata/quotient`
+reports division by zero at the division expression with `input d = 0`.
+Use `--only Function` or `--only Type.Method` to select one entry point.
+The usual timeout, JSON report and baseline options also apply.
+
+Each function gets its own safety harness. The solver searches for a witness
+for each reachable safety obligation within the function's timeout. The report
+places nonzero examples first and includes unsupported functions. Findings,
+incomplete checks and unsupported functions produce a nonzero exit status.
+
+Inputs can be modeled integers, booleans, strings, scalar arrays, structs made
+of these types, and pointers to these values. Pointers can be nil or share a
+modeled object. Multiple pointer inputs must point to the same scalar type.
+Slice, interface and nested pointer inputs currently produce a
+diagnostic. A leading `tm.Assume(d != 0)` in the target function restricts its
+scan inputs. Entry premises accept expressions over inputs without function
+calls or address-taking. At ordinary Go runtime a false premise panics.
+
 ## Features
 
 * Verify postcondition and runtime safety under specified preconditions.
