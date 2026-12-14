@@ -2,29 +2,45 @@
 
 A suite contains `specs`, each defining a sequence of steps and properties to verify. Predicates use SMT-LIB syntax.
 
+A `specs` entry can define one case directly or group cases in a nonempty `cases` array. Only `decls` and `steps` can be shared. Each child inherits those fields and supplies its own ID, predicates and options.
+
 ## Example
+
+Save this suite in the repository root. Both cases call `Wrapper(x)` and `External(x)` and check that their results agree. The second case leaves the imported identity function unconstrained, so the solver can produce a counterexample.
 
 ```json
 {
+  "package_dir": "testdata/boundaries",
   "specs": [
     {
-      "id": "Identity_boundaries",
-      "opaque": ["Hidden"],
-      "contracts": {
-        "Hidden": ["(= result0 arg0)"],
-        "example.org/dep.Identity": ["(= result0 arg0)"]
-      },
+      "decls": [{"name": "x", "type": "int"}],
       "steps": [
-        {"call": "Wrapper", "args": ["7"], "returns": ["a"]},
-        {"call": "External", "args": ["7"], "returns": ["b"]}
+        {"call": "Wrapper", "args": ["x"], "returns": ["a"]},
+        {"call": "External", "args": ["x"], "returns": ["b"]}
       ],
-      "postconditions": ["(= post_a post_b)"]
+      "cases": [
+        {
+          "id": "Identity_boundaries",
+          "opaque": ["Hidden"],
+          "contracts": {
+            "Hidden": ["(= result0 arg0)"],
+            "example.org/dep.Identity": ["(= result0 arg0)"]
+          },
+          "postconditions": ["(= post_a post_b)"],
+          "expect": "unsat"
+        },
+        {
+          "id": "Identity_without_import_contract",
+          "opaque": ["Hidden"],
+          "contracts": {"Hidden": ["(= result0 arg0)"]},
+          "postconditions": ["(= post_a post_b)"],
+          "expect": "sat"
+        }
+      ]
     }
   ]
 }
 ```
-
-This example assumes the functions from `testdata/boundaries`.
 
 ## Spec fields
 

@@ -14,6 +14,31 @@ func TestLoadSuiteSpecRejectsInvalidSuites(t *testing.T) {
 		wantSubstrs []string
 	}{
 		{
+			name:        "repeated_cases",
+			json:        `{"package_dir":".","specs":[{"cases":[{"id":"lost","postconditions":["false"]}],"cases":[{"id":"kept","postconditions":["true"]}]}]}`,
+			wantSubstrs: []string{"specs[0]: duplicate cases"},
+		},
+		{
+			name:        "missing_grouped_id",
+			json:        `{"package_dir":".","specs":[{"cases":[{"id":"first"},{}]},{"id":"last"}]}`,
+			wantSubstrs: []string{"specs[0].cases[1]: missing id"},
+		},
+		{
+			name:        "duplicate_id_after_group",
+			json:        `{"package_dir":".","specs":[{"cases":[{"id":"first"},{"id":"second"}]},{"id":"first"}]}`,
+			wantSubstrs: []string{`specs[1]: duplicate spec id "first"`},
+		},
+		{
+			name:        "override_shared_steps",
+			json:        `{"package_dir":".","specs":[{"steps":[],"cases":[{"id":"child","steps":null}]}]}`,
+			wantSubstrs: []string{"child", "override"},
+		},
+		{
+			name:        "group_preconditions",
+			json:        `{"package_dir":".","specs":[{"preconditions":["false"],"cases":[{"id":"child"}]}]}`,
+			wantSubstrs: []string{"preconditions"},
+		},
+		{
 			name:        "unknown_field",
 			json:        `{"suite_name":"x","package_dir":".","unknown_key":1}`,
 			wantSubstrs: []string{"unknown_key"},

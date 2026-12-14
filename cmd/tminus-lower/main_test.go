@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -19,6 +20,35 @@ func TestSpecID(t *testing.T) {
 	err = run([]string{"-spec", path, "-spec-id", "missing"}, io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "unknown spec id") {
 		t.Fatalf("missing spec: %v", err)
+	}
+}
+
+func TestGroupedCasesMatchExplicitIR(t *testing.T) {
+	dir := t.TempDir()
+	pkg, err := filepath.Abs("../../testdata/structs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	setup := `"decls":[{"name":"m","type":"*Links"},{"name":"a","type":"*Op"}],"steps":[{"call":"Link","args":["m","a","a"]}]`
+	first := `"id":"unreachable","preconditions":["false"],"postconditions":["false"]`
+	second := `"id":"aliased","observe":["m.A","m.B"],"postconditions":["(= post_m.A post_m.B)"]`
+	lower := func(entries string) string {
+		t.Helper()
+		path := filepath.Join(dir, "suite.json")
+		suite := fmt.Sprintf(`{"package_dir":%q,"specs":[%s]}`, pkg, entries)
+		if err := os.WriteFile(path, []byte(suite), 0644); err != nil {
+			t.Fatal(err)
+		}
+		var out strings.Builder
+		if err := run([]string{"-spec", path}, &out, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	explicit := fmt.Sprintf(`{%s,%s},{%s,%s}`, setup, first, setup, second)
+	grouped := fmt.Sprintf(`{%s,"cases":[{%s},{%s}]}`, setup, first, second)
+	if lower(explicit) != lower(grouped) {
+		t.Fatal("grouping cases changed checked IR")
 	}
 }
 

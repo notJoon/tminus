@@ -34,6 +34,61 @@ func LoadSuiteSpec(path string) (*SuiteSpec, error) {
 	return suite, nil
 }
 
+type casesPresent bool
+
+func (seen *casesPresent) UnmarshalJSON(_ []byte) error {
+	if *seen {
+		return errors.New("duplicate cases field")
+	}
+	*seen = true
+	return nil
+}
+
+func expandSpec(raw json.RawMessage, sourcePath string) ([]VerificationSpec, error) {
+	var entry struct {
+		Cases casesPresent `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &entry); err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if !entry.Cases {
+		var spec VerificationSpec
+		if err := dec.Decode(&spec); err != nil {
+			return nil, err
+		}
+		spec.sourcePath = sourcePath
+		return []VerificationSpec{spec}, nil
+	}
+	var group struct {
+		Decls []DeclSpec `json:"decls"`
+		Steps []CallStep `json:"steps"`
+		Cases []struct {
+			VerificationSpec
+			Decls json.RawMessage `json:"decls"`
+			Steps json.RawMessage `json:"steps"`
+		} `json:"cases"`
+	}
+	if err := dec.Decode(&group); err != nil {
+		return nil, err
+	}
+	if len(group.Cases) == 0 {
+		return nil, errors.New("cases must contain at least one case")
+	}
+	specs := make([]VerificationSpec, 0, len(group.Cases))
+	for i, child := range group.Cases {
+		if child.Decls != nil || child.Steps != nil {
+			return nil, fmt.Errorf("case %q cannot override decls or steps", child.ID)
+		}
+		spec := child.VerificationSpec
+		spec.sourcePath = fmt.Sprintf("%s.cases[%d]", sourcePath, i)
+		spec.Decls, spec.Steps = group.Decls, group.Steps
+		specs = append(specs, spec)
+	}
+	return specs, nil
+}
+
 // ReadSuiteSpec reads the suite and resolves package paths for per-spec validation.
 func ReadSuiteSpec(path string) (*SuiteSpec, error) {
 	raw, err := os.ReadFile(path)
@@ -44,11 +99,24 @@ func ReadSuiteSpec(path string) (*SuiteSpec, error) {
 	dec.DisallowUnknownFields()
 
 	var suite SuiteSpec
-	if err := dec.Decode(&suite); err != nil {
+	input := struct {
+		*SuiteSpec
+		Specs []json.RawMessage `json:"specs"`
+	}{SuiteSpec: &suite}
+	if err := dec.Decode(&input); err != nil {
 		return nil, fmt.Errorf("parse spec %s: %w", path, err)
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		return nil, fmt.Errorf("parse spec %s: trailing JSON content", path)
+	}
+
+	for i, raw := range input.Specs {
+		sourcePath := fmt.Sprintf("specs[%d]", i)
+		specs, err := expandSpec(raw, sourcePath)
+		if err != nil {
+			return nil, fmt.Errorf("parse spec %s: %s: %w", path, sourcePath, err)
+		}
+		suite.Specs = append(suite.Specs, specs...)
 	}
 
 	if strings.HasPrefix(suite.PackageDir, "${GOROOT}/") || suite.PackageDir == "${GOROOT}" {

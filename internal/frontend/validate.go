@@ -269,12 +269,17 @@ func ValidateSuiteIDs(suite *SuiteSpec) error {
 	}
 	seenIDs := make(map[string]bool, len(suite.Specs))
 	for i := range suite.Specs {
-		id := strings.TrimSpace(suite.Specs[i].ID)
+		spec := &suite.Specs[i]
+		path := spec.sourcePath
+		if path == "" {
+			path = fmt.Sprintf("specs[%d]", i)
+		}
+		id := strings.TrimSpace(spec.ID)
 		if id == "" {
-			return fmt.Errorf("specs[%d]: missing id", i)
+			return fmt.Errorf("%s: missing id", path)
 		}
 		if seenIDs[id] {
-			return fmt.Errorf("specs[%d]: duplicate spec id %q", i, id)
+			return fmt.Errorf("%s: duplicate spec id %q", path, id)
 		}
 		seenIDs[id] = true
 	}
