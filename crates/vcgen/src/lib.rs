@@ -9,7 +9,6 @@ macro_rules! id {
 }
 
 pub mod ir;
-pub mod state;
 pub mod term;
 
 mod exec;
@@ -26,6 +25,7 @@ id!(ObligationId, AssumptionId, RawId);
 /// Output of VC generation for one spec.
 #[derive(Debug)]
 pub struct VerificationConditions {
+mod state;
     /// Applied contracts, including predicates without a result-to-predicate witness edge.
     pub applied_contracts: std::collections::BTreeMap<ir::ContractId, Vec<(TermId, TermId)>>,
     pub model_values: Vec<ModelValue>,
@@ -97,9 +97,6 @@ pub struct Obligation {
 pub enum ObligationKind {
     Trap(TrapKind),
     LoopExhaustion,
-    /// Model capacity limits rather than Go panics.
-    AppendBound,
-    CopyBound,
     Postcondition,
 }
 

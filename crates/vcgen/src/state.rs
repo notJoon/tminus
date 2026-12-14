@@ -5,12 +5,9 @@ use std::collections::HashMap;
 use crate::ir::{FuncId, TypeId, ValueId};
 use crate::term::{SliceWindow, TermId};
 
-id!(MapId, HasherId);
-
-/// Symbolic value. Arrays and structs copy on assignment, everything else
-/// shares storage by ID.
+/// Symbolic value. Arrays and structs copy on assignment; pointers and interfaces share by ID.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Val {
+pub(crate) enum Val {
     Scalar(TermId),
     Array(TermId),
     Slice(SliceHeader),
@@ -32,7 +29,7 @@ pub enum Val {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct SliceHeader {
+pub(crate) struct SliceHeader {
     /// Object index and selection condition for each possible backing array.
     pub backing: Vec<(usize, TermId)>,
     pub window: SliceWindow,
@@ -40,7 +37,7 @@ pub struct SliceHeader {
 
 /// Per call locals, temporaries and path flags.
 #[derive(Clone, Debug)]
-pub struct Frame {
+pub(crate) struct Frame {
     pub func: FuncId,
     pub(crate) dispatch_span: Option<crate::ir::Span>,
     pub locals: Vec<Val>,
@@ -70,23 +67,19 @@ impl Frame {
 
 /// Heap tables. IDs are only appended, so sibling branches never reuse one.
 #[derive(Clone, Debug, Default)]
-pub struct Storage {
+pub(crate) struct Storage {
     pub objects: Vec<Object>,
-    pub(crate) field_objects: HashMap<(usize, usize), usize>,
-    pub buffers: Vec<Buffer>,
-    pub maps: Vec<MapState>,
-    pub hashers: Vec<HasherState>,
+    field_objects: HashMap<(usize, usize), usize>,
 }
 
-/// Heap object. Its type tag derives from `ty`.
 #[derive(Clone, Debug)]
-pub struct Object {
+pub(crate) struct Object {
     pub ty: TypeId,
     pub data: ObjectData,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum ObjectData {
+pub(crate) enum ObjectData {
     Owned(Val),
     Field { parent: usize, index: usize },
 }

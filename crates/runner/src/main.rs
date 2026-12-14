@@ -443,8 +443,6 @@ fn obligation_kind_label(kind: ObligationKind) -> &'static str {
     match kind {
         ObligationKind::Trap(trap) => trap.as_str(),
         ObligationKind::LoopExhaustion => "loop_exhaustion",
-        ObligationKind::AppendBound => "append_bound",
-        ObligationKind::CopyBound => "copy_bound",
         ObligationKind::Postcondition => "postcondition",
     }
 }

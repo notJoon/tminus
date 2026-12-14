@@ -32,8 +32,8 @@ pub struct Program {
     pub type_labels: BTreeMap<TypeId, String>,
     #[serde(deserialize_with = "null_as_empty")]
     pub funcs: Vec<Func>,
-    #[serde(deserialize_with = "null_as_empty")]
-    pub globals: Vec<GlobalDecl>,
+    #[serde(with = "ne")]
+    pub globals: Vec<serde::de::IgnoredAny>,
     pub global_init: FuncId,
     #[serde(deserialize_with = "null_as_empty")]
     pub init_funcs: Vec<FuncId>,
@@ -87,11 +87,9 @@ pub struct Spec {
     #[serde(default)]
     pub allow_panic: bool,
     pub id: String,
-    pub description: String,
     pub harness: FuncId,
     pub expect: Expect,
     pub check_safety: bool,
-    pub skip_init: bool,
     pub loop_fuel: u32,
     #[serde(deserialize_with = "null_as_empty")]
     pub func_loop_fuel: BTreeMap<FuncId, u32>,
@@ -111,15 +109,6 @@ pub enum Expect {
 #[derive(Debug, Deserialize)]
 pub struct RawDef {
     pub text: String,
-    pub spec: SpecPath,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct GlobalDecl {
-    pub name: String,
-    #[serde(rename = "type")]
-    pub ty: TypeId,
-    pub span: Span,
 }
 
 #[derive(Debug, Deserialize)]
@@ -164,8 +153,6 @@ pub enum Type {
     Named {
         name: String,
         underlying: TypeId,
-        #[serde(deserialize_with = "null_as_empty")]
-        methods: Vec<FuncId>,
     },
     External {
         name: String,
@@ -182,8 +169,7 @@ pub struct Field {
 #[derive(Debug, Deserialize)]
 pub struct IfaceMethod {
     pub index: usize,
-    pub name: String,
-    #[serde(deserialize_with = "null_as_empty")]
+    #[serde(with = "ne")]
     pub params: Vec<TypeId>,
     #[serde(deserialize_with = "null_as_empty")]
     pub results: Vec<TypeId>,
@@ -193,8 +179,7 @@ pub struct IfaceMethod {
 pub struct Func {
     pub contract: Option<ContractId>,
     pub name: String,
-    pub recv: Option<Receiver>,
-    #[serde(deserialize_with = "null_as_empty")]
+    #[serde(with = "ne")]
     pub params: Vec<LocalId>,
     #[serde(deserialize_with = "null_as_empty")]
     pub results: Vec<TypeId>,
@@ -205,15 +190,16 @@ pub struct Func {
     pub labels: u32,
     #[serde(deserialize_with = "null_as_empty")]
     pub body: Block,
-    pub span: Option<Span>,
-    pub hash: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct Receiver {
-    #[serde(rename = "type")]
-    pub ty: TypeId,
-    pub ptr: bool,
+impl Func {
+    pub(crate) fn value_ty(&self, id: ValueId) -> Result<TypeId, VcError> {
+        at(&self.values, id.0, "ValueId").copied()
+    }
+
+    pub(crate) fn local(&self, id: LocalId) -> Result<&LocalDecl, VcError> {
+        at(&self.locals, id.0, "LocalId")
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -221,7 +207,6 @@ pub struct LocalDecl {
     pub name: String,
     #[serde(rename = "type")]
     pub ty: TypeId,
-    pub span: Option<Span>,
 }
 
 pub type Block = Vec<Stmt>;
