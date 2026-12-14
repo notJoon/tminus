@@ -42,7 +42,7 @@ impl indexmap::Equivalent<Term> for (&TermOp, &Ty, &[TermId]) {
     }
 }
 
-/// Go level types. The encoder picks Int, BitVec or Array sorts.
+/// Symbolic term types lowered to SMT `Int`, `Bool`, `Array`, or uninterpreted sorts.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
     Str,
@@ -113,11 +113,12 @@ pub enum TermOp {
     SliceView(SliceWindow),
     Select,
     Store,
-    /// Uninterpreted function such as sha256_* or b32_byte.
+    /// Uninterpreted function application, e.g. `$opaque.*` for `opaque_function` calls.
     Apply(String),
     Raw(RawId),
 }
 
+/// Owns the interned `TermTable` (pinning `TRUE` at 0 and `FALSE` at 1) and constant-folding smart constructors.
 pub(crate) struct Terms {
     pub table: TermTable,
     choose_count: u32,
@@ -324,6 +325,7 @@ impl Terms {
         }
     }
 
+    /// Lowers an IR `Op` into canonical `TermOp`s, eliding no-op widenings and folding constants.
     pub fn eval_op(
         &mut self,
         op: Op,

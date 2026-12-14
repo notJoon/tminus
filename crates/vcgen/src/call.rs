@@ -22,6 +22,7 @@ pub(crate) enum ActiveCall {
 }
 
 impl<'a> Executor<'a> {
+    /// Dispatches `copy`, `math/bits` intrinsics, abstract/cutoff boundaries, or inlined function calls.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn exec_call(
         &mut self,
@@ -192,6 +193,7 @@ impl<'a> Executor<'a> {
         Ok(n)
     }
 
+    /// Writes call results to `dsts`, muxing zero values on panicking `allow_panic` harness paths.
     fn bind_results(
         &mut self,
         frame: &mut Frame,
@@ -221,6 +223,7 @@ impl<'a> Executor<'a> {
         Ok(())
     }
 
+    /// Models a non-inlined call via fresh/uninterpreted results, call assumptions, and contract predicates.
     fn abstract_call(
         &mut self,
         frame: &mut Frame,
@@ -367,6 +370,7 @@ impl<'a> Executor<'a> {
         }
     }
 
+    /// Encodes `math/bits` 32/64-bit intrinsics and their safety traps over `MathInt`.
     fn bits(
         &mut self,
         name: &str,

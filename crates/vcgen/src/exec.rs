@@ -20,7 +20,7 @@ use crate::{
 pub(crate) const MAX_INLINE_DEPTH: usize = 12;
 
 /// Generates verification conditions by symbolically executing the harness of `spec`.
-/// Call [`crate::validate`] once after deserializing a program.
+/// Call [`crate::validate()`] once after deserializing a program.
 pub fn generate(program: &Program, spec: &Spec) -> Result<VerificationConditions, VcError> {
     const EXECUTION_STACK_BYTES: usize = 512 * 1024 * 1024;
     std::thread::scope(|scope| {
@@ -103,6 +103,7 @@ fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationCondi
     })
 }
 
+/// Mutable symbolic execution state for a single spec harness.
 pub(crate) struct Executor<'a> {
     pub program: &'a Program,
     pub spec: &'a Spec,
@@ -649,6 +650,7 @@ impl<'a> Executor<'a> {
         Ok((id, *elem))
     }
 
+    /// Resolves a concrete or symbolic pointer ID into matching `(object_index, guard)` pairs.
     fn object_candidates(
         &mut self,
         id: TermId,
@@ -872,6 +874,7 @@ impl<'a> Executor<'a> {
     }
 }
 
+/// Conservative static check for whether control can reach the end of `block` without returning or panicking.
 fn falls_through(block: &[Stmt], mut live: bool, jumps: &mut HashSet<LabelId>) -> bool {
     for stmt in block {
         match stmt {

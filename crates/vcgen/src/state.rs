@@ -23,6 +23,7 @@ pub(crate) enum Val {
 }
 
 impl Val {
+    /// Selects between `y` and `n` under branch condition `c`; rejects distinct slices on symbolic branches.
     pub fn mux(terms: &mut Terms, c: TermId, y: &Self, n: &Self) -> Result<Self, VcError> {
         Ok(match (y, n) {
             (Self::Iface { tag: a, payload: b }, Self::Iface { tag: x, payload: z }) => {
@@ -79,6 +80,7 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
+    /// Builds a call frame and pre-allocates heap slots for address-taken locals.
     pub fn new(
         func_id: FuncId,
         func: &Func,
@@ -107,6 +109,7 @@ impl Frame {
         })
     }
 
+    /// Path condition gated by the absence of `return`, `panic`, `break`, `continue`, or pending `jump`s.
     pub fn active(&self, terms: &mut Terms) -> TermId {
         let mut stopped = terms.or(self.returned, self.panicked);
         stopped = terms.or(stopped, self.broke);
@@ -134,6 +137,7 @@ impl Frame {
         }
     }
 
+    /// Merges `then`-branch frame `yes` into `else`-branch `self` under condition `c`.
     pub fn merge(&mut self, yes: Self, c: TermId, terms: &mut Terms) -> Result<(), VcError> {
         for (y, n) in yes.locals.iter().zip(&mut self.locals) {
             *n = Val::mux(terms, c, y, n)?;
@@ -231,6 +235,7 @@ impl Storage {
         self.objects.len() - 1
     }
 
+    /// Returns a stable heap object ID for an addressed struct field `(parent, field)`.
     pub fn field_object(
         &mut self,
         program: &Program,
@@ -287,6 +292,7 @@ impl Storage {
         }
     }
 
+    /// Merges pre-existing `Owned` heap objects modified across an `If` branch while keeping newly allocated IDs.
     pub fn merge_objects(
         &mut self,
         then_objects: &[Object],

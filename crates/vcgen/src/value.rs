@@ -10,6 +10,7 @@ use crate::state::{Frame, SliceHeader, Val};
 use crate::term::{FALSE, SliceWindow, TermId, TermOp, Ty, int_range};
 use crate::{Assumption, CallAssumption, CallTarget, ModelValue, Origin, VcError};
 
+/// Abstraction boundary kind for a non-inlined call.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallMode {
     Opaque,
@@ -31,12 +32,14 @@ impl CallMode {
     }
 }
 
+/// Source/call attribution carried into symbolic value and deferred interface payload synthesis.
 #[derive(Clone)]
 pub(crate) struct CreationContext<'a> {
     pub origin: Origin,
     pub call: Option<(CallMode, &'a str)>,
 }
 
+/// Role of a synthesized symbolic value, governing pointer, slice, and uninterpreted-result rules.
 pub(crate) enum Choice<'b> {
     Declaration,
     Payload,
@@ -48,6 +51,7 @@ pub(crate) enum Choice<'b> {
     },
 }
 
+/// Boxed interface payload slot; symbolic boxes set `creation` to materialize per-type payloads on demand.
 pub(crate) struct IfaceBox<'a> {
     pub values: HashMap<TypeId, Val>,
     pub creation: Option<CreationContext<'a>>,
@@ -79,6 +83,7 @@ fn nested_pointer_path(program: &Program, id: TypeId) -> Result<Option<String>, 
 }
 
 impl<'a> Executor<'a> {
+    /// Synthesizes a symbolic value for `id`, attributing unsupported types to `ctx.call` when present.
     pub(crate) fn choose_val(
         &mut self,
         id: TypeId,
@@ -241,6 +246,7 @@ impl<'a> Executor<'a> {
         })
     }
 
+    /// Wraps `var_tid` in `Val` and records fixed-width integer range assumptions (per element for arrays).
     pub(crate) fn domain_value(
         &mut self,
         id: TypeId,
@@ -376,6 +382,7 @@ impl<'a> Executor<'a> {
         Ok(self.terms.const_array(zero))
     }
 
+    /// Projects an operand into the `TermId` bound inside a `Raw` or contract predicate.
     pub(crate) fn binding(
         &mut self,
         frame: &Frame,

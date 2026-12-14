@@ -11,6 +11,7 @@ use vcgen::term::{TermId, TermOp};
 use crate::encode::{TermEncoder, nary};
 use crate::{EncodeError, Witness, WitnessValue};
 
+/// Deduplicates `(expr, sort)` pairs into 0-based `$witness.N` probe indices.
 #[derive(Default)]
 struct Probes(IndexSet<(String, String)>);
 
@@ -26,6 +27,7 @@ impl Probes {
 }
 
 impl TermEncoder<'_> {
+    /// Collects reachable bindings and model values per obligation, emitting probe defs and the negated goal.
     pub(crate) fn build_witnesses(
         &mut self,
         obligations: &[(ObligationId, String)],

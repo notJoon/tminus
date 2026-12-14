@@ -50,6 +50,7 @@ impl Program {
         at(&self.types, id.0, "TypeId")
     }
 
+    /// Unwraps a `Type::Named` wrapper to its concrete or interface representation.
     pub(crate) fn underlying(&self, id: TypeId) -> Result<&Type, VcError> {
         match self.ty(id)? {
             Type::Named { underlying, .. } => self.ty(*underlying),
@@ -65,6 +66,7 @@ impl Program {
         at(&self.contract_targets, id.0, "ContractId").map(String::as_str)
     }
 
+    /// Human-readable Go type name for diagnostics and closed-interface reports.
     pub(crate) fn type_label(&self, id: TypeId) -> String {
         if let Some(label) = self.type_labels.get(&id) {
             return label.clone();
@@ -75,6 +77,7 @@ impl Program {
         }
     }
 
+    /// Lowers a scalar or 1D scalar-array IR type into its symbolic `term::Ty`.
     pub(crate) fn term_ty(&self, id: TypeId) -> Result<Ty, VcError> {
         match self.underlying(id)? {
             Type::Array { elem, .. } => {
@@ -290,6 +293,7 @@ macro_rules! stmts {
         }
 
         impl Stmt {
+            /// Wire `kind` tag of this statement.
             pub(crate) fn name(&self) -> &'static str {
                 match self {
                     $(Self::$variant { .. } => $wire,)+

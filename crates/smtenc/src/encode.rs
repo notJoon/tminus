@@ -74,6 +74,7 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
     })
 }
 
+/// Tracks `$term_`, `$lit_`, and `$witness.` symbols so generated solver names never collide.
 pub(crate) struct NameGen(HashSet<String>);
 
 impl NameGen {
@@ -115,6 +116,7 @@ impl NameGen {
     }
 }
 
+/// Harness-wide `define-fun` binding shared across `Raw` predicates.
 #[derive(Clone, Copy)]
 pub(crate) struct RawBinding {
     pub term: TermId,
@@ -122,6 +124,7 @@ pub(crate) struct RawBinding {
     pub ty: Option<TypeId>,
 }
 
+/// Postorder `Term` DAG encoder with dense `TermId`-indexed memoization and shared `$term_` defs.
 pub(crate) struct TermEncoder<'a> {
     pub vc: &'a VerificationConditions,
     pub names: NameGen,
@@ -174,6 +177,7 @@ impl<'a> TermEncoder<'a> {
         self.uses.get(id.0 as usize).copied().unwrap_or(0)
     }
 
+    /// Borrows `N` child expressions already encoded by the postorder traversal.
     pub(crate) fn fixed<const N: usize>(&self, args: &[TermId]) -> Result<[&str; N], EncodeError> {
         let slice: &[TermId; N] = args.try_into().map_err(|_| {
             EncodeError::InvalidVc(format!("expected {N} term arguments, got {}", args.len()))
@@ -192,6 +196,7 @@ impl<'a> TermEncoder<'a> {
         Ok(format!("({sym} {})", self.many(args).join(" ")))
     }
 
+    /// Maps `ty` to its SMT-LIB2 sort and records any uninterpreted sort declaration.
     pub(crate) fn sort_of(&mut self, ty: &Ty) -> Result<String, EncodeError> {
         match ty {
             Ty::Sort(name) if is_valid_smt_ident(name) => {

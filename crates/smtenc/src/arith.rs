@@ -42,6 +42,7 @@ pub(crate) fn wrap_for_type(expr: String, ty: &Ty) -> Result<String, EncodeError
     }
 }
 
+/// Wraps `expr` into the unsigned `[0, 2^bits)` or two's-complement `[-2^(bits-1), 2^(bits-1))` range.
 pub(crate) fn wrap_int(expr: &str, bits: u16, signed: bool) -> Result<String, EncodeError> {
     let (modulus, half) = int_range(bits)?;
     Ok(if signed {
@@ -51,6 +52,7 @@ pub(crate) fn wrap_int(expr: &str, bits: u16, signed: bool) -> Result<String, En
     })
 }
 
+/// Fallback bit-vector round-trip (`int2bv` -> op -> `bv2nat`) when no algebraic `Int` rule applies.
 fn word_bit_op(
     op: &TermOp,
     a: &str,
@@ -151,6 +153,7 @@ impl TermEncoder<'_> {
         word_bit_op(&term.op, a, b, bits, signed)
     }
 
+    /// Rewrites disjoint `|` (e.g. `(h << k) | (l >> (w - k))` or range-guarded `(h << k) | (x - base)`) as `+`.
     fn shifted_digit_or(&self, term: &Term) -> Result<Option<String>, EncodeError> {
         let (&[a, b], &Ty::Int { bits, signed }) = (term.args.as_slice(), &term.ty) else {
             return Ok(None);
@@ -191,6 +194,7 @@ impl TermEncoder<'_> {
         Ok(None)
     }
 
+    /// Rewrites `x & (2^k - 1)` into `(mod x 2^k)` without `int2bv`.
     fn constant_mask(&self, term: &Term) -> Result<Option<String>, EncodeError> {
         let (&[lhs, rhs], &Ty::Int { bits, signed }) = (term.args.as_slice(), &term.ty) else {
             return Ok(None);
@@ -246,6 +250,7 @@ impl TermEncoder<'_> {
         }))
     }
 
+    /// Rewrites constant-count shifts into `* 2^k` / `div 2^k` (or `high_bit` projection for `x >> (w - 1)`).
     fn constant_shift(&self, term: &Term) -> Result<Option<String>, EncodeError> {
         let (&[lhs, rhs], &Ty::Int { bits, signed }) = (term.args.as_slice(), &term.ty) else {
             return Ok(None);
