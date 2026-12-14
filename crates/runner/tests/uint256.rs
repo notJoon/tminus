@@ -38,7 +38,6 @@ fn verifies_uint_not_and_matches_source_obligations() {
         let query = encode(
             &vc,
             EncoderConfig {
-                use_bounds: false,
                 check_safety: spec.check_safety,
             },
         )

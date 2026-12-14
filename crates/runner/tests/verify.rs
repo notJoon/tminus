@@ -739,7 +739,6 @@ fn model_probes_are_looked_up_by_declaration() {
     let mut query = smtenc::encode(
         &vc,
         smtenc::EncoderConfig {
-            use_bounds: false,
             check_safety: spec.check_safety,
         },
     )

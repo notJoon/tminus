@@ -378,7 +378,6 @@ fn verify_spec(
             }
             result.conditional = !result.assumptions.is_empty();
             let cfg = EncoderConfig {
-                use_bounds: false,
                 check_safety: spec.check_safety,
             };
             let mut models = std::collections::BTreeMap::new();

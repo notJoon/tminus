@@ -49,14 +49,7 @@ fn check_verdicts(suite: &str, count: usize) {
                     .obligations
                     .retain(|o| o.kind == ObligationKind::Trap(kind));
                 assert_eq!(single.obligations.len(), 1);
-                let query = encode(
-                    &single,
-                    EncoderConfig {
-                        use_bounds: false,
-                        check_safety: true,
-                    },
-                )
-                .unwrap();
+                let query = encode(&single, EncoderConfig { check_safety: true }).unwrap();
                 assert_eq!(
                     run(&query, s.expect, Duration::from_secs(5)).verdict,
                     want,
@@ -96,7 +89,6 @@ fn check_verdicts(suite: &str, count: usize) {
         let query = encode(
             &vc,
             EncoderConfig {
-                use_bounds: false,
                 check_safety: s.check_safety,
             },
         )

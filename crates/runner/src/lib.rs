@@ -340,10 +340,7 @@ mod tests {
                 witnesses: vec![],
                 probes: vec![],
                 raws: vec![],
-                config: EncoderConfig {
-                    use_bounds: false,
-                    check_safety: true,
-                },
+                config: EncoderConfig { check_safety: true },
             };
             assert_eq!(run(&query, Expect::Unsat, TEST_TIMEOUT).verdict, verdict);
         }
@@ -476,10 +473,7 @@ mod tests {
             goal: "(assert (not (= x x)))".into(),
             assumptions: vec![AssumptionId(1)],
             raws: vec![RawId(0)],
-            config: EncoderConfig {
-                use_bounds: true,
-                check_safety: true,
-            },
+            config: EncoderConfig { check_safety: true },
         };
         let outcome = run(&ok_query, Expect::Unsat, TEST_TIMEOUT);
         assert_eq!(outcome.verdict, Verdict::Unsat);
@@ -525,10 +519,7 @@ mod tests {
             goal: "(assert (> x 0))".into(),
             assumptions: vec![],
             raws: vec![],
-            config: EncoderConfig {
-                use_bounds: false,
-                check_safety: true,
-            },
+            config: EncoderConfig { check_safety: true },
         };
         let restricted = run(&restricted_query, Expect::Sat, TEST_TIMEOUT);
         assert!(!restricted.raw_smt);
