@@ -21,7 +21,7 @@ Add Cargo’s bin directory (normally `~/.cargo/bin`) to your PATH. Go imports u
 tminus [--only <ID>] [--timeout <SECS>] [--out <FILE.md>] [--json <FILE>] <PATH>...
 ```
 
-* `PATH` accepts spec files, directories searched recursively for specs, or lowered JSON programs.
+* `PATH` accepts spec files or directories searched recursively for specs.
 * `--only <ID>` verifies one spec by ID.
 * `--timeout <SECS>` sets the per-spec Z3 timeout (default 60).
 * `--out <FILE.md>` saves the Markdown printed to stdout.
@@ -29,9 +29,9 @@ tminus [--only <ID>] [--timeout <SECS>] [--out <FILE.md>] [--json <FILE>] <PATH>
 * `--baseline <FILE>` compares matching spec IDs against a previous JSON report.
 
 ```sh
-tminus --harness ./testdata/structs --json before.json
+tminus test ./testdata/structs --json before.json
 # After editing the package, compare against the saved run.
-tminus --harness ./testdata/structs --baseline before.json --json after.json
+tminus test ./testdata/structs --baseline before.json --json after.json
 ```
 
 The SHA-256 digest covers the harness, reachable lowered functions and types,
@@ -102,10 +102,10 @@ Run the package tests to type-check the harness, and tminus to verify it.
 
 ```sh
 go test ./testdata/quotient
-tminus --harness ./testdata/quotient --only VerifyQuotient
+tminus test ./testdata/quotient --only VerifyQuotient
 ```
 
-Omit `--only` to run every harness in one package. Each expects `unsat`.
+Omit `--only` to run the harnesses and JSON specs in that directory. Each Go harness expects `unsat`.
 A counterexample, contradictory premises, or a verification error fails the
 command. The Quotient package includes deliberately failing examples.
 

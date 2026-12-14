@@ -24,9 +24,6 @@ use vcgen::{ObligationId, ObligationKind, generate};
 struct Cli {
     #[command(subcommand)]
     command: Option<CommandMode>,
-    /// Verify Go harnesses in the given package directory
-    #[arg(global = true, long)]
-    harness: bool,
     /// Print raw solver values in counterexamples
     #[arg(global = true, long)]
     raw_model: bool,
@@ -45,7 +42,7 @@ struct Cli {
     /// Write the JSON report to this file
     #[arg(global = true, long, value_name = "FILE")]
     json: Option<PathBuf>,
-    /// Spec files, directories of specs, or lowered JSON programs
+    /// Spec files or directories of specs
     #[arg(required = true, value_name = "PATH")]
     paths: Vec<PathBuf>,
 }
@@ -401,8 +398,8 @@ fn main() -> ExitCode {
     let mut report = Report::default();
     let scan = matches!(cli.command, Some(CommandMode::Scan { .. }));
     let discover = matches!(cli.command, Some(CommandMode::Test { .. }));
-    if cli.command.is_some() && (cli.harness || !cli.paths.is_empty()) {
-        eprintln!("subcommands take a package path and cannot be combined with --harness");
+    if cli.command.is_some() && !cli.paths.is_empty() {
+        eprintln!("pass the package path after the subcommand");
         return ExitCode::from(2);
     }
     let inputs = match cli.command {
@@ -421,13 +418,6 @@ fn main() -> ExitCode {
             }
         }
         Some(CommandMode::Scan { package }) => vec![package],
-        None if cli.harness => {
-            if cli.paths.len() != 1 || !cli.paths[0].is_dir() {
-                eprintln!("--harness requires one package directory");
-                return ExitCode::from(2);
-            }
-            cli.paths
-        }
         None => report.collect_inputs(cli.paths),
     };
     if inputs.is_empty() && report.rows.is_empty() {
@@ -439,7 +429,7 @@ fn main() -> ExitCode {
     for path in inputs {
         let mode = if scan {
             LowerMode::Scan
-        } else if cli.harness || (discover && path.is_dir()) {
+        } else if discover && path.is_dir() {
             LowerMode::Harness
         } else {
             LowerMode::Spec

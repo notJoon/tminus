@@ -809,7 +809,7 @@ fn go_harness_verdicts_and_witnesses() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_tminus"))
-            .arg("--harness")
+            .arg("test")
             .args(args)
             .current_dir(&root)
             .output()
@@ -830,15 +830,6 @@ fn go_harness_verdicts_and_witnesses() {
     ] {
         assert!(report.contains(expected), "{report}");
     }
-    assert!(
-        Command::new(env!("CARGO_BIN_EXE_tminus"))
-            .current_dir(&root)
-            .args(["test", "testdata/quotient", "--only", "VerifyQuotient"])
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
     assert!(
         run(&["testdata/structs", "--only", "VerifySetTwice"])
             .status
