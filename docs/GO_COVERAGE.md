@@ -49,3 +49,33 @@ switch fallthrough. One other declaration already stopped at slicing.
 Supporting keyed struct literals and taking their address brings the total to
 25 of 70 (35.7%). All nine declarations previously blocked on the address of
 a composite literal now lower.
+
+## Safety scan timing
+
+A separate local measurement uses repository fixtures with modeled inputs and
+known safety outcomes. Build the release runner and the Go lowerer, then run
+each command three times. The JSON report is written even when findings or
+unsupported functions give the scan a nonzero exit status.
+
+```sh
+cargo build --release --locked --bin tminus
+go build -o target/tminus-lower ./cmd/tminus-lower
+export TMINUS_LOWER="$PWD/target/tminus-lower"
+for pkg in structs callsbits safety; do
+  for run in 1 2 3; do
+    time target/release/tminus scan --timeout 5 --json "/tmp/$pkg-$run.json" "testdata/$pkg"
+  done
+done
+```
+
+| Package | Median wall time | Reported obligations | SAT | UNSAT | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| structs | 50 ms | 20 | 5 | 11 | 5 |
+| callsbits | 18 ms | 4 | 0 | 6 | 1 |
+| safety | 91 ms | 8 | 4 | 1 | 2 |
+
+On darwin/arm64 with a warm Go build cache, all three runs completed without a
+solver timeout. The highest reported time for an individual function was 34 ms.
+The eight error rows are excluded from the SAT and UNSAT counts. These small
+fixtures give no performance reason to change the solver encoding. The known
+`block.insert` timeout remains outside this measurement.
