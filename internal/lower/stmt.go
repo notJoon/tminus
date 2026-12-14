@@ -160,7 +160,7 @@ func (fb *funcBuilder) lowerAssign(s *ast.AssignStmt) error {
 		}
 		return fb.update(s, s.Lhs[0], op, s.Rhs[0])
 	}
-	if err := fb.assignmentOrder(s); err != nil {
+	if err := fb.order.checkAssign(s); err != nil {
 		return err
 	}
 	// Capture destination addresses before evaluating the right side.
@@ -214,8 +214,8 @@ func (fb *funcBuilder) lowerAssign(s *ast.AssignStmt) error {
 }
 
 func (fb *funcBuilder) update(n ast.Node, lhs ast.Expr, op ir.Op, rhs ast.Expr) error {
-	if rhs != nil && fb.effects(rhs).calls > 0 && fb.effects(lhs).read {
-		return fmt.Errorf("%s: unsupported compound assignment evaluation order", fb.l.pos(n))
+	if err := fb.order.checkUpdate(n, lhs, rhs); err != nil {
+		return err
 	}
 	place, err := fb.place(lhs)
 	if err != nil {
@@ -287,10 +287,8 @@ func (fb *funcBuilder) shortCircuit(n ast.Node, left ir.Operand, or bool, right 
 }
 
 func (fb *funcBuilder) lowerFor(s *ast.ForStmt) error {
-	for v := range fb.addressed {
-		if v.Pos() >= s.Pos() && v.Pos() < s.End() {
-			return fmt.Errorf("%s: unsupported address of loop variable %s", fb.l.pos(s), v.Name())
-		}
+	if v := fb.order.addressedIn(s.Pos(), s.End()); v != nil {
+		return fmt.Errorf("%s: unsupported address of loop variable %s", fb.l.pos(s), v.Name())
 	}
 	if err := fb.lowerStmt(s.Init); err != nil {
 		return err

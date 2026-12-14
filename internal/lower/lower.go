@@ -324,7 +324,7 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 	fb.fn.Contract = l.contractIDs[obj.Origin()]
 	fb.resultTypes = sig.Results()
 	if body {
-		fb.markAddresses(decl.Body)
+		fb.order = newEffectAnalyzer(l.pkg, decl.Body)
 	}
 
 	fields := decl.Type.Params.List

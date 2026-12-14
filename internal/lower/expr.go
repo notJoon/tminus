@@ -8,7 +8,6 @@ import (
 	"go/token"
 	"go/types"
 	"math/big"
-	"slices"
 
 	"github.com/notJoon/tminus/internal/ir"
 )
@@ -550,13 +549,11 @@ func (fb *funcBuilder) evalReceiver(c *ast.CallExpr, recvSel *ast.SelectorExpr, 
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
 	}
+	if err := fb.order.checkReceiver(recvSel, c.Args); err != nil {
+		return nil, err
+	}
 	recv := recvSel.X
 	sel := fb.l.pkg.Info.Selections[recvSel]
-	addr, deref := recvMode(fb.l.pkg.Info, recvSel)
-	// A receiver read may overlap a call in an argument.
-	if (sel.Indirect() && len(sel.Index()) > 1 || !addr && (deref || fb.effects(recv).read)) && slices.ContainsFunc(c.Args, func(a ast.Expr) bool { return fb.effects(a).calls > 0 }) {
-		return nil, fmt.Errorf("%s: unsupported receiver evaluation order", fb.l.pos(recv))
-	}
 	if path := sel.Index()[:len(sel.Index())-1]; len(path) > 0 {
 		base, err := fb.aggregateBase(recv)
 		if err != nil {
@@ -568,6 +565,7 @@ func (fb *funcBuilder) evalReceiver(c *ast.CallExpr, recvSel *ast.SelectorExpr, 
 		}
 		return fb.adaptReceiver(c, base, t, want)
 	}
+	addr, deref := recvMode(fb.l.pkg.Info, recvSel)
 	if addr {
 		return fb.address(recv, ty)
 	}
