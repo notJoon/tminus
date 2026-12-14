@@ -27,12 +27,23 @@ func LowerScan(pkg *frontend.TypedPackage, f *types.Func) (*ir.Program, error) {
 			pointee = ptr.Elem()
 		}
 	}
-	suite := frontend.SuiteSpec{Specs: []frontend.VerificationSpec{{ID: name, Steps: []frontend.CallStep{{Call: name}}}}}
-	sel, err := Select(pkg, &suite)
+	return lowerFunction(pkg, f, true)
+}
+
+// LowerFunction lowers a single declaration and its dependencies without constraining its input types.
+func LowerFunction(pkg *frontend.TypedPackage, f *types.Func) (*ir.Program, error) {
+	return lowerFunction(pkg, f, false)
+}
+
+func lowerFunction(pkg *frontend.TypedPackage, f *types.Func, scan bool) (*ir.Program, error) {
+	suite := frontend.SuiteSpec{Specs: []frontend.VerificationSpec{{ID: LocalFuncName(f)}}}
+	sel, err := selectRoots(pkg, &suite, f)
 	if err != nil {
 		return nil, err
 	}
-	sel.scanRoot = f
+	if scan {
+		sel.scanRoot = f
+	}
 	return LowerSelected(pkg, &frontend.SuiteSpec{}, sel)
 }
 

@@ -1,0 +1,37 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestCoverageCountsBodiesIndependentlyOfScanInputs(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod":    "module sample\ngo 1.27.0\n",
+		"p.go":      "package sample\nfunc Public(s []int) int {return private()}\nfunc private() int{return 2}\nfunc init(){}\nfunc init(){}\n",
+		"p_test.go": "package sample\nfunc ignored(){}",
+	}
+	for name, source := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(source), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if err := measureCoverage([]string{dir}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		Functions, Lowered int
+		Reasons            map[string]int
+	}
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Functions != 4 || report.Lowered != 2 || report.Reasons["package init functions are not supported yet"] != 2 {
+		t.Fatalf("unexpected coverage: %s", out.Bytes())
+	}
+}

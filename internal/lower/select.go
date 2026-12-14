@@ -65,6 +65,10 @@ type selector struct {
 
 // Select follows each spec's dependencies before merging its declarations into the suite.
 func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, error) {
+	return selectRoots(pkg, suite, nil)
+}
+
+func selectRoots(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, root *types.Func) (Selection, error) {
 	explicit, explicitNames, err := configuredWorld(pkg, suite)
 	if err != nil {
 		return Selection{}, err
@@ -87,7 +91,7 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 	s.indexPackage()
 
 	for i := range suite.Specs {
-		if err := s.selectSpec(&suite.Specs[i], explicitNames); err != nil {
+		if err := s.selectSpec(&suite.Specs[i], explicitNames, root); err != nil {
 			return Selection{}, err
 		}
 	}
@@ -268,7 +272,7 @@ type specSelector struct {
 	err          error
 }
 
-func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*types.TypeName) error {
+func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*types.TypeName, root *types.Func) error {
 	selected, err := selectPredicates(spec)
 	if err != nil {
 		return err
@@ -291,6 +295,9 @@ func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*
 		calls:    map[*ast.SelectorExpr]*types.Selection{},
 	}
 
+	if root != nil {
+		ss.visit(root)
+	}
 	for _, name := range explicitNames {
 		ss.visit(name)
 	}

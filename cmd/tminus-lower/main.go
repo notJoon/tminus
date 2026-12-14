@@ -30,6 +30,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("tminus-lower", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	specPath := flags.String("spec", "", "path to .spec.json")
+	coverage := flags.Bool("coverage", false, "measure checked IR lowering for all functions in the listed package directories")
 	discover := flags.String("discover", "", "discover proof inputs in a directory or ./... pattern")
 	scan := flags.String("scan", "", "package directory to scan for safety violations")
 	harness := flags.String("harness", "", "package directory containing Go harnesses")
@@ -41,6 +42,12 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return nil
 		}
 		return flagError{err}
+	}
+	if *coverage {
+		if *discover != "" || *scan != "" || *specPath != "" || *harness != "" || *keep || *out != "" || *id != "" || flags.NArg() == 0 {
+			return errors.New("usage: tminus-lower -coverage <package directory>...")
+		}
+		return measureCoverage(flags.Args(), stdout)
 	}
 	if *discover != "" {
 		if *scan != "" || *specPath != "" || *harness != "" || *keep || *out != "" || *id != "" || flags.NArg() != 0 {
