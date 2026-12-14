@@ -58,6 +58,21 @@ pub enum Ty {
     Sort(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SliceWindow {
+    Nil,
+    Elements { offset: u64, len: u64 },
+}
+
+impl SliceWindow {
+    pub(crate) fn offset_and_len(self) -> (u64, u64) {
+        match self {
+            Self::Nil => (0, 0),
+            Self::Elements { offset, len } => (offset, len),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TermOp {
     Int(BigInt),
@@ -90,6 +105,8 @@ pub enum TermOp {
     /// From the child's type to this term's type.
     Convert,
     ConstArray,
+    /// A zero-padded, zero-based snapshot of a concrete slice window.
+    SliceView(SliceWindow),
     Select,
     Store,
     /// Uninterpreted function such as sha256_* or b32_byte.

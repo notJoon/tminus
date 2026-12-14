@@ -545,7 +545,7 @@ func TestSelectedDeclarationDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ call, want string }{
-		{"FirstValue", "lazy.go:39:2: unsupported struct field field Values []int"},
+		{"FirstValue", "lazy.go:43:38: unsupported index base"},
 		{"Invoke", "lazy.go:29:24: call through lowering.Visitor is unsupported: function values model equality only"},
 		{"Register", "lazy.go:31:26: method Events: unsupported Go type chan int"},
 		{"Outside", "comparison.go:30:36: comparison type lowering.Second outside implementors of lowering.Kind"},

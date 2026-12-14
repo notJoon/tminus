@@ -165,7 +165,7 @@ Declaration names, return names, and snapshot labels accept ASCII letters, digit
 
 ### Observed values
 
-The `observe` array contains paths rooted at declarations. A path must include at least one field selector or array index. Selectors name fields directly at each level. Indices must be in-range Go integer constants. Pointer dereferences along the path are implicit. Supported endpoints are integer, Boolean, string, external, pointer, array, and interface values.
+The `observe` array contains paths rooted at declarations. A path must include at least one field selector or array index. Selectors name fields directly at each level. Indices must be in-range Go integer constants. Pointer dereferences along the path are implicit. Supported endpoints are integer, Boolean, string, external, pointer, array, slice, and interface values.
 
 For a declaration `i` of type `*Inner`, these Case fields compare an observed array element before and after the Steps.
 
@@ -185,6 +185,8 @@ Predicate names retain the field path and encode each index as a dot followed by
 **Strings.** Equality and inequality compare bytes. A symbolic string can differ from every literal in the Case. An SMT-LIB string literal escapes an embedded double quote by doubling it. JSON escaping also applies.
 
 **Arrays.** A predicate reads an element with `select`, e.g. `(select pre_a 1)`. For a pointer to an array, the compatibility bindings `pre_a_ptr`, `pre_a_elems_arr`, and `pre_a_elems_len` expose its identity, contents, and fixed length. The same suffixes apply to later snapshots.
+
+**Slices.** For a slice with scalar elements and constant bounds, `(select post_s 0)` reads the first element of the captured window. A named return captures the elements when the call returns. An observed field captures them at the corresponding snapshot. Indices outside the window yield the element type’s zero value. The predicate binding represents contents only, so nil and empty slices have the same binding.
 
 **Pointers.** A pointer binds to an integer object ID. Zero denotes nil, and equal nonzero IDs denote aliases. Each top-level pointer declaration allocates a distinct non-nil object with a symbolic pointee. Passing the same declaration twice passes the same pointer. Assignments can establish aliases later.
 
@@ -250,7 +252,7 @@ The row passes when its verdict matches `expect`. Accepted expectations are `uns
 
 ### Counterexample reports
 
-Each failing check includes its source or Case location and relevant values. Arrays show up to 32 elements. Non-nil pointers show object IDs, preserving visible aliases. Strings outside the known literals receive distinct representative values. An interface with an unobserved payload shows its dynamic type followed by `(…)`. The CLI option `--raw-model` exposes solver values. Failed witness extraction produces `error`.
+Each failing check includes its source or Case location and relevant values. Arrays and slices show up to 32 elements, followed by `...` when truncated. Nil slices show `nil` and empty non-nil slices show `[]`. Non-nil pointers show object IDs, preserving visible aliases. Strings outside the known literals receive distinct representative values. An interface with an unobserved payload shows its dynamic type followed by `(…)`. The CLI option `--raw-model` exposes solver values. Failed witness extraction produces `error`.
 
 ## Limitations
 

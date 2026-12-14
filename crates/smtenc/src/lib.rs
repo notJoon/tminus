@@ -74,6 +74,7 @@ pub struct Witness {
 
 #[derive(Debug)]
 pub struct WitnessValue {
+    pub slice: Option<vcgen::term::SliceWindow>,
     pub ty: Option<vcgen::ir::TypeId>,
     pub name: String,
     pub probe: usize,

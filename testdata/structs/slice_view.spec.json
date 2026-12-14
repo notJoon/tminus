@@ -1,0 +1,18 @@
+{
+  "package_dir": ".",
+  "specs": [{
+    "id": "Slice_view_wrong",
+    "decls": [{"name": "h", "type": "*ViewHolder"}, {"name": "a", "type": "*[36]int"}],
+    "observe": ["h.View.Items"],
+    "steps": [
+      {"set_field": "a[1]", "field_value": "39"},
+      {"set_field": "a[2]", "field_value": "-2"},
+      {"call": "Capture", "args": ["h", "a"], "returns": ["empty", "all"], "snapshot": "saved"},
+      {"set_field": "a[1]", "field_value": "7"}
+    ],
+    "postconditions": [
+      "(or (distinct (select pre_h.View.Items 0) 0) (distinct (select post_empty 0) 0) (distinct (select post_all 1) 39) (distinct (select saved_h.View.Items 0) 39) (distinct (select post_h.View.Items 0) 7))"
+    ],
+    "expect": "sat"
+  }]
+}

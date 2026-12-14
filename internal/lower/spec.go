@@ -369,7 +369,7 @@ func (sb *specBuilder) bindObserved(label string) error {
 			return fmt.Errorf("spec %s %s: %w", sb.spec.ID, field, err)
 		}
 		switch sb.l.baseType(p.ty).(type) {
-		case ir.IntType, ir.BoolType, ir.StringType, ir.ExternalType, ir.PointerType, ir.ArrayType, ir.InterfaceType:
+		case ir.IntType, ir.BoolType, ir.StringType, ir.ExternalType, ir.PointerType, ir.ArrayType, ir.SliceType, ir.InterfaceType:
 		default:
 			return fmt.Errorf("spec %s %s: unsupported observed field type", sb.spec.ID, field)
 		}

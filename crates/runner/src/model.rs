@@ -3,6 +3,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::Write;
 use vcgen::ir::{Program, Type, TypeId};
+use vcgen::term::SliceWindow;
 use z3::ast::{Array, Dynamic, Int};
 
 pub struct Printer<'a> {
@@ -62,6 +63,28 @@ impl<'a> Printer<'a> {
             .ok_or_else(|| format!("missing model value at index {index}"))
     }
 
+    pub fn slice(&self, id: TypeId, window: SliceWindow, ast: &Dynamic) -> Result<String, String> {
+        let Type::Slice { elem } = self.ty(id) else {
+            return Err("expected slice type in model".into());
+        };
+        match window {
+            SliceWindow::Nil => Ok("nil".into()),
+            SliceWindow::Elements { len, .. } => self.sequence(*elem, len, ast),
+        }
+    }
+
+    fn sequence(&self, elem: TypeId, len: u64, ast: &Dynamic) -> Result<String, String> {
+        let array = ast.as_array().ok_or("expected array in model")?;
+        let mut values = Vec::new();
+        for i in 0..len.min(32) {
+            values.push(self.value(elem, &self.select(&array, i)?, false)?);
+        }
+        if len > 32 {
+            values.push("...".into());
+        }
+        Ok(format!("[{}]", values.join(", ")))
+    }
+
     pub fn value(&self, id: TypeId, ast: &Dynamic, internal_tag: bool) -> Result<String, String> {
         Ok(match self.ty(id) {
             Type::Pointer { .. } => match ast.to_string().as_str() {
@@ -85,17 +108,7 @@ impl<'a> Printer<'a> {
                     i += 1;
                 }
             }
-            Type::Array { len, elem } => {
-                let array = ast.as_array().ok_or("expected array in model")?;
-                let mut values = Vec::new();
-                for i in 0..(*len).min(32) {
-                    values.push(self.value(*elem, &self.select(&array, i)?, false)?);
-                }
-                if *len > 32 {
-                    values.push("...".into());
-                }
-                format!("[{}]", values.join(", "))
-            }
+            Type::Array { len, elem } => self.sequence(*elem, *len, ast)?,
             Type::Struct { .. } => self.flat_value(
                 id,
                 &ast.as_array().ok_or("expected struct snapshot")?,

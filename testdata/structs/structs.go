@@ -102,3 +102,13 @@ func (m *Links) bump() Op {
 }
 
 func PanicBump(m *Links) { panic(m.bump()) }
+
+type View struct{ Items []int }
+type ViewHolder struct{ View *View }
+
+func Capture(h *ViewHolder, a *[36]int) ([]int, []int) {
+	var v View
+	v.Items = a[1:3]
+	h.View = &v
+	return a[2:2], a[:]
+}

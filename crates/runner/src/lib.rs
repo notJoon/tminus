@@ -276,8 +276,11 @@ fn extract_witnesses(
                 continue;
             }
             let ast = eval(value.probe)?;
-            let rendered = match (&printer, value.ty) {
-                (Some(printer), Some(ty)) => printer.value(ty, &ast, value.guard.is_some())?,
+            let rendered = match (&printer, value.ty, value.slice) {
+                (Some(printer), Some(ty), Some(window)) => printer.slice(ty, window, &ast)?,
+                (Some(printer), Some(ty), None) => {
+                    printer.value(ty, &ast, value.guard.is_some())?
+                }
                 _ => ast.to_string(),
             };
             values.insert(value.name.clone(), rendered);
