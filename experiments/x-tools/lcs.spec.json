@@ -1,0 +1,35 @@
+{
+  "suite_name": "x/tools LCS segment trimming",
+  "package_dir": "../../target/x-tools-v0.54.0/internal/diff/lcs",
+  "smt_defs": [
+    "(define-fun x ((a (Array Int Int))) Int (select a 0))",
+    "(define-fun y ((a (Array Int Int))) Int (select a 1))",
+    "(define-fun n ((a (Array Int Int))) Int (select a 2))",
+    "(define-fun bounded ((a (Array Int Int))) Bool (and (<= 0 (x a)) (<= 0 (y a)) (< 0 (n a)) (<= (+ (x a) (n a)) 8) (<= (+ (y a) (n a)) 8)))",
+    "(define-fun before ((a (Array Int Int)) (b (Array Int Int))) Bool (and (<= (+ (x a) (n a)) (x b)) (<= (+ (y a) (n a)) (y b))))",
+    "(define-fun part ((a (Array Int Int)) (b (Array Int Int))) Bool (let ((i (- (x a) (x b)))) (and (<= 0 i) (= i (- (y a) (y b))) (< 0 (n a)) (<= (+ i (n a)) (n b)))))",
+    "(define-fun salvageable ((e (Array Int Int)) (p (Array Int Int))) Bool (or (and (< (x p) (x e)) (< (y p) (y e))) (and (> (+ (x p) (n p)) (+ (x e) (n e))) (> (+ (y p) (n p)) (+ (y e) (n e))))))"
+  ],
+  "specs": [{
+    "decls": [{"name":"e","type":"diag"},{"name":"p","type":"diag"}],
+    "steps": [{"call":"overlap","args":["e","p"],"returns":["dir","q"]}],
+    "cases": [
+      {
+        "id":"Overlap_accepted_segment_valid",
+        "preconditions":["(bounded pre_e)","(bounded pre_p)"],
+        "postconditions":["(=> (or (= post_dir 1) (= post_dir 2)) (and (part post_q pre_p) (ite (= post_dir 1) (before post_q pre_e) (before pre_e post_q))))"]
+      },
+      {
+        "id":"Overlap_keeps_segment_when_existing_at_least_as_long",
+        "preconditions":["(bounded pre_e)","(bounded pre_p)","(>= (n pre_e) (n pre_p))","(salvageable pre_e pre_p)"],
+        "postconditions":["(or (= post_dir 1) (= post_dir 2))"]
+      },
+      {
+        "id":"Overlap_keeps_a_compatible_segment",
+        "preconditions":["(bounded pre_e)","(bounded pre_p)","(salvageable pre_e pre_p)"],
+        "postconditions":["(or (= post_dir 1) (= post_dir 2))"],
+        "expect":"sat"
+      }
+    ]
+  }]
+}
