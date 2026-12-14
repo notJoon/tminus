@@ -33,3 +33,14 @@ func VerifySliceIndex(i int) {
 	tm.Assert(a[i+1] == 17)
 	tm.Assert(s[0] == 0)
 }
+
+func VerifyKeyedLiteral(x Op) {
+	a := &Inner{X: x}
+	b := &Inner{X: 7, Bytes: Bytes{}}
+	initial := b.X
+	b.X = 0
+	tm.Assert(initial == 7)
+	tm.Assert(a.X == x)
+	tm.Assert(a.Bytes[0] == 0)
+	tm.Assert(b.X == 0)
+}

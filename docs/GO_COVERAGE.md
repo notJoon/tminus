@@ -45,3 +45,7 @@ needed by the same declarations.
 With reads and writes through slice views implemented, the total remains 16.
 Of those 19 declarations, 12 now reach unsupported slicing and seven reach a
 switch fallthrough. One other declaration already stopped at slicing.
+
+Supporting keyed struct literals and taking their address brings the total to
+25 of 70 (35.7%). All nine declarations previously blocked on the address of
+a composite literal now lower.

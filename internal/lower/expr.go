@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"go/types"
 	"math/big"
+	"slices"
 
 	"github.com/notJoon/tminus/internal/ir"
 )
@@ -119,19 +120,34 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 }
 
 func (fb *funcBuilder) structLiteral(e *ast.CompositeLit, ty ir.TypeID, st *types.Struct) (ir.Operand, error) {
-	// Evaluate all positional elements: even a field omitted from the IR may have an initializer with side effects.
-	values, err := fb.orderedOperands(e.Elts)
+	// Evaluate every initializer in source order, including fields omitted from the IR.
+	exprs := slices.Clone(e.Elts)
+	for i, elem := range exprs {
+		if keyed, ok := elem.(*ast.KeyValueExpr); ok {
+			exprs[i] = keyed.Value
+		}
+	}
+	values, err := fb.orderedOperands(exprs)
 	if err != nil {
 		return nil, err
 	}
 	dst := fb.tempLocal(ty)
 	for i, value := range values {
-		field := st.Field(i)
-		index := fb.l.types.fieldIndex(st, i)
+		fieldIndex := i
+		if keyed, ok := e.Elts[i].(*ast.KeyValueExpr); ok {
+			key := keyed.Key.(*ast.Ident)
+			_, indices, _ := types.LookupFieldOrMethod(st, false, fb.l.pkg.Pkg, key.Name)
+			if len(indices) != 1 {
+				return nil, fmt.Errorf("%s: unknown struct field %s", fb.l.pos(key), key.Name)
+			}
+			fieldIndex = indices[0]
+		}
+		field := st.Field(fieldIndex)
+		index := fb.l.types.fieldIndex(st, fieldIndex)
 		if index < 0 || field.Name() == "_" {
 			continue
 		}
-		elem := e.Elts[i]
+		elem := exprs[i]
 		src, err := fb.coerceAt(elem, value, field.Type())
 		if err != nil {
 			return nil, err
@@ -405,7 +421,18 @@ func (fb *funcBuilder) address(e ast.Expr, ty ir.TypeID) (ir.Operand, error) {
 	switch x := ast.Unparen(e).(type) {
 	case *ast.CompositeLit:
 		elem := fb.l.types.base(ty).(ir.PointerType).Elem
-		_, array := fb.l.types.base(elem).(ir.ArrayType)
+		base := fb.l.types.base(elem)
+		if _, st := base.(ir.StructType); st && len(x.Elts) > 0 {
+			value, err := fb.evalExpr(x)
+			if err != nil {
+				return nil, err
+			}
+			dst := fb.allocValue(ty)
+			ptr := ir.Value{ID: dst}
+			fb.emit(ir.New{Origin: fb.at(x), Dst: dst, Type: elem}, ir.Assign{Origin: fb.at(x), Dst: ir.Deref{Ptr: ptr}, Src: value})
+			return ptr, nil
+		}
+		_, array := base.(ir.ArrayType)
 		if len(x.Elts) == 0 || array {
 			dst := fb.allocValue(ty)
 			fb.emit(ir.New{Origin: fb.at(e), Dst: dst, Type: elem})
