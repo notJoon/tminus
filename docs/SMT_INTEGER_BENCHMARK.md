@@ -34,13 +34,12 @@ sensitive to host load.
 
 ## Reproduction
 
-Build `cargo build --release --locked --bin tminus-verify` in the baseline
+Build `cargo build --release --locked --bin tminus` in the baseline
 and candidate worktrees with separate `CARGO_TARGET_DIR` values. Generate the
 UTF-16 input once with Go 1.27.0, then give those same IR bytes to both binaries.
 
 ```sh
-go run ./cmd/tminus-lower -spec experiments/utf16/scalars.spec.json > /tmp/utf16.ir.json
-"$CARGO_TARGET_DIR/release/tminus-verify" --timeout 3 --json /tmp/utf16.report.json /tmp/utf16.ir.json
+"$CARGO_TARGET_DIR/release/tminus" --timeout 3 --json /tmp/utf16.report.json experiments/utf16/scalars.spec.json
 ```
 
 The spec is `experiments/utf16/scalars.spec.json` in this repository. The IR SHA-256

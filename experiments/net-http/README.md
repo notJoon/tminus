@@ -26,10 +26,7 @@ this suite.
 Run from the repository root with Go 1.27.0 and Z3 5.1.0.
 
 ```sh
-go run ./cmd/tminus-lower -spec experiments/net-http/status.spec.json > /tmp/http-status.ir.json
-cargo build --locked --release --bin tminus-verify
-"${CARGO_TARGET_DIR:-target}/release/tminus-verify" --timeout 10 \
-  --json /tmp/http-status.report.json /tmp/http-status.ir.json
+tminus --timeout 10 --json /tmp/http-status.report.json experiments/net-http/status.spec.json
 ```
 
 On baseline `150aa3f`, loading the full package failed while resolving

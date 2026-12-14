@@ -8,12 +8,12 @@ const EXCHANGE_GOLDEN: &str =
     include_str!("../../../testdata/exchange/exchange.program.golden.json");
 
 #[test]
-fn tminus_verify_cli_outputs_and_rejections() {
-    let bin = env!("CARGO_BIN_EXE_tminus-verify");
+fn tminus_cli_outputs_and_rejections() {
+    let bin = env!("CARGO_BIN_EXE_tminus");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let pid = std::process::id();
-    let scratch = std::env::temp_dir().join(format!("tminus-verify-{pid}.json"));
-    let json_out = std::env::temp_dir().join(format!("tminus-verify-report-{pid}.json"));
+    let scratch = std::env::temp_dir().join(format!("tminus-{pid}.json"));
+    let json_out = std::env::temp_dir().join(format!("tminus-report-{pid}.json"));
 
     // v3 can omit the evaluation of a panic argument and interface method counts.
     let mut stale: serde_json::Value = serde_json::from_str(QUOTIENT_GOLDEN).unwrap();
@@ -27,7 +27,7 @@ fn tminus_verify_cli_outputs_and_rejections() {
     fs::write(&scratch, stale.to_string()).unwrap();
     let rejected = Command::new(bin).arg(&scratch).output().unwrap();
     assert_eq!(rejected.status.code(), Some(1));
-    let reason = String::from_utf8_lossy(&rejected.stderr);
+    let reason = String::from_utf8_lossy(&rejected.stdout);
     assert!(
         reason.contains("unsupported IR version 3") && reason.contains("tminus-lower"),
         "{reason}"
@@ -38,7 +38,7 @@ fn tminus_verify_cli_outputs_and_rejections() {
     fs::write(&scratch, empty_prog).unwrap();
     let empty = Command::new(bin).arg(&scratch).output().unwrap();
     assert_eq!(empty.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&empty.stderr).contains("program contains no specs"));
+    assert!(String::from_utf8_lossy(&empty.stdout).contains("program contains no specs"));
 
     // Reject duplicate spec IDs.
     let mut duplicate: serde_json::Value = serde_json::from_str(QUOTIENT_GOLDEN).unwrap();
@@ -46,7 +46,7 @@ fn tminus_verify_cli_outputs_and_rejections() {
     fs::write(&scratch, duplicate.to_string()).unwrap();
     let dup = Command::new(bin).arg(&scratch).output().unwrap();
     assert_eq!(dup.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&dup.stderr).contains("duplicate spec id Quotient_d3_is_4"));
+    assert!(String::from_utf8_lossy(&dup.stdout).contains("duplicate spec id Quotient_d3_is_4"));
 
     // File input bypasses the Go IR checker.
     let mut cyclic: serde_json::Value = serde_json::from_str(QUOTIENT_GOLDEN).unwrap();
@@ -58,11 +58,11 @@ fn tminus_verify_cli_outputs_and_rejections() {
     fs::write(&scratch, cyclic.to_string()).unwrap();
     let rejected = Command::new(bin).arg(&scratch).output().unwrap();
     assert_eq!(rejected.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains(&format!(
+    assert!(String::from_utf8_lossy(&rejected.stdout).contains(&format!(
         "invalid IR: types[{id}].implementors[0]: type {id} must be concrete"
     )));
 
-    // A solver diagnostic reaches stderr and the structured report.
+    // A solver diagnostic reaches Markdown and the structured report.
     let invalid = QUOTIENT_GOLDEN.replacen("(= post_r 4)", "(= post_r unknown_result)", 1);
     fs::write(&scratch, invalid).unwrap();
     let failed = Command::new(bin)
@@ -79,8 +79,8 @@ fn tminus_verify_cli_outputs_and_rejections() {
     let reason = row["error"]["message"].as_str().unwrap();
     assert!(reason.contains("unknown_result"), "{reason}");
     assert!(
-        String::from_utf8_lossy(&failed.stderr)
-            .contains(&format!("Quotient_d3_is_4: solver: {reason}"))
+        String::from_utf8_lossy(&failed.stdout)
+            .contains(&format!("**Quotient_d3_is_4** solver: {reason}"))
     );
 
     // The first postcondition fails, but Z3 leaves the second probe quantified.
@@ -106,10 +106,9 @@ fn tminus_verify_cli_outputs_and_rejections() {
     assert_eq!(rows[0]["error"]["stage"], "witness");
     assert_eq!(rows[0]["verdict"], "error");
     assert_eq!(failed.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&failed.stdout).lines().any(|line| {
-        line.split_whitespace()
-            .eq(["Undetermined", "sat", "error", "fail"])
-    }));
+    assert!(
+        String::from_utf8_lossy(&failed.stdout).contains("| Undetermined | sat | error | fail |")
+    );
     // `expect: "error"` covers build failures only, so a witness failure still fails.
     let lowered = fs::read_to_string(&scratch).unwrap();
     fs::write(
@@ -121,30 +120,69 @@ fn tminus_verify_cli_outputs_and_rejections() {
     assert_eq!(still_failed.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&still_failed.stdout)
-            .lines()
-            .any(|line| {
-                line.split_whitespace()
-                    .eq(["Undetermined", "error", "error", "fail"])
-            })
+            .contains("| Undetermined | error | error | fail |")
     );
 
     // Fail with exit code 1 on verdict mismatch.
     let flipped = EXCHANGE_GOLDEN.replacen("\"expect\": \"sat\"", "\"expect\": \"unsat\"", 1);
     fs::write(&scratch, flipped).unwrap();
     let mismatch = Command::new(bin).arg(&scratch).output().unwrap();
-    let _ = fs::remove_file(&scratch);
     assert_eq!(mismatch.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&mismatch.stdout)
-            .lines()
-            .skip(1)
-            .any(|line| line.ends_with("fail"))
+            .contains("| Exchange_incorrect | unsat | sat | fail |")
+    );
+
+    // A bad input gets one row and verification continues with the selected spec.
+    fs::write(&scratch, "invalid").unwrap();
+    let mixed = Command::new(bin)
+        .args(["--only", "Exchange_correct"])
+        .arg(&scratch)
+        .arg(root.join("testdata/exchange/exchange.program.golden.json"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&mixed.stdout);
+    assert_eq!(mixed.status.code(), Some(1));
+    assert!(text.contains(&format!("| {} | | error | fail | |", scratch.display())));
+    assert!(text.contains("| Exchange_correct | unsat | unsat | pass |"));
+    assert!(!text.contains("Exchange_incorrect"));
+    assert!(text.ends_with("1 pass, 0 fail, 0 timeout, 1 error\n"));
+
+    let lower = scratch.with_extension("tminus-lower");
+    let build = Command::new("go")
+        .current_dir(&root)
+        .args(["build", "-o"])
+        .arg(&lower)
+        .arg("./cmd/tminus-lower")
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let selected = Command::new(bin)
+        .env("TMINUS_LOWER", &lower)
+        .args(["--only", "Exchange_incorrect"])
+        .arg(root.join("testdata/exchange"))
+        .output()
+        .unwrap();
+    fs::remove_file(lower).unwrap();
+    assert!(
+        selected.status.success(),
+        "{}",
+        String::from_utf8_lossy(&selected.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&selected.stdout).ends_with("1 pass, 0 fail, 0 timeout, 0 error\n")
     );
 
     // Verify multiple programs from an arbitrary working directory and emit --json report.
     let ok = Command::new(bin)
         .current_dir(std::env::temp_dir())
-        .args(["--timeout", "5", "--json"])
+        .args(["--timeout", "5", "--out"])
+        .arg(&scratch)
+        .arg("--json")
         .arg(&json_out)
         .arg(root.join("testdata/quotient/quotient.program.golden.json"))
         .arg(root.join("testdata/exchange/exchange.program.golden.json"))
@@ -158,21 +196,26 @@ fn tminus_verify_cli_outputs_and_rejections() {
     );
 
     let stdout = String::from_utf8_lossy(&ok.stdout);
-    for spec in &serde_json::from_str::<Program>(QUOTIENT_GOLDEN)
-        .unwrap()
-        .specs
-    {
-        let mut lines = stdout
-            .lines()
-            .skip_while(|line| line.split_whitespace().next() != Some(&spec.id));
-        assert!(lines.next().is_some(), "missing row for {}", spec.id);
-        let expected = if spec.check_safety {
-            "  div_zero testdata/quotient/quotient.go:6:9"
-        } else {
-            "  div_zero testdata/quotient/quotient.go:6:9 (excluded)"
-        };
-        assert_eq!(lines.next(), Some(expected), "{}", spec.id);
-    }
+    assert_eq!(fs::read(&scratch).unwrap(), ok.stdout);
+    fs::remove_file(&scratch).unwrap();
+    assert!(stdout.starts_with(
+        "| spec | expect | verdict | result | ms |\n| --- | --- | --- | --- | ---: |\n"
+    ));
+    assert!(stdout.ends_with("8 pass, 0 fail, 0 timeout, 0 error\n"));
+    assert_eq!(
+        stdout
+            .matches("div_zero at testdata/quotient/quotient.go:6:9")
+            .count(),
+        1
+    );
+    assert!(
+        stdout.contains(
+            "**Quotient_d0_div_zero** failed div_zero at testdata/quotient/quotient.go:6:9"
+        )
+    );
+    assert!(stdout.contains(
+        "**Quotient_d3_is_5** failed postcondition at postconditions[0]: pre_d = 3, post_r = 4"
+    ));
 
     let rows: Vec<serde_json::Value> =
         serde_json::from_slice(&fs::read(&json_out).unwrap()).unwrap();
@@ -211,7 +254,7 @@ fn spec_report(path: &str) -> (String, Vec<serde_json::Value>) {
     fs::create_dir_all(&scratch).unwrap();
     let lowered = lower_spec(path);
     fs::write(scratch.join("program.json"), lowered).unwrap();
-    let run = Command::new(env!("CARGO_BIN_EXE_tminus-verify"))
+    let run = Command::new(env!("CARGO_BIN_EXE_tminus"))
         .args(["--json", "report.json", "program.json"])
         .current_dir(&scratch)
         .output()
@@ -262,12 +305,7 @@ fn reports_whole_spec_vacuity() {
         ("Plain_unsat", "unsat"),
     ] {
         assert_eq!(row(id)["verdict"], verdict, "{id}");
-        let noted = text
-            .lines()
-            .skip_while(|line| line.split_whitespace().next() != Some(id))
-            .skip(1)
-            .take_while(|line| line.starts_with("  "))
-            .any(|line| line == "  premises unsatisfiable");
+        let noted = text.contains(&format!("**{id}** premises unsatisfiable"));
         assert_eq!(noted, verdict == "vacuous", "{id}");
     }
 }
@@ -276,20 +314,9 @@ fn reports_whole_spec_vacuity() {
 fn reports_assumptions_only_at_executed_call_sites() {
     let (text, rows) = suite_report("boundaries");
     for (id, verdict) in [("External_free", "sat"), ("External_contract", "unsat")] {
-        let mut lines = text
-            .lines()
-            .skip_while(|line| line.split_whitespace().next() != Some(id));
-        assert!(lines.next().is_some(), "{id}");
-        assert_eq!(
-            lines.next().unwrap().trim(),
-            format!("{verdict} under assumptions")
-        );
-        assert!(
-            lines
-                .next()
-                .unwrap()
-                .starts_with("  extern example.org/dep.Identity at ")
-        );
+        assert!(text.contains(&format!(
+            "**{id}** {verdict} under assumptions  \nextern example.org/dep.Identity at "
+        )));
     }
     let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
     let free = row("External_free");

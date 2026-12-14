@@ -56,10 +56,14 @@ def main():
         programs = sorted(work.glob("*.program.json"))
         results = work / "verify.json"
         if programs:
-            run = subprocess.run([binaries / "tminus-verify", "--json", results, *programs])
+            run = subprocess.run([binaries / "tminus", "--json", results, *programs])
             if run.returncode not in (0, 1) or not results.exists():
                 run.check_returncode()
                 raise SystemExit(f"{name}: missing verifier output")
+            failed = [row["id"] for row in json.loads(results.read_text())
+                      if (row.get("error") or {}).get("stage") == "input"]
+            if failed:
+                raise SystemExit(f"{name}: verifier could not load {', '.join(failed)}")
         else:
             results.write_text("[]\n")
         compare.extend([name, work / "status.json", results])

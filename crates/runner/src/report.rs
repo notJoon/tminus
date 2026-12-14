@@ -1,5 +1,12 @@
 use serde::{Deserialize, Serialize};
 
+/// Escapes text for a Markdown table cell.
+pub fn md_cell(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('|', "\\|")
+        .replace('\n', "<br>")
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct SpecResult {
     #[serde(default)]

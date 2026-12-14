@@ -17,35 +17,33 @@ run = ["go vet ./...", "cargo fmt --all --check", "cargo clippy --workspace --al
 [tasks.baseline]
 run = "cargo test -p runner --test baseline -- --ignored --nocapture"
 
+[tasks.lower]
+run = "go build -o target/tminus-lower ./cmd/tminus-lower"
+
 [tasks.e2e]
-# An unmatched glob stays literal, so tminus-lower fails on it.
+depends = ["lower"]
 run = """
 set -eu
 mkdir -p target
+set --
 for spec in testdata/*/*.spec.json; do
   if [ -z "${GNO_DIR:-}" ] && grep -Fq '${GNO_DIR}' "$spec"; then
     echo "Skipping $spec (GNO_DIR is unset)"
     continue
   fi
-  out="target/$(basename "$spec" .spec.json).json"
-  go run ./cmd/tminus-lower -spec "$spec" > "$out"
-  cargo run -q -p runner --bin tminus-verify -- "$out"
+  set -- "$@" "$spec"
 done
+[ "$#" -eq 0 ] && exit 0
+TMINUS_LOWER=target/tminus-lower cargo run -q -p runner --bin tminus -- "$@"
 """
 
 [tasks.verify]
-# Usage: mise run verify experiments/net-http/status.spec.json
-#        mise run verify testdata/uint256   (every *.spec.json inside)
+depends = ["lower"]
 usage = 'arg "<path>"'
 run = """
 set -eu
 mkdir -p target
-if [ -d "$usage_path" ]; then specs=$(ls "$usage_path"/*.spec.json); else specs="$usage_path"; fi
-for spec in $specs; do
-  ir="target/$(basename "$spec" .spec.json).ir.json"
-  go run ./cmd/tminus-lower -spec "$spec" > "$ir"
-  cargo run -q --release -p runner --bin tminus-verify -- --timeout 10 "$ir"
-done
+TMINUS_LOWER=target/tminus-lower cargo run -q --release -p runner --bin tminus -- --timeout 10 "$usage_path"
 """
 
 [tasks.migrate]

@@ -1,137 +1,277 @@
-use runner::report::{BuildError, ReportedAssumption, ReportedObligation, SpecResult};
-use std::collections::HashSet;
-use std::env;
-use std::fs;
-use std::path::PathBuf;
-use std::process::ExitCode;
-use std::time::{Duration, Instant};
-
+use clap::Parser;
+use runner::report::{BuildError, ReportedAssumption, ReportedObligation, SpecResult, md_cell};
 use runner::{Verdict, run};
 use smtenc::{EncoderConfig, encode};
-use vcgen::ir::{Expect, File, Program};
-use vcgen::{Obligation, ObligationId, ObligationKind, generate};
+use std::collections::HashSet;
+use std::fmt::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::time::{Duration, Instant};
+use std::{env, fs, io};
+use vcgen::ir::{Expect, Program};
+use vcgen::{ObligationId, ObligationKind, generate};
 
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+#[derive(Parser)]
+#[command(version, about = "Verify specs and report counterexamples")]
+struct Cli {
+    /// Verify only the spec with this ID
+    #[arg(long, value_name = "ID")]
+    only: Option<String>,
+    /// Z3 timeout per spec in seconds
+    #[arg(long, value_name = "SECS", default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..))]
+    timeout: u64,
+    /// Also write the Markdown report to this file
+    #[arg(long, value_name = "FILE.md")]
+    out: Option<PathBuf>,
+    /// Write the JSON report to this file
+    #[arg(long, value_name = "FILE")]
+    json: Option<PathBuf>,
+    /// Spec files, directories of specs, or lowered JSON programs
+    #[arg(required = true, value_name = "PATH")]
+    paths: Vec<PathBuf>,
+}
 
-fn main() -> ExitCode {
-    match verify() {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
-        Err(e) => {
-            eprintln!("{e}");
-            ExitCode::FAILURE
+fn is_spec(path: &Path) -> bool {
+    path.as_os_str().as_encoded_bytes().ends_with(b".spec.json")
+}
+
+#[derive(Default)]
+struct Report {
+    rows: Vec<SpecResult>,
+    missing_lower: bool,
+}
+
+impl Report {
+    fn input_error(&mut self, id: String, message: String) {
+        self.rows.push(SpecResult {
+            id,
+            expect: String::new(),
+            verdict: "error".into(),
+            elapsed_ms: 0,
+            check_safety: false,
+            conditional: false,
+            obligations: vec![],
+            assumptions: vec![],
+            error: Some(BuildError {
+                stage: "input".into(),
+                message,
+            }),
+        });
+    }
+
+    fn collect_inputs(&mut self, paths: Vec<PathBuf>) -> Vec<PathBuf> {
+        let mut inputs = Vec::new();
+        for path in paths {
+            if !path.is_dir() {
+                inputs.push(path);
+                continue;
+            }
+            let mut dirs = vec![path];
+            let mut specs = Vec::new();
+            while let Some(dir) = dirs.pop() {
+                let entries = match fs::read_dir(&dir) {
+                    Ok(entries) => entries,
+                    Err(err) => {
+                        self.input_error(dir.display().to_string(), err.to_string());
+                        continue;
+                    }
+                };
+                for entry in entries {
+                    match entry.and_then(|e| Ok((e.path(), e.file_type()?))) {
+                        Ok((path, kind)) if kind.is_dir() => dirs.push(path),
+                        Ok((path, _)) if is_spec(&path) => specs.push(path),
+                        Ok(_) => {}
+                        Err(err) => self.input_error(dir.display().to_string(), err.to_string()),
+                    }
+                }
+            }
+            specs.sort();
+            inputs.extend(specs);
         }
+        inputs
+    }
+
+    fn load_program(&mut self, path: &Path) -> Result<Program, String> {
+        let raw = if is_spec(path) {
+            let bin = env::var_os("TMINUS_LOWER").unwrap_or_else(|| "tminus-lower".into());
+            let output = Command::new(&bin)
+                .arg("-spec")
+                .arg(path)
+                .output()
+                .map_err(|e| {
+                    self.missing_lower |= e.kind() == io::ErrorKind::NotFound;
+                    format!("could not run {}: {e}", Path::new(&bin).display())
+                })?;
+            if !output.status.success() {
+                return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+            }
+            output.stdout
+        } else {
+            if path.extension().is_none_or(|ext| ext != "json") {
+                return Err("expected a .spec.json file, a directory, or a .json program".into());
+            }
+            fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?
+        };
+        let program = vcgen::parse_program(&raw).map_err(|e| e.to_string())?;
+        if program.specs.is_empty() {
+            return Err("program contains no specs".into());
+        }
+        Ok(program)
+    }
+
+    fn to_markdown(&self) -> String {
+        let mut md = String::from(
+            "| spec | expect | verdict | result | ms |\n| --- | --- | --- | --- | ---: |\n",
+        );
+        let (mut pass, mut fail, mut timeout, mut error) = (0, 0, 0, 0);
+        for row in &self.rows {
+            let result = if passes(row) {
+                pass += 1;
+                "pass"
+            } else {
+                match row.verdict.as_str() {
+                    "timeout" => timeout += 1,
+                    "error" => error += 1,
+                    _ => fail += 1,
+                }
+                "fail"
+            };
+            let id = md_cell(&row.id);
+            if row.expect.is_empty() {
+                writeln!(md, "| {id} | | error | fail | |").unwrap();
+            } else {
+                writeln!(
+                    md,
+                    "| {id} | {} | {} | {result} | {} |",
+                    row.expect, row.verdict, row.elapsed_ms
+                )
+                .unwrap();
+            }
+        }
+        for row in &self.rows {
+            let mut details = Vec::new();
+            if let Some(e) = &row.error {
+                details.push(format!("{}: {}", e.stage, e.message));
+            }
+            if row.verdict == "vacuous" {
+                details.push("premises unsatisfiable".into());
+            }
+            if row.conditional {
+                details.push(format!("{} under assumptions", row.verdict));
+            }
+            for a in &row.assumptions {
+                let mut site = format!("{} {} at {}", a.kind, a.target, a.location);
+                if let Some(predicate) = &a.predicate {
+                    write!(site, " {predicate}").unwrap();
+                } else if let Some(limit) = a.implementor_limit {
+                    write!(site, " (implementor limit {limit} exceeded)").unwrap();
+                }
+                details.push(site);
+            }
+            for ob in &row.obligations {
+                let Some(model) = &ob.model else { continue };
+                let location = match (&ob.path, ob.line, ob.col) {
+                    (Some(path), Some(line), Some(col)) if ob.kind != "postcondition" => {
+                        format!("{path}:{line}:{col}")
+                    }
+                    _ => ob
+                        .spec
+                        .as_deref()
+                        .unwrap_or("<unknown>")
+                        .trim_start_matches(&format!("{}:", row.id))
+                        .to_owned(),
+                };
+                let mut detail = format!("failed {} at {location}", ob.kind);
+                if !model.is_empty() {
+                    let mut values: Vec<_> = model.iter().collect();
+                    values.sort_by_key(|(name, _)| name.starts_with("post_"));
+                    let bindings: Vec<_> = values
+                        .into_iter()
+                        .map(|(name, value)| format!("{name} = {}", model_value(value)))
+                        .collect();
+                    write!(detail, ": {}", bindings.join(", ")).unwrap();
+                }
+                details.push(detail);
+            }
+            if !details.is_empty() {
+                writeln!(md, "\n**{}** {}", row.id, details.join("  \n")).unwrap();
+            }
+        }
+        writeln!(
+            md,
+            "\n{pass} pass, {fail} fail, {timeout} timeout, {error} error"
+        )
+        .unwrap();
+        md
     }
 }
 
-fn verify() -> Result<bool, Box<dyn std::error::Error>> {
-    let mut args = env::args_os().skip(1);
-    let mut paths = Vec::new();
-    let mut json = None;
-    let mut timeout = DEFAULT_TIMEOUT;
-    while let Some(arg) = args.next() {
-        if arg == "--json" {
-            json = Some(PathBuf::from(args.next().ok_or("--json requires a path")?));
-        } else if arg == "--timeout" {
-            let seconds = args
-                .next()
-                .ok_or("--timeout requires seconds")?
-                .to_string_lossy()
-                .parse()?;
-            if seconds == 0 {
-                return Err("--timeout must be positive".into());
+fn model_value(value: &str) -> String {
+    if let Some(n) = value.strip_prefix("(- ").and_then(|s| s.strip_suffix(')'))
+        && !n.is_empty()
+        && n.bytes().all(|b| b.is_ascii_digit())
+    {
+        return format!("-{n}");
+    }
+    value.into()
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let mut report = Report::default();
+    let inputs = report.collect_inputs(cli.paths);
+    if inputs.is_empty() && report.rows.is_empty() {
+        eprintln!("no input specs found");
+        return ExitCode::from(2);
+    }
+    let timeout = Duration::from_secs(cli.timeout);
+    let mut ids = HashSet::new();
+    for path in inputs {
+        let program = match report.load_program(&path) {
+            Ok(program) => program,
+            Err(message) => {
+                report.input_error(path.display().to_string(), message);
+                continue;
             }
-            timeout = Duration::from_secs(seconds);
-        } else {
-            paths.push(PathBuf::from(arg));
-        }
-    }
-    if paths.is_empty() {
-        return Err(
-            "usage: tminus-verify [--json path] [--timeout seconds] <program.json>...".into(),
-        );
-    }
-    let mut requested_ids = HashSet::new();
-    let mut results = Vec::new();
-    let mut rows = Vec::new();
-    for path in paths {
-        let raw = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
-        let program = vcgen::parse_program(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
-        if program.specs.is_empty() {
-            return Err(format!("{}: program contains no specs", path.display()).into());
-        }
+        };
         for spec in &program.specs {
-            if !requested_ids.insert(spec.id.clone()) {
-                return Err(format!("{}: duplicate spec id {}", path.display(), spec.id).into());
+            if cli.only.as_ref().is_some_and(|id| *id != spec.id) {
+                continue;
             }
-            let (result, lines) = verify_spec(&program, spec, timeout);
-            rows.push(lines);
-            results.push(result);
+            if !ids.insert(spec.id.clone()) {
+                report.input_error(
+                    spec.id.clone(),
+                    format!("{}: duplicate spec id {}", path.display(), spec.id),
+                );
+                continue;
+            }
+            report.rows.push(verify_spec(&program, spec, timeout));
         }
     }
-    if let Some(path) = json {
-        fs::write(path, serde_json::to_vec_pretty(&results)?)?;
+    if let Some(id) = cli.only
+        && ids.is_empty()
+    {
+        report.input_error(id.clone(), format!("no spec matched {id}"));
     }
-    let spec_w = results
-        .iter()
-        .map(|r| r.id.len())
-        .max()
-        .unwrap_or(4)
-        .max("spec".len());
-    let verdict_w = results
-        .iter()
-        .map(|r| r.verdict.len())
-        .max()
-        .unwrap_or(7)
-        .max("verdict".len());
-    let expect_w = results
-        .iter()
-        .map(|r| r.expect.len())
-        .max()
-        .unwrap_or(6)
-        .max("expect".len());
-
-    println!(
-        "{:<spec_w$}  {:<expect_w$}  {:<verdict_w$}  pass/fail",
-        "spec", "expect", "verdict"
-    );
-    for (row, lines) in results.iter().zip(rows) {
-        println!(
-            "{:<spec_w$}  {:<expect_w$}  {:<verdict_w$}  {}",
-            row.id,
-            row.expect,
-            row.verdict,
-            if passes(row) { "pass" } else { "fail" }
-        );
-        if row.verdict == "vacuous" {
-            println!("  premises unsatisfiable");
-        }
-        if row.conditional {
-            println!("  {} under assumptions", row.verdict);
-        }
-        for a in &row.assumptions {
-            println!(
-                "  {} {} at {} {}",
-                a.kind,
-                a.target,
-                a.location,
-                a.predicate
-                    .clone()
-                    .or_else(|| a
-                        .implementor_limit
-                        .map(|limit| format!("(implementor limit {limit} exceeded)")))
-                    .unwrap_or_default()
-            );
-        }
-        for ob_line in lines {
-            println!("  {ob_line}");
-        }
-        if row.verdict == "timeout" || row.verdict.starts_with("unknown(") {
-            println!("  model unavailable ({})", row.verdict);
+    let markdown = report.to_markdown();
+    print!("{markdown}");
+    let mut exit = if report.missing_lower {
+        2
+    } else {
+        u8::from(!report.rows.iter().all(passes))
+    };
+    let outputs = [
+        cli.out.map(|path| (path, markdown.into_bytes())),
+        cli.json
+            .map(|path| (path, serde_json::to_vec_pretty(&report.rows).unwrap())),
+    ];
+    for (path, bytes) in outputs.into_iter().flatten() {
+        if let Err(err) = fs::write(&path, bytes) {
+            eprintln!("write {}: {err}", path.display());
+            exit = exit.max(1);
         }
     }
-
-    Ok(results.iter().all(passes))
+    ExitCode::from(exit)
 }
 
 /// `expect: "error"` means the spec could not be built, never that the solver or
@@ -145,11 +285,7 @@ fn passes(row: &SpecResult) -> bool {
                 .is_some_and(|e| matches!(e.stage.as_str(), "vc" | "encode")))
 }
 
-fn verify_spec(
-    program: &Program,
-    spec: &vcgen::ir::Spec,
-    timeout: Duration,
-) -> (SpecResult, Vec<String>) {
+fn verify_spec(program: &Program, spec: &vcgen::ir::Spec, timeout: Duration) -> SpecResult {
     let start = Instant::now();
     let expect = expect_label(spec.expect);
     let mut result = SpecResult {
@@ -163,7 +299,6 @@ fn verify_spec(
         obligations: vec![],
         error: None,
     };
-    let mut lines = Vec::new();
     match generate(program, spec) {
         Err(e) => {
             result.error = Some(BuildError {
@@ -218,7 +353,6 @@ fn verify_spec(
                         models = outcome.models;
                     }
                     included = outcome.obligations;
-                    lines = format_obligations(&program.files, &vc.obligations, &included);
                 }
             }
             for (i, ob) in vc.obligations.iter().enumerate() {
@@ -238,49 +372,12 @@ fn verify_spec(
                     model: models.remove(&ObligationId(i as u32)),
                     included: included.contains(&ObligationId(i as u32)),
                 };
-                if let Some(values) = &report.model {
-                    let location = match (&report.path, report.line, report.col) {
-                        (Some(path), Some(line), Some(col)) => format!("{path}:{line}:{col}"),
-                        _ => ob.origin.location(&program.files),
-                    };
-                    lines.push(format!("failed {} at {location}", report.kind));
-                    lines.extend(
-                        values
-                            .iter()
-                            .map(|(name, value)| format!("  {name} = {value}")),
-                    );
-                }
                 result.obligations.push(report);
             }
         }
     }
-    if let Some(err) = &result.error {
-        eprintln!("{}: {}: {}", spec.id, err.stage, err.message)
-    }
     result.elapsed_ms = start.elapsed().as_millis();
-    (result, lines)
-}
-
-fn format_obligations(
-    files: &[File],
-    all: &[Obligation],
-    included: &[ObligationId],
-) -> Vec<String> {
-    let mut lines = Vec::new();
-    for (idx, ob) in all.iter().enumerate() {
-        if ob.kind == ObligationKind::Postcondition {
-            continue;
-        }
-        let kind = obligation_kind_label(ob.kind);
-        let loc = ob.origin.location(files);
-        let excluded = if included.contains(&ObligationId(idx as u32)) {
-            ""
-        } else {
-            " (excluded)"
-        };
-        lines.push(format!("{kind} {loc}{excluded}"));
-    }
-    lines
+    result
 }
 
 fn obligation_kind_label(kind: ObligationKind) -> &'static str {
@@ -310,5 +407,16 @@ fn verdict_label(v: &Verdict) -> String {
         Verdict::Timeout => "timeout".into(),
         Verdict::Unknown(r) => format!("unknown({r})"),
         Verdict::Error(_) => "error".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::model_value;
+
+    #[test]
+    fn formats_only_negative_integer_literals() {
+        assert_eq!(model_value("(- 10)"), "-10");
+        assert_eq!(model_value("(- (/ 1 2))"), "(- (/ 1 2))");
     }
 }

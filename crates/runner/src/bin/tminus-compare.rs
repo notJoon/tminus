@@ -1,4 +1,4 @@
-use runner::report::SpecResult;
+use runner::report::{SpecResult, md_cell};
 use serde::{Deserialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 use std::{env, fs, path::Path};
@@ -106,12 +106,7 @@ fn row(out: &mut String, cells: &[&str]) {
     out.push('|');
     for cell in cells {
         out.push(' ');
-        out.push_str(
-            &cell
-                .replace('\\', "\\\\")
-                .replace('|', "\\|")
-                .replace('\n', "<br>"),
-        );
+        out.push_str(&md_cell(cell));
         out.push_str(" |")
     }
     out.push('\n');
