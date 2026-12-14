@@ -33,5 +33,20 @@ for spec in testdata/*/*.spec.json; do
 done
 """
 
+[tasks.verify]
+# Usage: mise run verify experiments/net-http/status.spec.json
+#        mise run verify testdata/uint256   (every *.spec.json inside)
+usage = 'arg "<path>"'
+run = """
+set -eu
+mkdir -p target
+if [ -d "$usage_path" ]; then specs=$(ls "$usage_path"/*.spec.json); else specs="$usage_path"; fi
+for spec in $specs; do
+  ir="target/$(basename "$spec" .spec.json).ir.json"
+  go run ./cmd/tminus-lower -spec "$spec" > "$ir"
+  cargo run -q --release -p runner --bin tminus-verify -- --timeout 10 "$ir"
+done
+"""
+
 [tasks.migrate]
 run = "python3 scripts/migrate.py"
