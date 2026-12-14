@@ -352,6 +352,11 @@ impl ValueGenerator<'_, '_> {
                 }
                 return Ok(Val::Ptr(ptr));
             }
+            Type::Slice { .. }
+                if matches!(choice, Choice::Component) && self.context.call.is_none() =>
+            {
+                return self.exec.zero_val(id);
+            }
             Type::Pointer { .. } => return self.exec.zero_val(id),
             _ => (),
         }

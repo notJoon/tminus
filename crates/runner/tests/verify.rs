@@ -565,6 +565,7 @@ fn slice_witnesses_capture_each_observation() {
         .unwrap();
     let model = &post["model"];
     for (name, value) in [
+        ("pre_v.Items", "nil"),
         ("pre_h.View.Items", "nil"),
         ("post_empty", "[]"),
         ("saved_h.View.Items", "[39, -2]"),
