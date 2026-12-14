@@ -17,6 +17,16 @@ run = ["go vet ./...", "cargo fmt --all --check", "cargo clippy --workspace --al
 [tasks.baseline]
 run = "cargo test -p runner --test baseline -- --ignored --nocapture"
 
+[tasks.install]
+run = """
+set -eu
+prefix="${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}"
+cargo build --release --locked --bin tminus --target-dir target
+go build -o target/tminus-lower ./cmd/tminus-lower
+mkdir -p "$prefix/bin"
+install -m 755 target/release/tminus target/tminus-lower "$prefix/bin/"
+"""
+
 [tasks.lower]
 run = "go build -o target/tminus-lower ./cmd/tminus-lower"
 
@@ -38,13 +48,16 @@ TMINUS_LOWER=target/tminus-lower cargo run -q -p runner --bin tminus -- "$@"
 """
 
 [tasks.verify]
-depends = ["lower"]
 usage = 'arg "<path>"'
 run = """
 set -eu
 mkdir -p target
-TMINUS_LOWER=target/tminus-lower cargo run -q --release -p runner --bin tminus -- --timeout 10 "$usage_path"
+cargo run -q --release -p runner --bin tminus -- --timeout 10 "$usage_path"
 """
 
 [tasks.migrate]
 run = "python3 scripts/migrate.py"
+
+[tasks.mutate]
+usage = 'arg "<suite>"'
+run = 'python3 scripts/mutate.py "$usage_suite"'

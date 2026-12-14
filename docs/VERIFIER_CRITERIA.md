@@ -52,7 +52,9 @@ Every mechanism needs an oracle that is not the mechanism itself.
    `internal/semantics/`.
 8. **Mutation sensitivity.** Mutating the function under verification makes at
    least one spec fail. A suite that survives a mutated target is pinning
-   nothing. *Check:* not automated yet — see the gaps below.
+   nothing. *Check:* `mise run mutate structs` and `mise run mutate controlflow`.
+   Each task verifies the unchanged suite, then requires a correct spec to flip
+   from `unsat` to `sat` for each mutation in an isolated copy.
 9. **Vacuity.** A spec whose premises cannot be satisfied is reported as
    `vacuous`. *Check:* `testdata/boundaries/vacuity.spec.json` covers
    contradictory preconditions, an impossible contract, and the same contract
@@ -78,7 +80,7 @@ Every mechanism needs an oracle that is not the mechanism itself.
     A verdict without that scope is not reviewable.
 15. **Counterexamples are interpretable.** A `sat` identifies which obligation
     failed and where, with enough of the model to see why. *Check:* the CLI tests pin a wrong quotient, an observed field and an
-    abstract call result in the failing obligation’s model.
+    abstract call result in the failing obligation’s model. CLI tests also check an observed array, a nil pointer and a boxed pointer.
 16. **Finds a defect nobody pointed it at.** The tool produces a counterexample
     for a real defect in code it was not told was broken. Confirming a known
     bug is a regression test; finding an unknown one is the capability.
@@ -86,13 +88,10 @@ Every mechanism needs an oracle that is not the mechanism itself.
 
 ## Where the tool stands against this
 
-Met: 1, 2, 3, 4, 5, 6, 7, 9 (whole-spec vacuity), 10, 11, 12, 13, 14, 15.
+Met: 1, 2, 3, 4, 5, 6, 7, 8, 9 (whole-spec vacuity), 10, 11, 12, 13, 14, 15.
 
 Gaps, each worth its own issue:
 
-- **8, mutation sensitivity.** Nothing stops a suite from passing against a
-  broken target. The cheap version is a task that applies a small set of
-  mutations to a fixture and requires a verdict to flip.
 - **9, per-obligation vacuity.** Counting individual obligations on unreachable
   paths remains open.
 - **16, independent discovery.** Partly met. Given one property derived from a

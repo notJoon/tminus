@@ -1,0 +1,282 @@
+# Spec file reference
+
+A **Suite** describes one Go package. A **Case** specifies the inputs, actions, and checks for one verdict. A **Step** is one call or assignment in a Case. A **Group** shares declarations and Steps among Cases. For a walkthrough, see [Write your first spec](../experiments/net-http/README.md). For the interpretation of a verdict, see [How tminus works](HOW_IT_WORKS.md).
+
+## Suite layout
+
+A `*.spec.json` file contains one JSON object. Unknown fields, incompatible JSON types, and trailing JSON content are errors. The Default column shows JSON literals. A dash (—) marks a field with no general default. The description states when it is required.
+
+This complete Suite assumes the file is in the repository root.
+
+```json
+{
+  "package_dir": "testdata/quotient",
+  "specs": [{
+    "id": "Quotient_d3_is_4",
+    "decls": [{"name": "d", "type": "int"}],
+    "preconditions": ["(= pre_d 3)"],
+    "steps": [{"call": "Quotient", "args": ["d"], "returns": ["r"]}],
+    "postconditions": ["(= post_r 4)"]
+  }]
+}
+```
+
+### Suite fields
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `package_dir` | string | — | Required. Nonempty package path. Relative paths resolve from the Suite file. See [Package loading](#package-loading) for supported roots. |
+| `specs` | array of Cases or Groups | — | Required. Must expand to at least one Case. |
+| `suite_name` | string | `""` | Descriptive label. |
+| `files` | array of strings | `[]` | An omitted or empty list enables discovery. Explicit paths select source files from the package. |
+| `smt_defs` | array of strings | `[]` | Each entry is one SMT-LIB `define-fun` or `define-sort`. Suite definitions precede Case definitions. |
+| `implementors` | map of strings to string arrays | `{}` | Maps interface names to concrete types. An absent key enables inference for that interface. See [Interfaces](#interfaces). |
+
+### Grouped cases
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `decls` | array of declarations | `[]` | Shared inputs for every child Case. |
+| `steps` | array of Steps | `[]` | Shared execution sequence for every child Case. |
+| `cases` | array of Cases | — | Required. A nonempty array identifies a Group. Each child supplies its own Case fields and inherits both shared fields. |
+
+A Group accepts only these three fields. A child that specifies `decls` or `steps` is rejected, even if the value is empty or null. This Group is one entry in `specs` for the quotient package.
+
+```json
+{
+  "steps": [{"call": "Quotient", "args": ["3"], "returns": ["r"]}],
+  "cases": [
+    {"id": "Four", "postconditions": ["(= post_r 4)"]},
+    {"id": "Five", "postconditions": ["(= post_r 5)"], "expect": "sat"}
+  ]
+}
+```
+
+## Case fields
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `id` | string | — | Required. Nonblank identifier, unique across the Cases in a CLI invocation. |
+| `description` | string | `""` | Optional description of the property. |
+| `decls` | array of declarations | `[]` | Symbolic inputs, defined below. |
+| `preconditions` | array of strings | `[]` | Boolean predicates assumed before the first Step. |
+| `steps` | array of Steps | `[]` | Calls and assignments in array order. |
+| `observe` | array of strings | `[]` | Additional paths exposed to predicates. See [Observed values](#observed-values). |
+| `postconditions` | array of strings | — | Required except when `outcome` is `"panics"`, which permits an omitted or empty list. Each entry is a Boolean predicate. |
+| `outcome` | string | `"returns"` | Accepts `returns`, `any`, or `panics`. An empty string selects the default. See [Outcomes](#outcomes). |
+| `expect` | string | `"unsat"` | Expected verdict, after trimming whitespace and converting to lowercase. A blank selects the default. See [Expected verdicts](#expected-verdicts). |
+| `check_safety` | Boolean | `true` | Includes runtime trap checks. With `false`, postconditions and model bounds are still checked. |
+| `skip_init` | Boolean | `false` | Skips package init functions. Package-variable support is separately limited. See [Go frontend](#go-frontend). |
+| `opaque` | array of strings | `[]` | Local targets whose bodies are replaced with fresh results. |
+| `opaque_function` | array of strings | `[]` | Local targets modeled as deterministic, read-only functions. |
+| `contracts` | map of strings to string arrays | `{}` | Maps an abstract call target to Boolean predicates. See [Contracts](#contracts). |
+| `smt_defs` | array of strings | `[]` | Additional definitions in the same format as Suite definitions. |
+
+### Declarations
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `name` | string | — | Required. A unique predicate identifier within the Case. The name `_` is reserved. |
+| `type` | string | — | Required. A supported Go type expression resolvable in the package, such as `int`, `[2]byte`, or `*Inner`. |
+
+### Verification bounds
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `max_loop_unroll` | integer | `34` | Maximum body iterations per loop execution. Zero selects the default. Positive bounds must fit the IR’s unsigned 32-bit loop fuel. |
+| `recursion_depth` | integer | `2` | Nonnegative number of additional active invocations per function before abstraction. Zero permits the initial call. See [Abstraction rules](#abstraction-rules). |
+
+At the loop bound, tminus checks the condition once more on each still-active path. A path that needs another iteration violates a `loop_exhaustion` obligation. A path that exits exactly at the bound satisfies it. This obligation is included even with `check_safety: false`.
+
+Recursion is counted separately for each function on the active call stack. With depth 2, the initial invocation and two recursive invocations can execute their bodies. The next active invocation is abstracted. A completed call releases its slot. The report lists the cutoff as an assumption.
+
+## Steps
+
+A Step contains one call or one field assignment. Either form may carry a snapshot label.
+
+### Function calls
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `call` | string | — | Required for calls. Local function name `F` or method name `T.M`, where `T` declares the method. |
+| `args` | array of strings | `[]` | One operand per non-receiver parameter, in signature order. |
+
+### Method calls
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `receiver` | string | — | Required for methods. Names a declaration of the exact receiver type. Plain function calls omit it. |
+
+With `i` declared as `*Inner` in the structs package, this Step calls its pointer-receiver method.
+
+```json
+{"call": "Inner.Set", "receiver": "i", "args": ["7"]}
+```
+
+### Field assignments
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `set_field` | string | — | Required for assignments. A writable path rooted at a declaration, using field selectors or constant array indices. |
+| `field_value` | string | — | Required for assignments. An operand assignable to the target, e.g. `"3"` for an integer field. |
+
+An assignment excludes call operands. Writing through nil raises a nil-dereference safety obligation.
+
+### Return bindings
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `returns` | array of strings | `[]` | Empty discards all results. A nonempty list requires one entry per result. An empty name or `_` discards that position. Other names must be unique return bindings. |
+
+A binding named `r` exposes the call result as `post_r` in postconditions. Return bindings do not declare variables for later call operands, receivers, observation paths, or labeled snapshots.
+
+### Snapshots
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `snapshot` | string | `""` | Captures declarations and observed paths immediately after the Step. A nonempty label must be a unique identifier in the Case. Labels `pre` and `post` are reserved. |
+
+```json
+{"set_field": "i.X", "field_value": "3", "snapshot": "saved"}
+```
+
+With `i.X` in `observe`, a postcondition can refer to `saved_i.X` even after a later Step overwrites the field.
+
+### Operands
+
+Call arguments and assignment values are JSON strings containing a declaration name or a supported literal. Decimal integer literals must fit the destination type. String operands use double-quoted Go syntax inside JSON, e.g. `"args":["\"ready\""]`. The literal `nil` is supported for interface and external types. General SMT-LIB expressions belong in predicates.
+
+## Predicates
+
+Preconditions, postconditions, and contracts contain Boolean SMT-LIB expressions. Each precondition is assumed and each postcondition is checked separately.
+
+### Names
+
+Declaration names, return names, and snapshot labels accept ASCII letters, digits, and the punctuation `~!@$%^&*_-+=<>.?/`. An identifier cannot start with a digit. Generated state names must be unambiguous.
+
+| Symbol | Available in | Meaning |
+| --- | --- | --- |
+| `pre_d` | Preconditions and postconditions | Initial value of declaration `d`. |
+| `post_d` | Postconditions | Final value of declaration `d`. |
+| `post_r` | Postconditions | Named result of a call. |
+| `saved_d` | Postconditions | Value of declaration `d` immediately after the Step labeled `saved`. |
+| `post_panicked` | Postconditions | Whether the execution reached an explicit panic. |
+
+### Observed values
+
+The `observe` array contains paths rooted at declarations. A path must include at least one field selector or array index. Selectors name fields directly at each level. Indices must be in-range Go integer constants. Pointer dereferences along the path are implicit. Supported endpoints are integer, Boolean, string, external, pointer, array, and interface values.
+
+For a declaration `i` of type `*Inner`, these Case fields compare an observed array element before and after the Steps.
+
+```json
+{
+  "observe": ["i.Bytes[1]"],
+  "postconditions": ["(= pre_i.Bytes.1 post_i.Bytes.1)"]
+}
+```
+
+Predicate names retain the field path and encode each index as a dot followed by its decimal value. A labeled snapshot uses the same suffix, e.g. `saved_i.Bytes.1`. Reading through nil for observation yields the pointee’s zero value.
+
+### Value representation
+
+**Integers and Booleans.** Integer bindings use mathematical integers constrained by the Go type. For width *w*, the unsigned range is 0 through 2ʷ − 1 and the signed range is −2ʷ⁻¹ through 2ʷ⁻¹ − 1. Go integer arithmetic wraps to the result width on overflow. The Go frontend uses gc/amd64 sizes, including 64-bit `int`, `uint`, and `uintptr`. Arithmetic written directly in an SMT-LIB integer predicate uses unbounded integers. Boolean bindings use `true` and `false`.
+
+**Strings.** Equality and inequality compare bytes. A symbolic string can differ from every literal in the Case. An SMT-LIB string literal escapes an embedded double quote by doubling it. JSON escaping also applies.
+
+**Arrays.** A predicate reads an element with `select`, e.g. `(select pre_a 1)`. For a pointer to an array, the compatibility bindings `pre_a_ptr`, `pre_a_elems_arr`, and `pre_a_elems_len` expose its identity, contents, and fixed length. The same suffixes apply to later snapshots.
+
+**Pointers.** A pointer binds to an integer object ID. Zero denotes nil, and equal nonzero IDs denote aliases. Each top-level pointer declaration allocates a distinct non-nil object with a symbolic pointee. Passing the same declaration twice passes the same pointer. Assignments can establish aliases later.
+
+**Structs.** Scalar and array fields start symbolic, and pointer fields start nil. Whole-struct snapshots compare by value as integer arrays in field declaration and array-index order. Boolean leaves encode as 0 or 1. Structs with string fields require individual field observation.
+
+## Outcomes
+
+| `outcome` | Paths checked by postconditions | Explicit panic |
+| --- | --- | --- |
+| `returns` | Normal returns | Violates a safety check when safety checking is enabled. |
+| `any` | Normal returns and explicit panics | Panic state is available to postconditions. |
+| `panics` | Normal returns and explicit panics | Adds the postcondition `post_panicked`. A normal return violates it. |
+
+With `returns`, if every feasible path panics, no normal-return path can violate a postcondition. Turning off safety checks can therefore yield `unsat` even for a false postcondition. The separate verdict `vacuous` refers to unsatisfiable premises.
+
+Panic arguments are evaluated in Go order. An explicit panic preserves completed writes and earlier call results. Subsequent Steps are skipped, results of the panicking and skipped calls are zeroed, and later snapshots see the panic state. Other runtime traps, including division by zero, retain their own safety obligations when safety checks are enabled.
+
+## Call boundaries
+
+### Abstraction rules
+
+Imported calls other than modeled intrinsics, explicitly opaque calls, open interface dispatch, and recursive calls beyond the [configured depth](#verification-bounds) are abstracted. Each abstract call assumes normal return and an unchanged heap, including memory reachable through arguments. Symbolic pointer results and slice headers are unsupported at these boundaries.
+
+### Opaque calls
+
+The `opaque` list names local functions or methods whose calls produce fresh, type-constrained results. Two calls with identical inputs may return different values. Local targets use `F` or `T.M`.
+
+### Deterministic opaque calls
+
+A target in `opaque_function` produces the same results for the same arguments, receiver, pointer identities, and reachable memory. This requires a finite input layout with integer, Boolean, or string leaves. Recursive types, interfaces, slices, and function inputs are unsupported. Listing a target in both opaque modes is an error.
+
+### Contracts
+
+Each contract constrains results whenever its target is abstracted, including at a recursion cutoff. Arguments are `arg0`, `arg1`, … and results are `result0`, `result1`, …. For a method, `arg0` is the receiver. Imported targets use fully qualified names such as `example.org/dep.F` or `(*example.org/dep.T).M`.
+
+For example, `"contracts":{"example.org/dep.Identity":["(= result0 arg0)"]}` assumes the result equals its argument. Omitting a contract permits any result consistent with the call mode and type. An unused contract fails the Case.
+
+## Interfaces
+
+An interface declaration has a symbolic dynamic type and payload. For example, `"implementors":{"Score":["Low","High"]}` lists two distinct concrete types implementing `Score`. For keys absent from the map, candidates are inferred from selected declarations, including supported basic types for empty interfaces.
+
+| Candidate count | Dispatch | Predicate tag |
+| --- | --- | --- |
+| 1–8 | Uses concrete methods. Symbolic interface inputs and interface-typed assertions make the verdict conditional on the candidate set. | One-based index in explicit list order or inferred qualified-type order. |
+| 0 or more than 8 | Uses an open summary with fresh results and an unchanged heap. Method contracts can constrain results. | Opaque nonnegative integer. |
+
+An interface symbol refers directly to the tag. For a declaration `v` of type `Score` in the example, `(= pre_v 2)` selects `High`. Tag zero denotes a nil interface. A boxed nil pointer retains its concrete type tag. Single-result assertions have a safety obligation. A failed comma-ok assertion returns the target type’s zero value and `false`.
+
+## Verdicts
+
+| Verdict | Meaning |
+| --- | --- |
+| `unsat` | No modeled execution violates an included check. |
+| `sat` | A modeled execution violates at least one included check. |
+| `vacuous` | The premises are unsatisfiable. |
+| `error` | Verification failed. The report identifies the failing stage. |
+| `unknown` | The solver could not decide the query. |
+| `timeout` | The Case exceeded its solver time budget. The premises check shares that budget. |
+
+### Expected verdicts
+
+The row passes when its verdict matches `expect`. Accepted expectations are `unsat`, `sat`, `vacuous`, and `error`. An expected `error` matches only verification-condition generation and encoding errors. Input, solver, and counterexample-extraction errors always fail, as do `unknown` and `timeout`. A conditional verdict lists the abstract-call or interface assumptions it depends on.
+
+### Counterexample reports
+
+Each failing check includes its source or Case location and relevant values. Arrays show up to 32 elements. Non-nil pointers show object IDs, preserving visible aliases. Strings outside the known literals receive distinct representative values. An interface with an unobserved payload shows its dynamic type followed by `(…)`. The CLI option `--raw-model` exposes solver values. Failed witness extraction produces `error`.
+
+## Limitations
+
+### Format compatibility
+
+These go2smt fields are recognized but **unimplemented**. The default has no effect. A non-default value is rejected. Field names below are qualified by their owning object.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `Case.func_loop_unroll` | map of strings to integers | `{}` | Per-function loop bounds. |
+| `Declaration.max_cap` | integer | `0` | Symbolic slice capacity bound. |
+| `Declaration.len_sym` | string | `""` | Symbolic slice length. |
+| `Step.clone_from` | string | `""` | Clone source. |
+| `Step.clone_to` | string | `""` | Clone destination. |
+| `Step.set_array_slot` | string | `""` | Array-slot write target. |
+| `Step.get_array_slot` | string | `""` | Array-slot read target. |
+| `Step.slot_index` | string | `""` | Slot index operand. |
+| `Step.slot_value` | string | `""` | Slot value operand. |
+
+### Go frontend
+
+Selected package variables and execution of selected package `init` functions are unsupported. By default, selection follows relevant init functions for referenced globals. With `skip_init: true`, selection skips those init dependencies. A referenced package variable can still cause lowering to fail. The mere presence of unrelated globals or init functions in a package does not reject every Case.
+
+String operations beyond equality and inequality are unsupported, including length, ordering, concatenation, indexing, slicing, and iteration. The frontend rejects evaluation orders it cannot preserve across calls, receivers, and assignments with interfering reads and writes.
+
+## Package loading
+
+Relative `package_dir` paths resolve from the Suite file’s directory. Absolute paths are accepted. A leading `${GOROOT}` resolves through `go env GOROOT`. A `${GNO_DIR}` reference requires a nonempty `GNO_DIR` environment variable.
+
+Without an explicit file list, discovery includes non-test Go files matching the active build constraints and non-test, non-filetest Gno sources. Relative entries in `files` resolve from the package directory. The frontend obtains Go export data via `go list -mod=readonly -export` using the toolchain on `PATH`. Cached dependencies and local module replacements work offline.

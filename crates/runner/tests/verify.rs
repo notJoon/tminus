@@ -513,16 +513,68 @@ fn lower_spec(spec: &str) -> Vec<u8> {
 }
 
 #[test]
-fn net_http_status_suite_lowers_to_parseable_ir() {
-    let program =
-        vcgen::parse_program(&lower_spec("experiments/net-http/status.spec.json")).unwrap();
-    assert!(program.funcs.iter().any(|f| f.name == "StatusText"));
-    assert!(
-        program
-            .funcs
-            .iter()
-            .any(|f| f.name == "bodyAllowedForStatus")
-    );
+fn array_and_nil_pointer_witnesses() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let suite = serde_json::json!({
+        "package_dir": root.join("testdata/structs"),
+        "specs": [{"id":"Fields","decls":[{"name":"m","type":"*Links"}],
+            "observe":["m.A","m.Inner.Bytes"], "expect":"sat",
+            "preconditions":["(= (select pre_m.Inner.Bytes 0) 39)", "(= (select pre_m.Inner.Bytes 1) 246)"],
+            "postconditions":["(or (distinct pre_m.A 0) (= (select pre_m.Inner.Bytes 0) 0))"]}]
+    });
+    let path = std::env::temp_dir().join(format!("fields-{}.spec.json", std::process::id()));
+    let report = path.with_extension("report.json");
+    fs::write(&path, suite.to_string()).unwrap();
+    for raw in [false, true] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tminus"));
+        if raw {
+            cmd.arg("--raw-model");
+        }
+        let output = cmd
+            .current_dir(&root)
+            .arg("--json")
+            .arg(&report)
+            .arg(&path)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{text}");
+        let rows: serde_json::Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+        let fields = &rows[0]["obligations"][0]["model"];
+        assert_eq!(fields["pre_m.A"], if raw { "0" } else { "nil" });
+        let array = fields["pre_m.Inner.Bytes"].as_str().unwrap();
+        if raw {
+            assert!(array.contains("Array"));
+        } else {
+            assert_eq!(array, "[39, 246]");
+        }
+        assert!(text.contains(&format!("pre_m.Inner.Bytes = {array}")));
+    }
+    fs::remove_file(path).unwrap();
+    fs::remove_file(report).unwrap();
+}
+
+#[test]
+fn net_http_first_spec_tutorial() {
+    let tutorial = include_str!("../../../experiments/net-http/README.md");
+    let (_, example) = tutorial.split_once("```json\n").unwrap();
+    let (json, _) = example.split_once("\n```").unwrap();
+    let path = std::env::temp_dir().join(format!("first-{}.spec.json", std::process::id()));
+    fs::write(&path, json).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tminus"))
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .env_remove("TMINUS_LOWER")
+        .arg(&path)
+        .output()
+        .unwrap();
+    fs::remove_file(path).unwrap();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("| NoBody304 | unsat | unsat | pass |"));
+    assert!(text.contains("pre_code = 304, post_ok = false"));
+    let (text, rows) = spec_report("experiments/net-http/status.spec.json");
+    assert_eq!(rows.len(), 5);
+    assert!(text.contains("post_text = \"\""));
 }
 
 #[test]
@@ -588,6 +640,10 @@ fn symbolic_interface_payload_rejects_nested_pointers() {
     }
     assert_eq!(pointer["id"], "LowPointer_can_be_non_nil");
     assert_eq!(pointer["verdict"], "sat");
+    assert_eq!(
+        pointer["obligations"][0]["model"]["pre_v"],
+        "*Low(non-nil(#1))"
+    );
 }
 
 #[test]

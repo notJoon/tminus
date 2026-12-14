@@ -1,5 +1,6 @@
 //! Runs an SmtQuery on Z3 and reports a SolverOutcome.
 
+mod model;
 pub mod report;
 mod scan;
 
@@ -175,6 +176,15 @@ fn solve(
 
 /// Runs one encoded `SmtQuery` and records elapsed time and metadata.
 pub fn run(query: &SmtQuery, expected: Expect, timeout: Duration) -> SolverOutcome {
+    run_with_model(query, expected, timeout, None)
+}
+
+pub fn run_with_model(
+    query: &SmtQuery,
+    expected: Expect,
+    timeout: Duration,
+    program: Option<&vcgen::ir::Program>,
+) -> SolverOutcome {
     let start = Instant::now();
     let mut models = BTreeMap::new();
     let mut witness_error = None;
@@ -182,7 +192,7 @@ pub fn run(query: &SmtQuery, expected: Expect, timeout: Duration) -> SolverOutco
         match solver
             .get_model()
             .ok_or_else(|| format!("spec {}: Z3 returned sat without a model", query.spec))
-            .and_then(|model| extract_witnesses(query, &model))
+            .and_then(|model| extract_witnesses(query, &model, program))
         {
             Ok(complete) => models = complete,
             Err(reason) => witness_error = Some(reason),
@@ -227,6 +237,7 @@ fn solve_query(
 fn extract_witnesses(
     query: &SmtQuery,
     model: &z3::Model,
+    program: Option<&vcgen::ir::Program>,
 ) -> Result<BTreeMap<ObligationId, BTreeMap<String, String>>, String> {
     let mut models = BTreeMap::new();
     let declarations: BTreeMap<_, _> = model
@@ -252,6 +263,7 @@ fn extract_witnesses(
             )
         })
     };
+    let printer = program.map(|p| model::Printer::new(p, model, query));
     for w in &query.witnesses {
         if boolean(w.holds)? {
             continue;
@@ -263,7 +275,29 @@ fn extract_witnesses(
             {
                 continue;
             }
-            values.insert(value.name.clone(), eval(value.probe)?.to_string());
+            let ast = eval(value.probe)?;
+            let rendered = match (&printer, value.ty) {
+                (Some(printer), Some(ty)) => printer.value(ty, &ast, value.guard.is_some())?,
+                _ => ast.to_string(),
+            };
+            values.insert(value.name.clone(), rendered);
+        }
+        if printer.is_some() {
+            for witness in &w.values {
+                let Some((name, call)) = witness.name.split_once(" (type tag)") else {
+                    continue;
+                };
+                let key = format!("{name}{call}");
+                let payload_key = format!("{name} (payload){call}");
+                if let Some(mut rendered) = values.remove(&witness.name) {
+                    if rendered.ends_with("(…)")
+                        && let Some(payload) = values.remove(&payload_key)
+                    {
+                        rendered = rendered.replace("(…)", &format!("({payload})"));
+                    }
+                    values.insert(key, rendered);
+                }
+            }
         }
         models.insert(w.obligation, values);
     }
@@ -294,6 +328,7 @@ mod tests {
             ("false", "true", vec![], Verdict::Unsat),
         ] {
             let query = SmtQuery {
+                string_literals: vec![],
                 spec: "vacuity".into(),
                 logic: "ALL".into(),
                 body: format!("(assert {premise})"),
@@ -429,6 +464,7 @@ mod tests {
     #[test]
     fn run_applies_query_logic_and_records_metadata() {
         let ok_query = SmtQuery {
+            string_literals: vec![],
             witnesses: vec![],
             probes: vec![],
             spec: "swap_ok".into(),
@@ -477,6 +513,7 @@ mod tests {
         assert!(outcome.models.is_empty());
 
         let restricted_query = SmtQuery {
+            string_literals: vec![],
             witnesses: vec![],
             probes: vec![],
             spec: "bv_only".into(),

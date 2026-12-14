@@ -1,6 +1,6 @@
 use clap::Parser;
 use runner::report::{BuildError, ReportedAssumption, ReportedObligation, SpecResult, md_cell};
-use runner::{Verdict, run};
+use runner::{Verdict, run_with_model};
 use smtenc::{EncoderConfig, encode};
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -14,6 +14,9 @@ use vcgen::{ObligationId, ObligationKind, generate};
 #[derive(Parser)]
 #[command(version, about = "Verify specs and report counterexamples")]
 struct Cli {
+    /// Print raw solver values in counterexamples
+    #[arg(long)]
+    raw_model: bool,
     /// Verify only the spec with this ID
     #[arg(long, value_name = "ID")]
     only: Option<String>,
@@ -33,6 +36,56 @@ struct Cli {
 
 fn is_spec(path: &Path) -> bool {
     path.as_os_str().as_encoded_bytes().ends_with(b".spec.json")
+}
+
+fn lower(path: &Path) -> io::Result<std::process::Output> {
+    let invoke = |mut cmd: Command| cmd.arg("-spec").arg(path).output();
+    if let Some(bin) = env::var_os("TMINUS_LOWER") {
+        return invoke(Command::new(&bin)).map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!("TMINUS_LOWER={} ({err})", Path::new(&bin).display()),
+            )
+        });
+    }
+    let name = format!("tminus-lower{}", env::consts::EXE_SUFFIX);
+    let sibling = env::current_exe()?.with_file_name(&name);
+    for bin in [&sibling, Path::new(&name)] {
+        match invoke(Command::new(bin)) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            other => return other,
+        }
+    }
+    let cwd = env::current_dir()?;
+    if let Some(root) = cwd.ancestors().find(|dir| {
+        dir.join("cmd/tminus-lower/main.go").is_file()
+            && fs::read_to_string(dir.join("go.mod")).is_ok_and(|s| {
+                s.lines()
+                    .any(|line| line.trim() == "module github.com/notJoon/tminus")
+            })
+    }) {
+        return Command::new("go")
+            .current_dir(root)
+            .args(["run", "./cmd/tminus-lower", "-spec"])
+            .arg(cwd.join(path))
+            .output()
+            .map_err(|err| {
+                io::Error::new(
+                    err.kind(),
+                    format!(
+                        "tried {}, PATH, then go run ./cmd/tminus-lower: {err}",
+                        sibling.display()
+                    ),
+                )
+            });
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        format!(
+            "tried {}, tminus-lower on PATH, then go run ./cmd/tminus-lower (outside checkout). Run mise run install in the checkout.",
+            sibling.display()
+        ),
+    ))
 }
 
 #[derive(Default)]
@@ -93,15 +146,10 @@ impl Report {
 
     fn load_program(&mut self, path: &Path) -> Result<Program, String> {
         let raw = if is_spec(path) {
-            let bin = env::var_os("TMINUS_LOWER").unwrap_or_else(|| "tminus-lower".into());
-            let output = Command::new(&bin)
-                .arg("-spec")
-                .arg(path)
-                .output()
-                .map_err(|e| {
-                    self.missing_lower |= e.kind() == io::ErrorKind::NotFound;
-                    format!("could not run {}: {e}", Path::new(&bin).display())
-                })?;
+            let output = lower(path).map_err(|e| {
+                self.missing_lower |= e.kind() == io::ErrorKind::NotFound;
+                e.to_string()
+            })?;
             if !output.status.success() {
                 return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
             }
@@ -245,7 +293,9 @@ fn main() -> ExitCode {
                 );
                 continue;
             }
-            report.rows.push(verify_spec(&program, spec, timeout));
+            report
+                .rows
+                .push(verify_spec(&program, spec, timeout, cli.raw_model));
         }
     }
     if let Some(id) = cli.only
@@ -285,7 +335,12 @@ fn passes(row: &SpecResult) -> bool {
                 .is_some_and(|e| matches!(e.stage.as_str(), "vc" | "encode")))
 }
 
-fn verify_spec(program: &Program, spec: &vcgen::ir::Spec, timeout: Duration) -> SpecResult {
+fn verify_spec(
+    program: &Program,
+    spec: &vcgen::ir::Spec,
+    timeout: Duration,
+    raw_model: bool,
+) -> SpecResult {
     let start = Instant::now();
     let expect = expect_label(spec.expect);
     let mut result = SpecResult {
@@ -336,7 +391,12 @@ fn verify_spec(program: &Program, spec: &vcgen::ir::Spec, timeout: Duration) -> 
                     })
                 }
                 Ok(query) => {
-                    let outcome = run(&query, spec.expect, timeout);
+                    let outcome = run_with_model(
+                        &query,
+                        spec.expect,
+                        timeout,
+                        (!raw_model).then_some(program),
+                    );
                     result.verdict = verdict_label(&outcome.verdict);
                     if let Verdict::Error(reason) = outcome.verdict {
                         result.error = Some(BuildError {
