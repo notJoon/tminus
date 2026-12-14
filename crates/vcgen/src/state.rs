@@ -1,9 +1,10 @@
-//! Symbolic execution state of the VC generator.
+//! Symbolic execution state: values, call frames, and heap storage.
 
 use std::collections::HashMap;
 
-use crate::ir::{FuncId, TypeId, ValueId};
-use crate::term::{SliceWindow, TermId};
+use crate::ir::{self, Func, FuncId, LocalId, Place, Program, Span, Stmt, Type, TypeId, ValueId};
+use crate::term::{FALSE, SliceWindow, TRUE, TermId, Terms};
+use crate::{Origin, VcError, at};
 
 /// Symbolic value. Arrays and structs copy on assignment; pointers and interfaces share by ID.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,13 +20,34 @@ pub(crate) enum Val {
         tag: TermId,
         payload: TermId,
     },
-    Map(MapId),
-    /// Opaque `[]byte`. `known_len` is semantic, `len` needs it after `make([]byte, n)`.
-    AbsBytes {
-        rank: TermId,
-        known_len: Option<TermId>,
-    },
-    Hasher(HasherId),
+}
+
+impl Val {
+    pub fn mux(terms: &mut Terms, c: TermId, y: &Self, n: &Self) -> Result<Self, VcError> {
+        Ok(match (y, n) {
+            (Self::Iface { tag: a, payload: b }, Self::Iface { tag: x, payload: z }) => {
+                Self::Iface {
+                    tag: terms.ite(c, *a, *x),
+                    payload: terms.ite(c, *b, *z),
+                }
+            }
+            (Self::Scalar(y), Self::Scalar(n)) => Self::Scalar(terms.ite(c, *y, *n)),
+            (Self::Ptr(y), Self::Ptr(n)) => Self::Ptr(terms.ite(c, *y, *n)),
+            (Self::Array(y), Self::Array(n)) => Self::Array(terms.ite(c, *y, *n)),
+            (Self::Struct(y), Self::Struct(n)) if y.len() == n.len() => Self::Struct(
+                y.iter()
+                    .zip(n)
+                    .map(|(a, b)| Self::mux(terms, c, a, b))
+                    .collect::<Result<_, _>>()?,
+            ),
+            (Self::Slice(_), Self::Slice(_)) if c == TRUE || y == n => y.clone(),
+            (Self::Slice(_), Self::Slice(_)) if c == FALSE => n.clone(),
+            (Self::Slice(_), Self::Slice(_)) => {
+                return unsupported!("cannot merge distinct slices on a symbolic branch");
+            }
+            _ => return unsupported!("branch value type"),
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,17 +57,17 @@ pub(crate) struct SliceHeader {
     pub window: SliceWindow,
 }
 
-/// Per call locals, temporaries and path flags.
+/// Per-call locals, temporaries, and path flags.
 #[derive(Clone, Debug)]
 pub(crate) struct Frame {
     pub func: FuncId,
-    pub(crate) dispatch_span: Option<crate::ir::Span>,
+    pub dispatch_span: Option<Span>,
     pub locals: Vec<Val>,
-    pub addresses: HashMap<crate::ir::LocalId, usize>,
+    pub addresses: HashMap<LocalId, usize>,
     pub values: Vec<Option<Val>>,
     /// Backing array at the point a harness SSA slice value was captured.
-    pub(crate) slice_backings: HashMap<ValueId, TermId>,
-    pub(crate) defined_values: Vec<ValueId>,
+    pub slice_backings: HashMap<ValueId, TermId>,
+    pub defined_values: Vec<ValueId>,
     pub path: TermId,
     pub returned: TermId,
     pub panicked: TermId,
@@ -57,15 +79,131 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    pub(crate) fn clear_values_since(&mut self, mark: usize) {
+    pub fn new(
+        func_id: FuncId,
+        func: &Func,
+        locals: Vec<Val>,
+        path: TermId,
+        dispatch_span: Option<Span>,
+        storage: &mut Storage,
+    ) -> Result<Self, VcError> {
+        let mut addresses = HashMap::new();
+        allocate_locals(&func.body, &locals, func, &mut addresses, storage)?;
+        Ok(Self {
+            func: func_id,
+            dispatch_span,
+            locals,
+            addresses,
+            values: vec![None; func.values.len()],
+            slice_backings: HashMap::new(),
+            defined_values: Vec::new(),
+            path,
+            returned: FALSE,
+            panicked: FALSE,
+            broke: FALSE,
+            continued: FALSE,
+            jumped: vec![None; func.labels as usize],
+            results: Vec::new(),
+        })
+    }
+
+    pub fn active(&self, terms: &mut Terms) -> TermId {
+        let mut stopped = terms.or(self.returned, self.panicked);
+        stopped = terms.or(stopped, self.broke);
+        stopped = terms.or(stopped, self.continued);
+        for &jump in self.jumped.iter().flatten() {
+            stopped = terms.or(stopped, jump);
+        }
+        let live = terms.not(stopped);
+        terms.and(self.path, live)
+    }
+
+    pub fn to_origin(&self, o: &ir::Origin) -> Origin {
+        Origin {
+            func: self.func,
+            stmt: o.stmt,
+            span: self.dispatch_span.or(o.span),
+            spec: o.spec.clone(),
+        }
+    }
+
+    pub fn clear_values_since(&mut self, mark: usize) {
         for id in self.defined_values.drain(mark..) {
             self.values[id.0 as usize] = None;
             self.slice_backings.remove(&id);
         }
     }
+
+    pub fn merge(&mut self, yes: Self, c: TermId, terms: &mut Terms) -> Result<(), VcError> {
+        for (y, n) in yes.locals.iter().zip(&mut self.locals) {
+            *n = Val::mux(terms, c, y, n)?;
+        }
+        for (y, n) in yes.values.into_iter().zip(&mut self.values) {
+            *n = match (y, n.as_ref()) {
+                (Some(y), Some(v)) => Some(Val::mux(terms, c, &y, v)?),
+                _ => None,
+            };
+        }
+        for (id, backing) in &mut self.slice_backings {
+            if let Some(&other) = yes.slice_backings.get(id) {
+                *backing = terms.ite(c, other, *backing);
+            }
+        }
+        if self.results.is_empty() {
+            self.results = yes.results;
+        } else {
+            for (y, n) in yes.results.iter().zip(&mut self.results) {
+                *n = Val::mux(terms, c, y, n)?;
+            }
+        }
+        self.panicked = terms.ite(c, yes.panicked, self.panicked);
+        self.returned = terms.ite(c, yes.returned, self.returned);
+        self.broke = terms.ite(c, yes.broke, self.broke);
+        self.continued = terms.ite(c, yes.continued, self.continued);
+        for (y, n) in yes.jumped.into_iter().zip(&mut self.jumped) {
+            if y.is_some() || n.is_some() {
+                *n = Some(terms.ite(c, y.unwrap_or(FALSE), n.unwrap_or(FALSE)));
+            }
+        }
+        Ok(())
+    }
 }
 
-/// Heap tables. IDs are only appended, so sibling branches never reuse one.
+fn allocate_locals(
+    block: &[Stmt],
+    locals: &[Val],
+    func: &Func,
+    addresses: &mut HashMap<LocalId, usize>,
+    storage: &mut Storage,
+) -> Result<(), VcError> {
+    for stmt in block {
+        match stmt {
+            Stmt::AddrOf { src, .. } => {
+                if let Place::Local { local } = src.root() {
+                    let value = at(locals, local.0, "local")?;
+                    addresses.entry(*local).or_insert_with(|| {
+                        storage.alloc(func.locals[local.0 as usize].ty, value.clone())
+                    });
+                }
+            }
+            Stmt::If { then, els, .. } => {
+                allocate_locals(then, locals, func, addresses, storage)?;
+                allocate_locals(els, locals, func, addresses, storage)?;
+            }
+            Stmt::Loop {
+                head, body, post, ..
+            } => {
+                for b in [head, body, post] {
+                    allocate_locals(b, locals, func, addresses, storage)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Heap table. Object IDs are 1-based (`index + 1`, with 0 denoting nil) and append-only.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Storage {
     pub objects: Vec<Object>,
@@ -84,41 +222,83 @@ pub(crate) enum ObjectData {
     Field { parent: usize, index: usize },
 }
 
-#[derive(Clone, Debug)]
-pub struct Buffer {
-    pub elem: TypeId,
-    pub max_cap: u32,
-    pub elems: Elems,
-}
+impl Storage {
+    pub fn alloc(&mut self, ty: TypeId, val: Val) -> usize {
+        self.objects.push(Object {
+            ty,
+            data: ObjectData::Owned(val),
+        });
+        self.objects.len() - 1
+    }
 
-#[derive(Clone, Debug)]
-pub enum Elems {
-    /// One term per slot for small buffers.
-    Scalar(Vec<TermId>),
-    /// SMT array term.
-    Array(TermId),
-}
+    pub fn field_object(
+        &mut self,
+        program: &Program,
+        parent: usize,
+        field: u32,
+    ) -> Result<usize, VcError> {
+        let pair = (parent, field as usize);
+        if let Some(&id) = self.field_objects.get(&pair) {
+            return Ok(id);
+        }
+        let Type::Struct { fields } = program.underlying(self.objects[parent].ty)? else {
+            return invalid_ir!("expected struct address");
+        };
+        let ty = at(fields, field, "field")?.ty;
+        self.objects.push(Object {
+            ty,
+            data: ObjectData::Field {
+                parent,
+                index: field as usize,
+            },
+        });
+        let id = self.objects.len() - 1;
+        self.field_objects.insert(pair, id);
+        Ok(id)
+    }
 
-#[derive(Clone, Debug)]
-pub struct MapState {
-    pub key: TypeId,
-    pub elem: TypeId,
-    pub vals: TermId,
-    pub has: TermId,
-    pub is_nil: TermId,
-}
+    pub fn value(&self, i: usize) -> Result<&Val, VcError> {
+        match &self.objects[i].data {
+            ObjectData::Owned(v) => Ok(v),
+            ObjectData::Field { parent, index } => match self.value(*parent)? {
+                Val::Struct(fs) => Ok(&fs[*index]),
+                _ => invalid_ir!("expected struct object"),
+            },
+        }
+    }
 
-/// Streaming sha256 input, one variant per path.
-#[derive(Clone, Debug)]
-pub struct HasherState {
-    pub variants: Vec<(TermId, Vec<HashChunk>)>,
-}
+    pub fn value_mut(&mut self, i: usize) -> Result<&mut Val, VcError> {
+        if let ObjectData::Field { parent, index } = self.objects[i].data {
+            return match self.value_mut(parent)? {
+                Val::Struct(fs) => Ok(&mut fs[index]),
+                _ => invalid_ir!("expected struct object"),
+            };
+        }
+        let ObjectData::Owned(v) = &mut self.objects[i].data else {
+            unreachable!()
+        };
+        Ok(v)
+    }
 
-/// Canonical sha256 input chunk, so equal bytes give equal digest terms.
-#[derive(Clone, Debug)]
-pub enum HashChunk {
-    Byte(TermId),
-    B32(TermId),
-    Uvarint { val: TermId, len: TermId },
-    AbsBytes { rank: TermId, len: TermId },
+    pub fn backing_array(&self, i: usize) -> Result<TermId, VcError> {
+        match self.value(i)? {
+            Val::Array(arr) => Ok(*arr),
+            _ => invalid_ir!("slice backing must be array"),
+        }
+    }
+
+    pub fn merge_objects(
+        &mut self,
+        then_objects: &[Object],
+        c: TermId,
+        terms: &mut Terms,
+    ) -> Result<(), VcError> {
+        for (i, obj) in then_objects.iter().enumerate() {
+            if let ObjectData::Owned(yes) = &obj.data {
+                let merged = Val::mux(terms, c, yes, self.value(i)?)?;
+                self.objects[i].data = ObjectData::Owned(merged);
+            }
+        }
+        Ok(())
+    }
 }
