@@ -25,7 +25,21 @@ tminus [--only <ID>] [--timeout <SECS>] [--out <FILE.md>] [--json <FILE>] <PATH>
 * `--only <ID>` verifies one spec by ID.
 * `--timeout <SECS>` sets the per-spec Z3 timeout (default 60).
 * `--out <FILE.md>` saves the Markdown printed to stdout.
-* `--json <FILE>` saves the JSON report.
+* `--json <FILE>` saves the JSON report, including an `ir_hash` for each lowered spec.
+* `--baseline <FILE>` compares matching spec IDs against a previous JSON report.
+
+```sh
+tminus --harness ./testdata/structs --json before.json
+# After editing the package, compare against the saved run.
+tminus --harness ./testdata/structs --baseline before.json --json after.json
+```
+
+The SHA-256 digest covers the harness, reachable lowered functions and types,
+and verification settings such as safety checks and loop bounds. Source positions,
+expected verdicts and timings are excluded. A changed digest produces a Markdown
+notice and an `ir_drift` entry with the previous hash and verdict. Drift is
+informational. The verification result determines success. A new spec or an older
+report without a hash establishes a first measurement when the new report is saved.
 
 
 ## Features

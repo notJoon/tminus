@@ -1,4 +1,22 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{collections::BTreeMap, fs, path::Path};
+
+pub fn indexed<T: DeserializeOwned>(
+    path: &Path,
+    id: impl Fn(&T) -> &str,
+) -> Result<BTreeMap<String, T>, Box<dyn std::error::Error>> {
+    let rows: Vec<T> =
+        serde_json::from_slice(&fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut map = BTreeMap::new();
+    for row in rows {
+        let key = id(&row).to_owned();
+        if key.is_empty() || map.insert(key.clone(), row).is_some() {
+            return Err(format!("{}: empty or duplicate ID {key:?}", path.display()).into());
+        }
+    }
+    Ok(map)
+}
 
 /// Escapes text for a Markdown table cell.
 pub fn md_cell(text: &str) -> String {
@@ -14,12 +32,22 @@ pub struct SpecResult {
     #[serde(default)]
     pub conditional: bool,
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ir_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ir_drift: Option<IrDrift>,
     pub expect: String,
     pub verdict: String,
     pub elapsed_ms: u128,
     pub check_safety: bool,
     pub obligations: Vec<ReportedObligation>,
     pub error: Option<BuildError>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct IrDrift {
+    pub previous_hash: String,
+    pub previous_verdict: String,
 }
 
 #[derive(Serialize, Deserialize)]

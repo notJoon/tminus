@@ -1,8 +1,12 @@
+mod drift;
+
 use clap::Parser;
-use runner::report::{BuildError, ReportedAssumption, ReportedObligation, SpecResult, md_cell};
+use runner::report::{
+    BuildError, IrDrift, ReportedAssumption, ReportedObligation, SpecResult, indexed, md_cell,
+};
 use runner::{Verdict, run_with_model};
 use smtenc::{EncoderConfig, encode};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -29,6 +33,9 @@ struct Cli {
     /// Also write the Markdown report to this file
     #[arg(long, value_name = "FILE.md")]
     out: Option<PathBuf>,
+    /// Compare per-spec IR hashes against a previous JSON report
+    #[arg(long, value_name = "REPORT.json")]
+    baseline: Option<PathBuf>,
     /// Write the JSON report to this file
     #[arg(long, value_name = "FILE")]
     json: Option<PathBuf>,
@@ -105,6 +112,8 @@ impl Report {
     fn input_error(&mut self, id: String, message: String) {
         self.rows.push(SpecResult {
             id,
+            ir_hash: None,
+            ir_drift: None,
             expect: String::new(),
             verdict: "error".into(),
             elapsed_ms: 0,
@@ -156,7 +165,8 @@ impl Report {
         path: &Path,
         harness: bool,
         only: Option<&str>,
-    ) -> Result<Program, String> {
+        hash_requested: bool,
+    ) -> Result<(Program, Option<serde_json::Value>), String> {
         let raw = if harness || is_spec(path) {
             let output = lower(path, harness, only).map_err(|e| {
                 self.missing_lower |= e.kind() == io::ErrorKind::NotFound;
@@ -176,7 +186,11 @@ impl Report {
         if program.specs.is_empty() {
             return Err("program contains no specs".into());
         }
-        Ok(program)
+        let ir = hash_requested
+            .then(|| serde_json::from_slice(&raw))
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        Ok((program, ir))
     }
 
     fn to_markdown(&self) -> String {
@@ -210,6 +224,17 @@ impl Report {
         }
         for row in &self.rows {
             let mut details = Vec::new();
+            if let Some(drift) = &row.ir_drift {
+                details.push(if drift.previous_verdict == row.verdict {
+                    "verdict unchanged, covered code changed".into()
+                } else {
+                    format!(
+                        "covered code changed, verdict {} → {}",
+                        md_cell(&drift.previous_verdict),
+                        row.verdict
+                    )
+                });
+            }
             if let Some(e) = &row.error {
                 details.push(format!("{}: {}", e.stage, e.message));
             }
@@ -296,6 +321,17 @@ fn model_value(value: &str) -> String {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let baseline = if let Some(path) = &cli.baseline {
+        match indexed(path, |row: &SpecResult| &row.id) {
+            Ok(rows) => rows,
+            Err(e) => {
+                eprintln!("read baseline: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        BTreeMap::new()
+    };
     let mut report = Report::default();
     let inputs = if cli.harness {
         if cli.paths.len() != 1 || !cli.paths[0].is_dir() {
@@ -313,14 +349,19 @@ fn main() -> ExitCode {
     let timeout = Duration::from_secs(cli.timeout);
     let mut ids = HashSet::new();
     for path in inputs {
-        let program = match report.load_program(&path, cli.harness, cli.only.as_deref()) {
+        let (program, ir) = match report.load_program(
+            &path,
+            cli.harness,
+            cli.only.as_deref(),
+            cli.json.is_some() || cli.baseline.is_some(),
+        ) {
             Ok(program) => program,
             Err(message) => {
                 report.input_error(path.display().to_string(), message);
                 continue;
             }
         };
-        for spec in &program.specs {
+        for (index, spec) in program.specs.iter().enumerate() {
             if cli.only.as_ref().is_some_and(|id| *id != spec.id) {
                 continue;
             }
@@ -331,9 +372,26 @@ fn main() -> ExitCode {
                 );
                 continue;
             }
-            report
-                .rows
-                .push(verify_spec(&program, spec, timeout, cli.raw_model));
+            let hash = match ir.as_ref().map(|ir| drift::ir_hash(ir, index)).transpose() {
+                Ok(hash) => hash,
+                Err(error) => {
+                    report.input_error(spec.id.clone(), error.into());
+                    continue;
+                }
+            };
+            let mut row = verify_spec(&program, spec, timeout, cli.raw_model);
+            if let Some(current) = &hash
+                && let Some(previous) = baseline.get(&row.id)
+                && let Some(old) = &previous.ir_hash
+                && old != current
+            {
+                row.ir_drift = Some(IrDrift {
+                    previous_hash: old.clone(),
+                    previous_verdict: previous.verdict.clone(),
+                });
+            }
+            row.ir_hash = hash;
+            report.rows.push(row);
         }
     }
     if let Some(id) = cli.only
@@ -383,6 +441,8 @@ fn verify_spec(
     let expect = expect_label(spec.expect);
     let mut result = SpecResult {
         id: spec.id.clone(),
+        ir_hash: None,
+        ir_drift: None,
         assumptions: vec![],
         conditional: false,
         expect: expect.into(),

@@ -1,7 +1,7 @@
-use runner::report::{SpecResult, md_cell};
-use serde::{Deserialize, de::DeserializeOwned};
+use runner::report::{SpecResult, indexed, md_cell};
+use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::{env, fs, path::Path};
+use std::{env, path::Path};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Bag = BTreeMap<(String, String), i64>;
@@ -32,23 +32,6 @@ struct LowerStatus {
     status: String,
     stage: String,
     message: String,
-}
-
-fn indexed<T: DeserializeOwned>(
-    path: &Path,
-    id: impl Fn(&T) -> &str,
-) -> Result<BTreeMap<String, T>> {
-    let rows: Vec<T> =
-        serde_json::from_slice(&fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut map = BTreeMap::new();
-    for row in rows {
-        let key = id(&row).to_owned();
-        if key.is_empty() || map.insert(key.clone(), row).is_some() {
-            return Err(format!("{}: empty or duplicate ID {key:?}", path.display()).into());
-        }
-    }
-    Ok(map)
 }
 
 fn obligations(base: &Baseline, new: &SpecResult) -> (bool, String) {

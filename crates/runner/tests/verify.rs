@@ -797,3 +797,82 @@ fn go_harness_verdicts_and_witnesses() {
             .success()
     );
 }
+
+#[test]
+fn ir_drift_compares_the_reachable_program_across_reports() {
+    use serde_json::{Value, json};
+
+    let dir = std::env::temp_dir().join(format!("tminus-ir-drift-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("program.json");
+    let baseline = dir.join("baseline.json");
+    let current = dir.join("current.json");
+    let run = |compare: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tminus"));
+        if compare {
+            cmd.arg("--baseline").arg(&baseline);
+        }
+        let out = cmd
+            .arg("--only")
+            .arg("Quotient_d3_is_4")
+            .arg("--json")
+            .arg(&current)
+            .arg(&program)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let rows: Value = serde_json::from_slice(&fs::read(&current).unwrap()).unwrap();
+        (rows[0].clone(), String::from_utf8(out.stdout).unwrap())
+    };
+
+    let mut ir: Value = serde_json::from_str(QUOTIENT_GOLDEN).unwrap();
+    fs::write(&program, ir.to_string()).unwrap();
+    let (original, _) = run(false);
+    let hash = &original["ir_hash"];
+    assert_eq!(hash.as_str().unwrap().len(), 64);
+    fs::copy(&current, &baseline).unwrap();
+
+    // Move the callee behind the harnesses and change another case.
+    let funcs = ir["funcs"].as_array_mut().unwrap();
+    let mut quotient = funcs.remove(1);
+    quotient["span"]["line"] = json!(90);
+    quotient["hash"] = json!("formatted declaration changed");
+    let new_id = funcs.len();
+    funcs.push(quotient);
+    for spec in ir["specs"].as_array_mut().unwrap() {
+        spec["harness"] = json!(spec["harness"].as_u64().unwrap() - 1);
+    }
+    for func in ir["funcs"].as_array_mut().unwrap() {
+        for stmt in func["body"].as_array_mut().into_iter().flatten() {
+            if stmt["kind"] == "call" {
+                stmt["callee"]["func"] = json!(new_id);
+            }
+        }
+    }
+    ir["funcs"][2]["body"] = json!([]);
+    fs::write(&program, ir.to_string()).unwrap();
+    let (moved, md) = run(true);
+    assert_eq!(&moved["ir_hash"], hash);
+    assert!(moved.get("ir_drift").is_none());
+    assert!(!md.contains("covered code changed"));
+
+    // 13 / 3 still proves the claim, but the callee's lowered operation changed.
+    let body = ir["funcs"][new_id]["body"].as_array_mut().unwrap();
+    let div = body.iter_mut().find(|s| s["op"] == "quo").unwrap();
+    div["args"][0]["int"] = json!("13");
+    fs::write(&program, ir.to_string()).unwrap();
+    let (changed, md) = run(true);
+    assert_ne!(&changed["ir_hash"], hash);
+    assert_eq!(&changed["ir_drift"]["previous_hash"], hash);
+    assert!(md.contains("verdict unchanged, covered code changed"));
+
+    let mut legacy = original;
+    legacy.as_object_mut().unwrap().remove("ir_hash");
+    fs::write(&baseline, json!([legacy]).to_string()).unwrap();
+    assert!(run(true).0.get("ir_drift").is_none());
+    fs::remove_dir_all(dir).unwrap();
+}
