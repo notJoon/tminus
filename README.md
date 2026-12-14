@@ -42,6 +42,16 @@ informational. The verification result determines success. A new spec or an olde
 report without a hash establishes a first measurement when the new report is saved.
 
 
+## CI verification
+
+Run `tminus test ./...` to verify active same-package Go harnesses and
+`*.spec.json` files under the current directory, including specs in folders
+without Go files. Use `tminus test ./pkg` for a single directory. Recursive
+discovery skips nested modules, vendor, testdata and directories starting
+with a dot or underscore. You can select any of those directories explicitly.
+The command fails on an empty selection, duplicate spec IDs, input errors, or
+an unexpected verdict. Report and baseline flags work as in a single run.
+
 ## Safety scan
 
 Run `tminus scan ./pkg` on one Go package to check exported functions and methods

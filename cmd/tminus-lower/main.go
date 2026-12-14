@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -29,6 +30,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("tminus-lower", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	specPath := flags.String("spec", "", "path to .spec.json")
+	discover := flags.String("discover", "", "discover proof inputs in a directory or ./... pattern")
 	scan := flags.String("scan", "", "package directory to scan for safety violations")
 	harness := flags.String("harness", "", "package directory containing Go harnesses")
 	id := flags.String("spec-id", "", "select one verification spec")
@@ -39,6 +41,16 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return nil
 		}
 		return flagError{err}
+	}
+	if *discover != "" {
+		if *scan != "" || *specPath != "" || *harness != "" || *keep || *out != "" || *id != "" || flags.NArg() != 0 {
+			return errors.New("usage: tminus-lower -discover <package pattern>")
+		}
+		paths, err := frontend.DiscoverProofs(*discover)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(paths)
 	}
 	if *scan != "" {
 		if *harness != "" || *specPath != "" || *keep || *out != "" || flags.NArg() != 0 {

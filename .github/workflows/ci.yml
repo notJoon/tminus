@@ -77,3 +77,6 @@ jobs:
 
       - name: cargo test
         run: cargo test --workspace
+
+      - name: Verify Go harnesses and JSON specs together
+        run: cargo run --locked -q --bin tminus -- test ./testdata/structs/...

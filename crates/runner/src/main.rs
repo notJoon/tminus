@@ -52,6 +52,11 @@ struct Cli {
 
 #[derive(clap::Subcommand)]
 enum CommandMode {
+    /// Discover and verify Go harnesses and JSON specs
+    Test {
+        #[arg(default_value = "./...")]
+        pattern: PathBuf,
+    },
     /// Check runtime safety of exported Go functions and methods
     Scan { package: PathBuf },
 }
@@ -368,21 +373,39 @@ fn main() -> ExitCode {
         BTreeMap::new()
     };
     let mut report = Report::default();
-    let scan = cli.command.is_some();
-    let inputs = if let Some(CommandMode::Scan { package }) = cli.command {
-        if cli.harness || !cli.paths.is_empty() {
-            eprintln!("scan takes one package directory");
-            return ExitCode::from(2);
+    let scan = matches!(cli.command, Some(CommandMode::Scan { .. }));
+    let discover = matches!(cli.command, Some(CommandMode::Test { .. }));
+    if cli.command.is_some() && (cli.harness || !cli.paths.is_empty()) {
+        eprintln!("subcommands take a package path and cannot be combined with --harness");
+        return ExitCode::from(2);
+    }
+    let inputs = match cli.command {
+        Some(CommandMode::Test { pattern }) => {
+            let result = lower(&pattern, "-discover", None)
+                .map_err(|e| e.to_string())
+                .and_then(|out| {
+                    if !out.status.success() {
+                        return Err(String::from_utf8_lossy(&out.stderr).trim().into());
+                    }
+                    serde_json::from_slice::<Vec<PathBuf>>(&out.stdout).map_err(|e| e.to_string())
+                });
+            match result {
+                Ok(paths) => paths,
+                Err(e) => {
+                    report.input_error(pattern.display().to_string(), e);
+                    vec![]
+                }
+            }
         }
-        vec![package]
-    } else if cli.harness {
-        if cli.paths.len() != 1 || !cli.paths[0].is_dir() {
-            eprintln!("--harness requires one package directory");
-            return ExitCode::from(2);
+        Some(CommandMode::Scan { package }) => vec![package],
+        None if cli.harness => {
+            if cli.paths.len() != 1 || !cli.paths[0].is_dir() {
+                eprintln!("--harness requires one package directory");
+                return ExitCode::from(2);
+            }
+            cli.paths
         }
-        cli.paths
-    } else {
-        report.collect_inputs(cli.paths)
+        None => report.collect_inputs(cli.paths),
     };
     if inputs.is_empty() && report.rows.is_empty() {
         eprintln!("no input specs found");
@@ -391,7 +414,12 @@ fn main() -> ExitCode {
     let timeout = Duration::from_secs(cli.timeout);
     let mut ids = HashSet::new();
     for path in inputs {
-        let programs = match report.load_programs(&path, scan, cli.harness, cli.only.as_deref()) {
+        let programs = match report.load_programs(
+            &path,
+            scan,
+            cli.harness || (discover && path.is_dir()),
+            if discover { None } else { cli.only.as_deref() },
+        ) {
             Ok(programs) => programs,
             Err(message) => {
                 report.input_error(path.display().to_string(), message);

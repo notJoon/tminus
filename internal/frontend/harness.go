@@ -10,10 +10,13 @@ import (
 	"unicode/utf8"
 )
 
-type packageFiles struct{ GoFiles, CgoFiles, TestGoFiles []string }
+type packageFiles struct {
+	GoFiles, CgoFiles, TestGoFiles, IgnoredGoFiles []string
+	Error                                          *struct{ Err string }
+}
 
 func listPackageFiles(dir string) (*packageFiles, error) {
-	cmd := exec.Command("go", "list", "-mod=readonly", "-json=GoFiles,CgoFiles,TestGoFiles", ".")
+	cmd := exec.Command("go", "list", "-mod=readonly", "-e", "-json=GoFiles,CgoFiles,TestGoFiles,IgnoredGoFiles,Error", ".")
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
@@ -26,8 +29,8 @@ func listPackageFiles(dir string) (*packageFiles, error) {
 	if err := json.Unmarshal(out, &files); err != nil {
 		return nil, err
 	}
-	if len(files.CgoFiles) > 0 {
-		return nil, fmt.Errorf("cgo package %s is unsupported", dir)
+	if files.Error != nil && !(len(files.IgnoredGoFiles) > 0 && strings.Contains(files.Error.Err, "build constraints exclude all Go files")) {
+		return nil, fmt.Errorf("go list %s: %s", dir, files.Error.Err)
 	}
 	return &files, nil
 }
@@ -37,6 +40,9 @@ func LoadProduction(dir string) (*TypedPackage, error) {
 	files, err := listPackageFiles(dir)
 	if err != nil {
 		return nil, err
+	}
+	if len(files.CgoFiles) > 0 {
+		return nil, fmt.Errorf("cgo package %s is unsupported", dir)
 	}
 	if len(files.GoFiles) == 0 {
 		return nil, fmt.Errorf("no production Go files in %s", dir)
@@ -50,6 +56,9 @@ func LoadHarnesses(dir, only string) (*TypedPackage, []*ast.FuncDecl, error) {
 	files, err := listPackageFiles(dir)
 	if err != nil {
 		return nil, nil, err
+	}
+	if len(files.CgoFiles) > 0 {
+		return nil, nil, fmt.Errorf("cgo package %s is unsupported", dir)
 	}
 	names := files.GoFiles
 	for _, name := range files.TestGoFiles {
