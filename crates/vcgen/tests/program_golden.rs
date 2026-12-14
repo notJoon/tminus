@@ -84,30 +84,36 @@ fn reads_go_program() {
     assert_eq!(target, label);
 }
 
-#[test]
-fn validates_concrete_candidates_after_deserialization() {
-    let mut p: Program = serde_json::from_str(include_str!(
+fn quotient() -> Program {
+    serde_json::from_str(include_str!(
         "../../../testdata/quotient/quotient.program.golden.json"
     ))
-    .unwrap();
+    .unwrap()
+}
+
+fn empty_iface(open: bool, implementors: Vec<TypeId>) -> Type {
+    Type::Interface {
+        open,
+        inferred: false,
+        method_count: 0,
+        exceeded_limit: 0,
+        methods: vec![],
+        implementors,
+    }
+}
+
+#[test]
+fn validates_concrete_candidates_after_deserialization() {
+    let mut p = quotient();
     p.types.extend([
-        Type::Interface {
-            open: true,
-            inferred: false,
-            method_count: 0,
-            exceeded_limit: 0,
-            methods: vec![],
-            implementors: vec![TypeId(4)],
-        },
+        empty_iface(true, vec![TypeId(4)]),
         Type::Named {
             name: "I".into(),
             underlying: TypeId(2),
-            methods: vec![],
         },
         Type::Named {
             name: "J".into(),
             underlying: TypeId(3),
-            methods: vec![],
         },
     ]);
     assert_eq!(
@@ -131,19 +137,15 @@ fn validates_concrete_candidates_after_deserialization() {
 fn validates_type_test_membership() {
     for op in ["type_is", "type_assert"] {
         for (open, target, valid) in [(false, 0, false), (false, 1, true), (true, 0, true)] {
-            let mut p: Program = serde_json::from_str(include_str!(
-                "../../../testdata/quotient/quotient.program.golden.json"
-            ))
-            .unwrap();
-            p.types.push(Type::Interface {
-                open,
-                inferred: false,
-                method_count: 0,
-                methods: vec![],
-                implementors: vec![TypeId(1)],
-                exceeded_limit: 0,
-            });
-            p.funcs[1].body.push(serde_json::from_value(serde_json::json!({"kind":"eval","stmt":42,"op":op,"dst":0,"type":target,"args":[{"kind":"const","type":2}]})).unwrap());
+            let mut p = quotient();
+            p.types.push(empty_iface(open, vec![TypeId(1)]));
+            p.funcs[1].body.push(
+                serde_json::from_value(serde_json::json!({
+                    "kind":"eval","stmt":42,"op":op,"dst":0,"type":target,
+                    "args":[{"kind":"const","type":2}]
+                }))
+                .unwrap(),
+            );
             let result = vcgen::validate(&p);
             if valid {
                 result.unwrap()
@@ -160,18 +162,8 @@ fn validates_type_test_membership() {
 
 #[test]
 fn interface_convert_requires_one_operand() {
-    let mut p: Program = serde_json::from_str(include_str!(
-        "../../../testdata/quotient/quotient.program.golden.json"
-    ))
-    .unwrap();
-    p.types.push(Type::Interface {
-        open: true,
-        inferred: false,
-        method_count: 0,
-        methods: vec![],
-        implementors: vec![],
-        exceeded_limit: 0,
-    });
+    let mut p = quotient();
+    p.types.push(empty_iface(true, vec![]));
     let f = p.specs[0].harness.0 as usize;
     p.funcs[f].body.insert(
         0,

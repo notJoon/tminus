@@ -23,24 +23,23 @@ macro_rules! unsupported {
 pub mod ir;
 pub mod term;
 
+mod call;
 mod exec;
+mod state;
 mod validate;
-pub use validate::{parse_program, validate};
-
 mod value;
 
 pub use exec::generate;
+pub use validate::{parse_program, validate};
+
 use ir::{FuncId, Span, SpecPath, StmtId, TrapKind};
 use term::{TermId, TermTable};
-
-pub use exec::generate;
 
 id!(ObligationId, AssumptionId, RawId);
 
 /// Output of VC generation for one spec.
 #[derive(Debug)]
 pub struct VerificationConditions {
-mod state;
     /// Applied contracts, including predicates without a result-to-predicate witness edge.
     pub applied_contracts: std::collections::BTreeMap<ir::ContractId, Vec<(TermId, TermId)>>,
     pub model_values: Vec<ModelValue>,
@@ -59,21 +58,6 @@ pub struct ModelValue {
     pub name: String,
     pub term: TermId,
     pub active: TermId,
-}
-
-impl Origin {
-    pub fn location(&self, files: &[ir::File]) -> String {
-        if let Some(span) = self.span {
-            let path = files
-                .get(span.file.0 as usize)
-                .map_or("<unknown>", |f| &f.path);
-            format!("{path}:{}:{}", span.line, span.col)
-        } else if let Some(spec) = &self.spec {
-            format!("{}:{}", spec.spec, spec.field)
-        } else {
-            format!("func#{}@stmt#{}", self.func.0, self.stmt.0)
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -107,21 +91,6 @@ pub struct Obligation {
     pub predicate: TermId,
     pub origin: Origin,
 }
-impl Origin {
-    pub fn location(&self, files: &[ir::File]) -> String {
-        if let Some(span) = self.span {
-            let path = files
-                .get(span.file.0 as usize)
-                .map_or("<unknown>", |f| &f.path);
-            format!("{path}:{}:{}", span.line, span.col)
-        } else if let Some(spec) = &self.spec {
-            format!("{}:{}", spec.spec, spec.field)
-        } else {
-            format!("func#{}@stmt#{}", self.func.0, self.stmt.0)
-        }
-    }
-}
-
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObligationKind {
@@ -138,6 +107,21 @@ pub struct Origin {
     pub spec: Option<SpecPath>,
 }
 
+impl Origin {
+    pub fn location(&self, files: &[ir::File]) -> String {
+        if let Some(span) = self.span {
+            let path = files
+                .get(span.file.0 as usize)
+                .map_or("<unknown>", |f| &f.path);
+            format!("{path}:{}:{}", span.line, span.col)
+        } else if let Some(spec) = &self.spec {
+            format!("{}:{}", spec.spec, spec.field)
+        } else {
+            format!("func#{}@stmt#{}", self.func.0, self.stmt.0)
+        }
+    }
+}
+
 /// A raw SMT escape. Raw terms take the bound terms as args in `binds` order.
 #[derive(Debug)]
 pub struct RawSmt {
@@ -149,16 +133,6 @@ pub struct RawSmt {
 #[derive(Debug)]
 pub struct RawBind {
     pub ty: Option<ir::TypeId>,
-
-pub(crate) fn at<'v, T>(v: &'v [T], id: u32, what: &str) -> Result<&'v T, VcError> {
-    v.get(id as usize)
-        .ok_or_else(|| VcError::InvalidIr(format!("{what} {id} out of range")))
-}
-
-pub(crate) fn at_mut<'v, T>(v: &'v mut [T], id: u32, what: &str) -> Result<&'v mut T, VcError> {
-    v.get_mut(id as usize)
-        .ok_or_else(|| VcError::InvalidIr(format!("{what} {id} out of range")))
-}
     pub name: String,
     pub role: ir::BindRole,
     pub referenced: bool,
@@ -174,4 +148,14 @@ pub enum VcError {
     Unsupported(String),
     #[error("invalid IR: {0}")]
     InvalidIr(String),
+}
+
+pub(crate) fn at<'v, T>(v: &'v [T], id: u32, what: &str) -> Result<&'v T, VcError> {
+    v.get(id as usize)
+        .ok_or_else(|| VcError::InvalidIr(format!("{what} {id} out of range")))
+}
+
+pub(crate) fn at_mut<'v, T>(v: &'v mut [T], id: u32, what: &str) -> Result<&'v mut T, VcError> {
+    v.get_mut(id as usize)
+        .ok_or_else(|| VcError::InvalidIr(format!("{what} {id} out of range")))
 }
