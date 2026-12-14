@@ -961,16 +961,20 @@ impl<'a> Executor<'a> {
                     .collect::<Result<Vec<_>, _>>()?;
 
                 let raw_id = RawId(self.raws.len() as u32);
-                self.raws.push(RawSmt {
-                    text: text.clone(),
-                    binds: binds
-                        .iter()
-                        .map(|b| RawBind {
+                let typed_binds = binds
+                    .iter()
+                    .map(|b| {
+                        Ok(RawBind {
+                            ty: Some(self.operand_type(frame, &b.val)?),
                             name: b.name.clone(),
                             role: b.role,
                             referenced: b.referenced,
                         })
-                        .collect(),
+                    })
+                    .collect::<Result<Vec<_>, VcError>>()?;
+                self.raws.push(RawSmt {
+                    text: text.clone(),
+                    binds: typed_binds,
                     origin: to_origin(frame, origin),
                 });
                 let tid = self.intern(TermOp::Raw(raw_id), dst_ty, bind_terms);
@@ -1367,6 +1371,7 @@ impl<'a> Executor<'a> {
                     binds: names
                         .iter()
                         .map(|(role, name)| RawBind {
+                            ty: None,
                             name: name.clone(),
                             role: *role,
                             referenced: p.symbols.contains(name),
@@ -1502,8 +1507,12 @@ impl<'a> Executor<'a> {
         {
             return Ok(());
         }
-        self.model_values
-            .push(crate::ModelValue { name, term, active });
+        self.model_values.push(crate::ModelValue {
+            name,
+            term,
+            active,
+            ty,
+        });
         Ok(())
     }
 

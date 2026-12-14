@@ -65,7 +65,7 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
 
     let mut probes = IndexSet::new();
     let mut work = WitnessWork::default();
-    for (name, &(term, role)) in &state.raw_bindings {
+    for (name, &(term, role, _)) in &state.raw_bindings {
         if matches!(role, BindRole::Pre | BindRole::PreObserve)
             && !matches!(
                 state.term_at(term)?.op,
@@ -108,7 +108,17 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
         writeln!(body, "{decl}").unwrap();
     }
     if state.literals.len() > 1 {
-        writeln!(body, "(assert (distinct {}))", state.literals.join(" ")).unwrap();
+        writeln!(
+            body,
+            "(assert (distinct {}))",
+            state
+                .literals
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        )
+        .unwrap();
     }
     for expr in &assumptions {
         writeln!(body, "(assert {expr})").unwrap();
@@ -131,6 +141,7 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
     let goal = format!("(assert (not {}))\n", nary("and", "true", holds));
 
     Ok(SmtQuery {
+        string_literals: state.literals,
         spec: vc.spec.clone(),
         logic: "ALL".into(),
         body,
@@ -190,11 +201,11 @@ struct EncodeState<'a> {
     occupied: HashSet<String>,
     enc: Encoder,
     sorts: BTreeSet<String>,
-    literals: Vec<String>,
+    literals: Vec<(String, String)>,
     uses: HashMap<TermId, usize>,
     functions: HashMap<String, (Vec<String>, String)>,
     contracts: HashMap<TermId, Vec<TermId>>,
-    raw_bindings: BTreeMap<String, (TermId, BindRole)>,
+    raw_bindings: BTreeMap<String, (TermId, BindRole, Option<vcgen::ir::TypeId>)>,
     binding_defs: Vec<String>,
 }
 
@@ -260,8 +271,9 @@ impl<'a> EncodeState<'a> {
         }
         let mut values = Vec::new();
         for name in names {
-            if let Some(&(term, _)) = self.raw_bindings.get(&name) {
+            if let Some(&(term, _, ty)) = self.raw_bindings.get(&name) {
                 values.push(crate::WitnessValue {
+                    ty,
                     name,
                     probe: probes
                         .insert_full((
@@ -277,6 +289,7 @@ impl<'a> EncodeState<'a> {
         for i in models {
             let value = &self.vc.model_values[i];
             values.push(crate::WitnessValue {
+                ty: Some(value.ty),
                 name: work.model_names[i].clone(),
                 probe: probes
                     .insert_full((
@@ -333,10 +346,10 @@ impl<'a> EncodeState<'a> {
     fn encode_node(&mut self, id: TermId) -> Result<(), EncodeError> {
         let term = self.term_at(id)?;
         let expr = match &term.op {
-            TermOp::StringLiteral(_) => {
+            TermOp::StringLiteral(hex) => {
                 let name = self.fresh_name(format!("$lit_{}", id.0));
                 self.encode_var(&name, &term.ty)?;
-                self.literals.push(name.clone());
+                self.literals.push((name.clone(), hex.clone()));
                 name
             }
             TermOp::Int(n) => encode_int_literal(n, &term.ty)?,
@@ -711,12 +724,13 @@ impl<'a> EncodeState<'a> {
                 continue;
             }
             match self.raw_bindings.get(name) {
-                Some(&(prev, role)) if prev == arg_id && role == bind.role => {}
+                Some(&(prev, role, _)) if prev == arg_id && role == bind.role => {}
                 Some(_) => {
                     return Err(EncodeError::ConflictingBinding { name: name.clone() });
                 }
                 None => {
-                    self.raw_bindings.insert(name.clone(), (arg_id, bind.role));
+                    self.raw_bindings
+                        .insert(name.clone(), (arg_id, bind.role, bind.ty));
                     self.binding_defs
                         .push(format!("(define-fun {name} () {sort} {expr})"));
                 }
@@ -967,6 +981,7 @@ mod tests {
         RawSmt {
             text: text.into(),
             binds: vec![vcgen::RawBind {
+                ty: None,
                 name: bind.into(),
                 role: BindRole::Post,
                 referenced: true,
@@ -1055,6 +1070,7 @@ mod tests {
         let mut vc = query(terms, vec![post(guard, r)]);
         let mut predicate = raw("(and $lit_1 $term_2)", "$lit_1");
         predicate.binds.push(vcgen::RawBind {
+            ty: None,
             name: "$term_2".into(),
             role: BindRole::Post,
             referenced: true,
@@ -1085,6 +1101,7 @@ mod tests {
         let mut predicate = raw("(= $str_snapshot user_literal)", "$str_snapshot");
         predicate.binds[0].role = BindRole::Snapshot;
         predicate.binds.push(vcgen::RawBind {
+            ty: None,
             name: "user_literal".into(),
             role: BindRole::Literal,
             referenced: true,

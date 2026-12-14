@@ -40,6 +40,7 @@ pub struct VerificationConditions {
 
 #[derive(Debug)]
 pub struct ModelValue {
+    pub ty: ir::TypeId,
     pub name: String,
     pub term: TermId,
     pub active: TermId,
@@ -120,6 +121,7 @@ pub struct RawSmt {
 
 #[derive(Debug)]
 pub struct RawBind {
+    pub ty: Option<ir::TypeId>,
     pub name: String,
     pub role: ir::BindRole,
     pub referenced: bool,

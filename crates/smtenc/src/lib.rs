@@ -48,6 +48,8 @@ pub struct Encoder {
 /// obligations, not to a single one.
 #[derive(Debug)]
 pub struct SmtQuery {
+    /// Solver constant and hex-encoded Go bytes.
+    pub string_literals: Vec<(String, String)>,
     pub spec: String,
     pub logic: String,
     /// Premises and witness probe definitions, without `(check-sat)`. Callers may
@@ -72,6 +74,7 @@ pub struct Witness {
 
 #[derive(Debug)]
 pub struct WitnessValue {
+    pub ty: Option<vcgen::ir::TypeId>,
     pub name: String,
     pub probe: usize,
     pub guard: Option<usize>,
