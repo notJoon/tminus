@@ -6,7 +6,7 @@ use vcgen::ir::BindRole;
 
 use indexmap::IndexSet;
 use num_bigint::{BigInt, Sign};
-use vcgen::term::{self, Term, TermId, TermOp, Ty};
+use vcgen::term::{self, SliceWindow, Term, TermId, TermOp, Ty};
 use vcgen::{AssumptionId, ObligationId, ObligationKind, RawId, VerificationConditions};
 
 use crate::{EncodeError, Encoder, EncoderConfig, Repr, SmtQuery};
@@ -272,7 +272,12 @@ impl<'a> EncodeState<'a> {
         let mut values = Vec::new();
         for name in names {
             if let Some(&(term, _, ty)) = self.raw_bindings.get(&name) {
+                let slice = match self.term_at(term)?.op {
+                    TermOp::SliceView(window) => Some(window),
+                    _ => None,
+                };
                 values.push(crate::WitnessValue {
+                    slice,
                     ty,
                     name,
                     probe: probes
@@ -289,6 +294,7 @@ impl<'a> EncodeState<'a> {
         for i in models {
             let value = &self.vc.model_values[i];
             values.push(crate::WitnessValue {
+                slice: None,
                 ty: Some(value.ty),
                 name: work.model_names[i].clone(),
                 probe: probes
@@ -408,6 +414,15 @@ impl<'a> EncodeState<'a> {
             TermOp::ConstArray => {
                 let [v] = self.encode_fixed(&term.args)?;
                 format!("((as const {}) {v})", smt_sort(&term.ty)?)
+            }
+            TermOp::SliceView(window) => {
+                let [backing, empty] = self.encode_fixed(&term.args)?;
+                match window {
+                    SliceWindow::Nil | SliceWindow::Elements { len: 0, .. } => empty,
+                    SliceWindow::Elements { offset, len } => format!(
+                        "(let ((a {backing}) (z {empty})) (lambda ((i Int)) (ite (and (<= 0 i) (< i {len})) (select a (+ {offset} i)) (select z i))))"
+                    ),
+                }
             }
             TermOp::Select => {
                 let [a, i] = self.encode_fixed(&term.args)?;

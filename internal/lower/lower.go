@@ -263,7 +263,7 @@ func (l *lowerer) typeID(t types.Type) (ir.TypeID, error) {
 			}
 			f := t.Field(i)
 			switch f.Type().Underlying().(type) {
-			case *types.Basic, *types.Array, *types.Struct, *types.Pointer, *types.Interface, *types.Signature:
+			case *types.Basic, *types.Array, *types.Slice, *types.Struct, *types.Pointer, *types.Interface, *types.Signature:
 			default:
 				return 0, fmt.Errorf("%s: unsupported struct field %s", l.pkg.Fset.PositionFor(f.Pos(), false), f)
 			}

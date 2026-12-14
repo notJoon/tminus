@@ -555,6 +555,33 @@ fn array_and_nil_pointer_witnesses() {
 }
 
 #[test]
+fn slice_witnesses_capture_each_observation() {
+    let (text, rows) = spec_report("testdata/structs/slice_view.spec.json");
+    let post = rows[0]["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["kind"] == "postcondition")
+        .unwrap();
+    let model = &post["model"];
+    for (name, value) in [
+        ("pre_v.Items", "nil"),
+        ("pre_h.View.Items", "nil"),
+        ("post_empty", "[]"),
+        ("saved_h.View.Items", "[39, -2]"),
+        ("post_h.View.Items", "[7, -2]"),
+    ] {
+        assert_eq!(model[name], value);
+        assert!(text.contains(&format!("{name} = {value}")));
+    }
+    let full = model["post_all"].as_str().unwrap();
+    let elements: Vec<_> = full[1..full.len() - 1].split(", ").collect();
+    assert_eq!(elements.len(), 33);
+    assert_eq!(&elements[1..3], &["39", "-2"]);
+    assert_eq!(elements[32], "...");
+}
+
+#[test]
 fn net_http_first_spec_tutorial() {
     let tutorial = include_str!("../../../experiments/net-http/README.md");
     let (_, example) = tutorial.split_once("```json\n").unwrap();

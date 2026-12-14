@@ -3,7 +3,7 @@ go = "1.27"
 rust = { version = "1.100", components = "clippy,rustfmt" }
 
 [env]
-LIBRARY_PATH = "{{ exec(command='brew --prefix 2>/dev/null || echo /usr/local') }}/lib"
+LIBRARY_PATH = "{{ env.LIBRARY_PATH | default(value=exec(command='echo $(brew --prefix 2>/dev/null || echo /usr/local)/lib')) }}"
 
 [tasks.build]
 run = ["go build ./...", "cargo build --workspace"]

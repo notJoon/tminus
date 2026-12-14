@@ -148,11 +148,11 @@ Call arguments and assignment values are JSON strings containing a declaration n
 
 ## Predicates
 
-Preconditions, postconditions, and contracts contain Boolean SMT-LIB expressions. Each precondition is assumed and each postcondition is checked separately.
+Preconditions, postconditions, and contracts contain Boolean SMT-LIB expressions. Each precondition is assumed and each postcondition is checked separately. SMT-LIB is the predicate language for all frontends. This keeps existing suites compatible and gives each predicate the same arithmetic and comparison rules regardless of the source language. The frontend interprets source-specific type names, calls, and observed paths.
 
 ### Names
 
-Declaration names, return names, and snapshot labels accept ASCII letters, digits, and the punctuation `~!@$%^&*_-+=<>.?/`. An identifier cannot start with a digit. Generated state names must be unambiguous.
+Declaration names, return names, and snapshot labels accept ASCII letters, digits, and the punctuation `~!@$%^&*_-+=<>.?/`. An identifier cannot start with a digit. Generated state names must be unambiguous. Prefixes such as `saved_`, `written_`, and `linked_` come from the Step’s chosen snapshot label.
 
 | Symbol | Available in | Meaning |
 | --- | --- | --- |
@@ -161,10 +161,11 @@ Declaration names, return names, and snapshot labels accept ASCII letters, digit
 | `post_r` | Postconditions | Named result of a call. |
 | `saved_d` | Postconditions | Value of declaration `d` immediately after the Step labeled `saved`. |
 | `post_panicked` | Postconditions | Whether the execution reached an explicit panic. |
+| `arg0`, `result0` | Contracts | Arguments and results of an abstract call, numbered from zero. A method’s receiver occupies `arg0`. |
 
 ### Observed values
 
-The `observe` array contains paths rooted at declarations. A path must include at least one field selector or array index. Selectors name fields directly at each level. Indices must be in-range Go integer constants. Pointer dereferences along the path are implicit. Supported endpoints are integer, Boolean, string, external, pointer, array, and interface values.
+The `observe` array contains paths rooted at declarations. A path must include at least one field selector or array index. Selectors name fields directly at each level. Indices must be in-range Go integer constants. Pointer dereferences along the path are implicit. Supported endpoints are integer, Boolean, string, external, pointer, array, slice, and interface values.
 
 For a declaration `i` of type `*Inner`, these Case fields compare an observed array element before and after the Steps.
 
@@ -184,6 +185,8 @@ Predicate names retain the field path and encode each index as a dot followed by
 **Strings.** Equality and inequality compare bytes. A symbolic string can differ from every literal in the Case. An SMT-LIB string literal escapes an embedded double quote by doubling it. JSON escaping also applies.
 
 **Arrays.** A predicate reads an element with `select`, e.g. `(select pre_a 1)`. For a pointer to an array, the compatibility bindings `pre_a_ptr`, `pre_a_elems_arr`, and `pre_a_elems_len` expose its identity, contents, and fixed length. The same suffixes apply to later snapshots.
+
+**Slices.** For a slice with scalar elements and constant bounds, `(select post_s 0)` reads the first element of the captured window. A named return captures the elements when the call returns. An observed field captures them at the corresponding snapshot. Indices outside the window yield the element type’s zero value. The predicate binding represents contents only, so nil and empty slices have the same binding.
 
 **Pointers.** A pointer binds to an integer object ID. Zero denotes nil, and equal nonzero IDs denote aliases. Each top-level pointer declaration allocates a distinct non-nil object with a symbolic pointee. Passing the same declaration twice passes the same pointer. Assignments can establish aliases later.
 
@@ -217,7 +220,7 @@ A target in `opaque_function` produces the same results for the same arguments, 
 
 ### Contracts
 
-Each contract constrains results whenever its target is abstracted, including at a recursion cutoff. Arguments are `arg0`, `arg1`, … and results are `result0`, `result1`, …. For a method, `arg0` is the receiver. Imported targets use fully qualified names such as `example.org/dep.F` or `(*example.org/dep.T).M`.
+Each contract constrains results whenever its target is abstracted, including at a recursion cutoff. Argument and result bindings are listed under [Names](#names). Imported targets use fully qualified names such as `example.org/dep.F` or `(*example.org/dep.T).M`.
 
 For example, `"contracts":{"example.org/dep.Identity":["(= result0 arg0)"]}` assumes the result equals its argument. Omitting a contract permits any result consistent with the call mode and type. An unused contract fails the Case.
 
@@ -249,7 +252,7 @@ The row passes when its verdict matches `expect`. Accepted expectations are `uns
 
 ### Counterexample reports
 
-Each failing check includes its source or Case location and relevant values. Arrays show up to 32 elements. Non-nil pointers show object IDs, preserving visible aliases. Strings outside the known literals receive distinct representative values. An interface with an unobserved payload shows its dynamic type followed by `(…)`. The CLI option `--raw-model` exposes solver values. Failed witness extraction produces `error`.
+Each failing check includes its source or Case location and relevant values. Arrays and slices show up to 32 elements, followed by `...` when truncated. Nil slices show `nil` and empty non-nil slices show `[]`. Non-nil pointers show object IDs, preserving visible aliases. Strings outside the known literals receive distinct representative values. An interface with an unobserved payload shows its dynamic type followed by `(…)`. The CLI option `--raw-model` exposes solver values. Failed witness extraction produces `error`.
 
 ## Limitations
 
@@ -279,4 +282,6 @@ String operations beyond equality and inequality are unsupported, including leng
 
 Relative `package_dir` paths resolve from the Suite file’s directory. Absolute paths are accepted. A leading `${GOROOT}` resolves through `go env GOROOT`. A `${GNO_DIR}` reference requires a nonempty `GNO_DIR` environment variable.
 
-Without an explicit file list, discovery includes non-test Go files matching the active build constraints and non-test, non-filetest Gno sources. Relative entries in `files` resolve from the package directory. The frontend obtains Go export data via `go list -mod=readonly -export` using the toolchain on `PATH`. Cached dependencies and local module replacements work offline.
+Without an explicit file list, discovery includes non-test Go files matching the active build constraints and non-test, non-filetest Gno sources. Relative entries in `files` resolve from the package directory.
+
+The frontend reads import data offline with `go list -mod=readonly -export` (`-mod=vendor` for standard-library suites). It sets `GOTOOLCHAIN=local` for this command, so the active Go installation must satisfy the target module’s minimum version and its compiler must match its `go` executable. Dependencies must be cached, available through local module replacements, or supplied by the Go distribution.

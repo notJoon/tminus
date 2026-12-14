@@ -7,7 +7,7 @@ use crate::ir::{
     self, BindRole, CalleeKind, Func, FuncId, Op, Operand, Place, Program, Stmt, Type, TypeId,
 };
 use crate::state::{Frame, Object, ObjectData, SliceHeader, Storage, Val};
-use crate::term::{self, TermId, TermOp, TermTable, Ty, int_range};
+use crate::term::{self, SliceWindow, TermId, TermOp, TermTable, Ty, int_range};
 use crate::{
     Assumption, CallAssumption, Obligation, ObligationKind, Origin, RawBind, RawId, RawSmt,
     VcError, VerificationConditions,
@@ -352,6 +352,11 @@ impl ValueGenerator<'_, '_> {
                 }
                 return Ok(Val::Ptr(ptr));
             }
+            Type::Slice { .. }
+                if matches!(choice, Choice::Component) && self.context.call.is_none() =>
+            {
+                return self.exec.zero_val(id);
+            }
             Type::Pointer { .. } => return self.exec.zero_val(id),
             _ => (),
         }
@@ -402,16 +407,10 @@ impl<'a> Executor<'a> {
                     payload: zero,
                 }
             }
-            Type::Slice { .. } => {
-                let zero = self.math_int(0);
-                Val::Slice(SliceHeader {
-                    backing: vec![],
-                    off: zero,
-                    len: zero,
-                    cap: zero,
-                    is_nil: self.true_term,
-                })
-            }
+            Type::Slice { .. } => Val::Slice(SliceHeader {
+                backing: vec![],
+                window: SliceWindow::Nil,
+            }),
             Type::Struct { fields } => Val::Struct(
                 fields
                     .iter()
@@ -515,6 +514,7 @@ impl<'a> Executor<'a> {
             locals,
             values: vec![None; func.values.len()],
             defined_values: Vec::new(),
+            slice_backings: HashMap::new(),
             path,
             returned: self.false_term,
             panicked: self.false_term,
@@ -632,7 +632,7 @@ impl<'a> Executor<'a> {
                     let obj = self.math_int(i + 1);
                     id = self.ite(guard, obj, id)
                 }
-                set_value(frame, *dst, Val::Ptr(id))
+                self.set_value(frame, *dst, Val::Ptr(id))
             }
             Stmt::New { dst, ty, .. } => {
                 let value = self.zero_val(*ty)?;
@@ -645,11 +645,11 @@ impl<'a> Executor<'a> {
                     Ty::MathInt,
                     vec![],
                 );
-                set_value(frame, *dst, Val::Ptr(id))
+                self.set_value(frame, *dst, Val::Ptr(id))
             }
             Stmt::Load { dst, src, .. } => {
                 let val = self.read_place(frame, src)?;
-                set_value(frame, *dst, val)
+                self.set_value(frame, *dst, val)
             }
 
             Stmt::Eval {
@@ -662,27 +662,26 @@ impl<'a> Executor<'a> {
                     return Err(VcError::InvalidIr("array slice arity".into()));
                 };
                 let (id, ty) = self.pointer(frame, ptr)?;
-                let Type::Array { len: cap, .. } = underlying(self.program, ty)? else {
+                let Type::Array { len, .. } = underlying(self.program, ty)? else {
                     return Err(VcError::InvalidIr("array slice base".into()));
                 };
                 let off = self.eval_scalar(frame, lo)?;
                 let hi = self.eval_scalar(frame, hi)?;
                 let start = self.slice_bound(off)?;
                 let end = self.slice_bound(hi)?;
-                if start > end || end > *cap {
+                if start > end || end > *len {
                     return Err(VcError::InvalidIr(
                         "invalid constant array slice bounds".into(),
                     ));
                 }
-                let cap = *cap - start;
                 let slice = SliceHeader {
                     backing: self.object_candidates(id, ty)?,
-                    off,
-                    len: self.math_int(end - start),
-                    cap: self.math_int(cap),
-                    is_nil: self.false_term,
+                    window: SliceWindow::Elements {
+                        offset: start,
+                        len: end - start,
+                    },
                 };
-                set_value(frame, *dst, Val::Slice(slice))
+                self.set_value(frame, *dst, Val::Slice(slice))
             }
             Stmt::Call {
                 callee, args, dsts, ..
@@ -698,7 +697,7 @@ impl<'a> Executor<'a> {
                 let count = self.copy_arrays(&dst, &src, active)?;
                 let ty = convert_type(self.program, *at(&func.values, result.0, "ValueId")?)?;
                 let n = self.intern(TermOp::Int(count.into()), ty, vec![]);
-                set_value(frame, *result, Val::Scalar(n))
+                self.set_value(frame, *result, Val::Scalar(n))
             }
             Stmt::Eval {
                 dst,
@@ -708,7 +707,7 @@ impl<'a> Executor<'a> {
                 if frame.func != self.harness {
                     return Err(VcError::InvalidIr("panicked outside harness".into()));
                 }
-                set_value(frame, *dst, Val::Scalar(self.explicit_panic))
+                self.set_value(frame, *dst, Val::Scalar(self.explicit_panic))
             }
             Stmt::Eval {
                 dst,
@@ -741,7 +740,7 @@ impl<'a> Executor<'a> {
                         self.mux(matches, &value, &zero)?
                     }
                 };
-                set_value(frame, *dst, value)
+                self.set_value(frame, *dst, value)
             }
             Stmt::Eval {
                 dst,
@@ -768,7 +767,7 @@ impl<'a> Executor<'a> {
                         payload: self.math_int(self.boxes.len()),
                     }
                 };
-                set_value(frame, *dst, value)
+                self.set_value(frame, *dst, value)
             }
             Stmt::Eval {
                 dst, op, args, ty, ..
@@ -803,7 +802,7 @@ impl<'a> Executor<'a> {
                 } else {
                     self.eval_op(*op, res_ty, term_args)?
                 };
-                set_value(frame, *dst, Val::Scalar(tid))
+                self.set_value(frame, *dst, Val::Scalar(tid))
             }
 
             Stmt::Call {
@@ -822,7 +821,7 @@ impl<'a> Executor<'a> {
                         return Err(VcError::InvalidIr("intrinsic result arity".into()));
                     }
                     for (dst, v) in dsts.iter().zip(values) {
-                        set_value(frame, *dst, Val::Scalar(v))?;
+                        self.set_value(frame, *dst, Val::Scalar(v))?;
                     }
                     return Ok(());
                 }
@@ -945,7 +944,7 @@ impl<'a> Executor<'a> {
                     call: None,
                 };
                 let val = self.creating(&context).choose(id, Choice::Declaration)?;
-                set_value(frame, *dst, val)
+                self.set_value(frame, *dst, val)
             }
 
             Stmt::Raw {
@@ -978,7 +977,7 @@ impl<'a> Executor<'a> {
                     origin: to_origin(frame, origin),
                 });
                 let tid = self.intern(TermOp::Raw(raw_id), dst_ty, bind_terms);
-                set_value(frame, *dst, Val::Scalar(tid))
+                self.set_value(frame, *dst, Val::Scalar(tid))
             }
 
             Stmt::Assume { origin, cond } => {
@@ -1083,6 +1082,11 @@ impl<'a> Executor<'a> {
                         (Some(y), Some(v)) => Some(self.mux(c, &y, v)?),
                         _ => None,
                     };
+                }
+                for (id, backing) in &mut frame.slice_backings {
+                    if let Some(other) = yes.slice_backings.get(id) {
+                        *backing = self.ite(c, *other, *backing);
+                    }
                 }
                 if frame.results.is_empty() {
                     frame.results = yes.results;
@@ -1214,9 +1218,9 @@ impl<'a> Executor<'a> {
         src: &SliceHeader,
         active: TermId,
     ) -> Result<u64, VcError> {
-        let n = self.slice_bound(src.len)?.min(self.slice_bound(dst.len)?);
-        let from = self.slice_bound(src.off)?;
-        let to = self.slice_bound(dst.off)?;
+        let (from, src_len) = src.window.offset_and_len();
+        let (to, dst_len) = dst.window.offset_and_len();
+        let n = src_len.min(dst_len);
         // Snapshot every source before writing an overlapping destination.
         let mut snapshot = None;
         for &(i, c) in &src.backing {
@@ -1268,7 +1272,7 @@ impl<'a> Executor<'a> {
                     value
                 }
             };
-            set_value(frame, dst, value)?;
+            self.set_value(frame, dst, value)?;
         }
         Ok(())
     }
@@ -2288,8 +2292,66 @@ impl<'a> Executor<'a> {
         }
     }
 
+    fn empty_slice_array(&mut self, elem: TypeId) -> Result<TermId, VcError> {
+        let Val::Scalar(zero) = self.zero_val(elem)? else {
+            return Err(VcError::Unsupported("non-scalar slice element".into()));
+        };
+        Ok(self.intern(
+            TermOp::ConstArray,
+            Ty::Array {
+                index: Box::new(Ty::MathInt),
+                elem: Box::new(self.term_ty(zero).clone()),
+            },
+            vec![zero],
+        ))
+    }
+
+    fn set_value(&mut self, frame: &mut Frame, dst: ir::ValueId, val: Val) -> Result<(), VcError> {
+        if frame.func == self.harness
+            && let Val::Slice(slice) = &val
+        {
+            let ty = self.operand_type(frame, &Operand::Value { id: dst })?;
+            let Type::Slice { elem } = underlying(self.program, ty)? else {
+                return Err(VcError::InvalidIr("slice has non-slice SSA type".into()));
+            };
+            let mut backing = self.empty_slice_array(*elem)?;
+            for &(index, selected) in &slice.backing {
+                let array = self.backing_array(index)?;
+                backing = self.ite(selected, array, backing);
+            }
+            frame.slice_backings.insert(dst, backing);
+        }
+        let slot = at_mut(&mut frame.values, dst.0, "ValueId")?;
+        if slot.is_some() {
+            return Err(VcError::InvalidIr(format!(
+                "ValueId {} defined more than once",
+                dst.0
+            )));
+        }
+        *slot = Some(val);
+        frame.defined_values.push(dst);
+        Ok(())
+    }
+
     fn binding(&mut self, frame: &Frame, op: &Operand, name: &str) -> Result<TermId, VcError> {
         let ty = self.operand_type(frame, op)?;
+        if frame.func == self.harness
+            && let Type::Slice { elem } = underlying(self.program, ty)?
+        {
+            let Val::Slice(slice) = self.eval_operand(frame, op)? else {
+                return Err(VcError::InvalidIr("expected slice binding".into()));
+            };
+            let empty = self.empty_slice_array(*elem)?;
+            let backing = match op {
+                Operand::Value { id } => *frame
+                    .slice_backings
+                    .get(id)
+                    .ok_or_else(|| VcError::InvalidIr("missing slice snapshot".into()))?,
+                Operand::Const { .. } => empty,
+            };
+            let view = TermOp::SliceView(slice.window);
+            return Ok(self.intern(view, self.term_ty(empty).clone(), vec![backing, empty]));
+        }
         if let Type::Interface {
             open, implementors, ..
         } = underlying(self.program, ty)?
@@ -2431,19 +2493,6 @@ fn at<'v, T>(v: &'v [T], id: u32, what: &str) -> Result<&'v T, VcError> {
 fn at_mut<'v, T>(v: &'v mut [T], id: u32, what: &str) -> Result<&'v mut T, VcError> {
     v.get_mut(id as usize)
         .ok_or_else(|| VcError::InvalidIr(format!("{what} {id} out of range")))
-}
-
-fn set_value(frame: &mut Frame, dst: ir::ValueId, val: Val) -> Result<(), VcError> {
-    let slot = at_mut(&mut frame.values, dst.0, "ValueId")?;
-    if slot.is_some() {
-        return Err(VcError::InvalidIr(format!(
-            "ValueId {} defined more than once",
-            dst.0
-        )));
-    }
-    *slot = Some(val);
-    frame.defined_values.push(dst);
-    Ok(())
 }
 
 pub(crate) fn underlying(program: &Program, id: TypeId) -> Result<&Type, VcError> {

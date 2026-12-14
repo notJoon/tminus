@@ -1,7 +1,9 @@
 //! Symbolic execution state of the VC generator.
 
+use std::collections::HashMap;
+
 use crate::ir::{FuncId, TypeId, ValueId};
-use crate::term::TermId;
+use crate::term::{SliceWindow, TermId};
 
 id!(MapId, HasherId);
 
@@ -33,10 +35,7 @@ pub enum Val {
 pub struct SliceHeader {
     /// Object index and selection condition for each possible backing array.
     pub backing: Vec<(usize, TermId)>,
-    pub off: TermId,
-    pub len: TermId,
-    pub cap: TermId,
-    pub is_nil: TermId,
+    pub window: SliceWindow,
 }
 
 /// Per call locals, temporaries and path flags.
@@ -45,8 +44,10 @@ pub struct Frame {
     pub func: FuncId,
     pub(crate) dispatch_span: Option<crate::ir::Span>,
     pub locals: Vec<Val>,
-    pub addresses: std::collections::HashMap<crate::ir::LocalId, usize>,
+    pub addresses: HashMap<crate::ir::LocalId, usize>,
     pub values: Vec<Option<Val>>,
+    /// Backing array at the point a harness SSA slice value was captured.
+    pub(crate) slice_backings: HashMap<ValueId, TermId>,
     pub(crate) defined_values: Vec<ValueId>,
     pub path: TermId,
     pub returned: TermId,
@@ -62,6 +63,7 @@ impl Frame {
     pub(crate) fn clear_values_since(&mut self, mark: usize) {
         for id in self.defined_values.drain(mark..) {
             self.values[id.0 as usize] = None;
+            self.slice_backings.remove(&id);
         }
     }
 }
@@ -70,7 +72,7 @@ impl Frame {
 #[derive(Clone, Debug, Default)]
 pub struct Storage {
     pub objects: Vec<Object>,
-    pub(crate) field_objects: std::collections::HashMap<(usize, usize), usize>,
+    pub(crate) field_objects: HashMap<(usize, usize), usize>,
     pub buffers: Vec<Buffer>,
     pub maps: Vec<MapState>,
     pub hashers: Vec<HasherState>,

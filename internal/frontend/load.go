@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -169,18 +170,29 @@ func load(dir string, files []string, root string, stdlib bool) (*TypedPackage, 
 		}
 		for _, e := range entries {
 			name := e.Name()
-			if !e.IsDir() && isPackageSourceFile(name) {
-				if filepath.Ext(name) == ".go" {
-					match, err := build.Default.MatchFile(dir, name)
-					if err != nil {
-						return nil, err
-					}
-					if !match {
-						continue
-					}
-				}
-				names = append(names, name)
+			if e.IsDir() {
+				continue
 			}
+			switch filepath.Ext(name) {
+			case ".go":
+				if strings.HasSuffix(name, "_test.go") {
+					continue
+				}
+				match, err := build.Default.MatchFile(dir, name)
+				if err != nil {
+					return nil, err
+				}
+				if !match {
+					continue
+				}
+			case ".gno":
+				if strings.HasSuffix(name, "_test.gno") || strings.HasSuffix(name, "_filetest.gno") {
+					continue
+				}
+			default:
+				continue
+			}
+			names = append(names, name)
 		}
 	}
 	if len(names) == 0 {
@@ -259,6 +271,23 @@ type exportInfo struct {
 	Error      *struct{ Err string }
 }
 
+// go list reports module-version errors on stderr, but -e may put a compiler
+// mismatch in a package's JSON Error even when the command succeeds.
+var (
+	moduleVersionError   = regexp.MustCompile(`requires go >= ([^[:space:]]+) \(running go ([^; )]+)`)
+	compilerVersionError = regexp.MustCompile(`(?m)^compile: version "([^"\n]+)" does not match go tool version "([^"\n]+)"`)
+)
+
+func exportToolchainError(message string) error {
+	if m := moduleVersionError.FindStringSubmatch(message); m != nil {
+		return fmt.Errorf("Go export data requires Go >= %s, found Go %s: select a compatible go on PATH (export loading uses GOTOOLCHAIN=local)", m[1], m[2])
+	}
+	if m := compilerVersionError.FindStringSubmatch(message); m != nil {
+		return fmt.Errorf("Go export data: compiler %s does not match go tool %s: unset a stale GOROOT or align it with the go on PATH (export loading uses GOTOOLCHAIN=local)", m[1], m[2])
+	}
+	return nil
+}
+
 func importExports(dir string, files []*ast.File, goRoot string) (map[string]exportInfo, error) {
 	var paths []string
 	for _, file := range files {
@@ -293,6 +322,9 @@ func importExports(dir string, files []*ast.File, goRoot string) (map[string]exp
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
+	if mismatch := exportToolchainError(stderr.String()); mismatch != nil {
+		return nil, mismatch
+	}
 	if err != nil {
 		return nil, fmt.Errorf("go list %s: %w: %s", strings.Join(paths, " "), err, strings.TrimSpace(stderr.String()))
 	}
@@ -303,19 +335,14 @@ func importExports(dir string, files []*ast.File, goRoot string) (map[string]exp
 		if err := dec.Decode(&entry); err != nil {
 			return nil, err
 		}
+		if entry.Error != nil {
+			if mismatch := exportToolchainError(entry.Error.Err); mismatch != nil {
+				return nil, mismatch
+			}
+		}
 		exports[entry.ImportPath] = entry
 	}
 	return exports, nil
-}
-
-func isPackageSourceFile(name string) bool {
-	switch filepath.Ext(name) {
-	case ".go":
-		return !strings.HasSuffix(name, "_test.go")
-	case ".gno":
-		return !strings.HasSuffix(name, "_test.gno") && !strings.HasSuffix(name, "_filetest.gno")
-	}
-	return false
 }
 
 // moduleRoot returns the nearest directory at or above dir that holds go.mod.
