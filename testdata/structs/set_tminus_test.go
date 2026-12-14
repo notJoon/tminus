@@ -44,3 +44,16 @@ func VerifyKeyedLiteral(x Op) {
 	tm.Assert(a.Bytes[0] == 0)
 	tm.Assert(b.X == 0)
 }
+
+func fieldWrites(x, a Op) bool {
+	var m Links
+	m.Inner.Bytes[1] = 3
+	written := m.Inner.Bytes[1]
+	m.Inner.Bytes[1] = x
+	m.A = &a
+	return written == 3 && m.Inner.Bytes[1] == x && m.A == &a
+}
+
+func VerifySetField(x, a Op) {
+	tm.Assert(fieldWrites(x, a))
+}
