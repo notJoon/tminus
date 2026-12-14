@@ -168,11 +168,12 @@ impl TermEncoder<'_> {
             .unwrap();
             probe_names.push(name);
         }
-        let holds: Vec<_> = witnesses
-            .iter()
-            .map(|w| probe_names[w.holds].as_str())
-            .collect();
-        let goal = format!("(assert (not {}))\n", nary("and", "true", &holds));
+        let goal = violation_goal(&witnesses, &probe_names);
         Ok((witnesses, probe_names, goal))
     }
+}
+
+pub fn violation_goal(witnesses: &[Witness], probes: &[String]) -> String {
+    let holds: Vec<_> = witnesses.iter().map(|w| probes[w.holds].as_str()).collect();
+    format!("(assert (not {}))\n", nary("and", "true", &holds))
 }

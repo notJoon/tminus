@@ -763,6 +763,48 @@ fn model_probes_are_looked_up_by_declaration() {
 }
 
 #[test]
+fn safety_scan_keeps_a_model_when_the_remaining_goal_is_unknown() {
+    use smtenc::{EncoderConfig, SmtQuery, Witness};
+    use vcgen::{ObligationId, ir::Expect};
+
+    let mut query = SmtQuery {
+        spec: "partial".into(),
+        logic: "ALL".into(),
+        body: "(declare-const x Real)(declare-const a Bool)(declare-const b Bool)
+               (assert (= a (not b)))(assert (=> a (= (^ 2.0 x) 3.0)))"
+            .into(),
+        // Start with the easy violation. The remaining goal forces real exponentiation.
+        goal: "(assert (not a))".into(),
+        probes: vec!["a".into(), "b".into()],
+        witnesses: (0..2)
+            .map(|i| Witness {
+                obligation: ObligationId(i as u32),
+                holds: i,
+                values: vec![],
+            })
+            .collect(),
+        string_literals: vec![],
+        assumptions: vec![],
+        raws: vec![],
+        config: EncoderConfig { check_safety: true },
+    };
+    let outcome = runner::run_safety_scan(
+        &mut query,
+        Expect::Unsat,
+        std::time::Duration::from_secs(5),
+        None,
+    );
+    assert_eq!(outcome.verdict, runner::Verdict::Sat);
+    assert!(outcome.models.contains_key(&ObligationId(0)));
+    assert!(
+        outcome
+            .solver_note
+            .unwrap()
+            .contains("unchecked after unknown")
+    );
+}
+
+#[test]
 fn go_harness_verdicts_and_witnesses() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let run = |args: &[&str]| {
@@ -779,6 +821,8 @@ fn go_harness_verdicts_and_witnesses() {
     for expected in [
         "| VerifyQuotient | unsat | unsat | pass |",
         "| VerifyWrongQuotient | unsat | sat | fail |",
+        "| VerifyUnsupported | | error | fail |",
+        "Go harness requires a modeled body for strconv.Itoa",
         "| VerifyDivisor | unsat | sat | fail |",
         "| VerifyContradiction | unsat | vacuous | fail |",
         "failed postcondition at testdata/quotient/quotient_tminus_test.go:14:15\n\n    input d = 3\n    r = 4",
@@ -786,6 +830,15 @@ fn go_harness_verdicts_and_witnesses() {
     ] {
         assert!(report.contains(expected), "{report}");
     }
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_tminus"))
+            .current_dir(&root)
+            .args(["test", "testdata/quotient", "--only", "VerifyQuotient"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
     assert!(
         run(&["testdata/structs", "--only", "VerifySetTwice"])
             .status

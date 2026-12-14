@@ -133,7 +133,7 @@ impl Projection<'_> {
             if let Some(ids) = fields.get_mut("implementors") {
                 self.type_ids(ids);
             }
-            if fields["kind"] == "named" {
+            if fields.get("kind").is_some_and(|k| k == "named") {
                 // Executable method targets are edges in lowered call statements.
                 fields.remove("methods");
             } else if let Some(methods) = fields.get_mut("methods").and_then(Value::as_array_mut) {

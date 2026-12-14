@@ -9,6 +9,7 @@ use vcgen::term::SliceWindow;
 use vcgen::{AssumptionId, ObligationId, RawId};
 
 pub use encode::encode;
+pub use witness::violation_goal;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EncoderConfig {

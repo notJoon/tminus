@@ -65,11 +65,46 @@ fn is_spec(path: &Path) -> bool {
     path.as_os_str().as_encoded_bytes().ends_with(b".spec.json")
 }
 
-fn lower(path: &Path, flag: &str, only: Option<&str>) -> io::Result<std::process::Output> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LowerMode {
+    Spec,
+    Harness,
+    Scan,
+}
+
+impl LowerMode {
+    fn flag(self) -> &'static str {
+        match self {
+            LowerMode::Spec => "-spec",
+            LowerMode::Harness => "-harness",
+            LowerMode::Scan => "-scan",
+        }
+    }
+}
+
+struct LowerFailure {
+    not_found: bool,
+    message: String,
+}
+
+/// Runs tminus-lower and returns its stdout, or its trimmed stderr on failure.
+fn lower(path: &Path, flag: &str, only: Option<&str>) -> Result<Vec<u8>, LowerFailure> {
+    let output = lower_output(path, flag, only).map_err(|e| LowerFailure {
+        not_found: e.kind() == io::ErrorKind::NotFound,
+        message: e.to_string(),
+    })?;
+    if !output.status.success() {
+        return Err(LowerFailure {
+            not_found: false,
+            message: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        });
+    }
+    Ok(output.stdout)
+}
+
+fn lower_output(path: &Path, flag: &str, only: Option<&str>) -> io::Result<std::process::Output> {
     let invoke = |mut cmd: Command, path: &Path| {
-        if flag != "-spec"
-            && let Some(id) = only
-        {
+        if let Some(id) = only {
             cmd.args(["-spec-id", id]);
         }
         cmd.arg(flag).arg(path).output()
@@ -177,60 +212,51 @@ impl Report {
         inputs
     }
 
+    /// Lowers one input. Harness and scan modes emit one row per root, and a
+    /// spec ID filter is applied by the lowerer in those modes.
     fn load_programs(
         &mut self,
         path: &Path,
-        scan: bool,
-        harness: bool,
+        mode: LowerMode,
         only: Option<&str>,
     ) -> Result<Vec<Vec<u8>>, String> {
-        let flag = if scan {
-            "-scan"
-        } else if harness {
-            "-harness"
-        } else {
-            "-spec"
-        };
-        if scan || harness || is_spec(path) {
-            let output = lower(path, flag, only).map_err(|e| {
-                self.missing_lower |= e.kind() == io::ErrorKind::NotFound;
-                e.to_string()
-            })?;
-            if !output.status.success() {
-                return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-            }
-            if !scan {
-                return Ok(vec![output.stdout]);
-            }
-            #[derive(serde::Deserialize)]
-            struct ScanRow {
-                id: String,
-                error: Option<String>,
-                program: Option<Box<serde_json::value::RawValue>>,
-            }
-            let mut programs = Vec::new();
-            for row in serde_json::Deserializer::from_slice(&output.stdout).into_iter::<ScanRow>() {
-                let row = row.map_err(|e| e.to_string())?;
-                if let Some(error) = row.error {
-                    self.input_error(row.id, error);
-                } else if let Some(program) = row.program {
-                    programs.push(program.get().as_bytes().to_vec());
-                } else {
-                    return Err(format!("missing scan result for {}", row.id));
-                }
-            }
-            if programs.is_empty() && self.rows.is_empty() {
-                return Err("scan produced no results".into());
-            }
-            Ok(programs)
-        } else {
+        if mode == LowerMode::Spec && !is_spec(path) {
             if path.extension().is_none_or(|ext| ext != "json") {
                 return Err("expected a .spec.json file, a directory, or a .json program".into());
             }
-            fs::read(path)
+            return fs::read(path)
                 .map(|p| vec![p])
-                .map_err(|e| format!("read {}: {e}", path.display()))
+                .map_err(|e| format!("read {}: {e}", path.display()));
         }
+        let flag = mode.flag();
+        let stdout = lower(path, flag, only.filter(|_| mode != LowerMode::Spec)).map_err(|e| {
+            self.missing_lower |= e.not_found;
+            e.message
+        })?;
+        if mode == LowerMode::Spec {
+            return Ok(vec![stdout]);
+        }
+        #[derive(serde::Deserialize)]
+        struct LowerRow {
+            id: String,
+            error: Option<String>,
+            program: Option<Box<serde_json::value::RawValue>>,
+        }
+        if stdout.is_empty() && only.is_none() {
+            return Err(format!("{flag} produced no results"));
+        }
+        let mut programs = Vec::new();
+        for row in serde_json::Deserializer::from_slice(&stdout).into_iter::<LowerRow>() {
+            let row = row.map_err(|e| e.to_string())?;
+            if let Some(error) = row.error {
+                self.input_error(row.id, error);
+            } else if let Some(program) = row.program {
+                programs.push(program.get().as_bytes().to_vec());
+            } else {
+                return Err(format!("missing {flag} result for {}", row.id));
+            }
+        }
+        Ok(programs)
     }
 
     fn to_markdown(&self) -> String {
@@ -382,12 +408,9 @@ fn main() -> ExitCode {
     let inputs = match cli.command {
         Some(CommandMode::Test { pattern }) => {
             let result = lower(&pattern, "-discover", None)
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.message)
                 .and_then(|out| {
-                    if !out.status.success() {
-                        return Err(String::from_utf8_lossy(&out.stderr).trim().into());
-                    }
-                    serde_json::from_slice::<Vec<PathBuf>>(&out.stdout).map_err(|e| e.to_string())
+                    serde_json::from_slice::<Vec<PathBuf>>(&out).map_err(|e| e.to_string())
                 });
             match result {
                 Ok(paths) => paths,
@@ -414,12 +437,14 @@ fn main() -> ExitCode {
     let timeout = Duration::from_secs(cli.timeout);
     let mut ids = HashSet::new();
     for path in inputs {
-        let programs = match report.load_programs(
-            &path,
-            scan,
-            cli.harness || (discover && path.is_dir()),
-            if discover { None } else { cli.only.as_deref() },
-        ) {
+        let mode = if scan {
+            LowerMode::Scan
+        } else if cli.harness || (discover && path.is_dir()) {
+            LowerMode::Harness
+        } else {
+            LowerMode::Spec
+        };
+        let programs = match report.load_programs(&path, mode, cli.only.as_deref()) {
             Ok(programs) => programs,
             Err(message) => {
                 report.input_error(path.display().to_string(), message);
@@ -488,7 +513,7 @@ fn main() -> ExitCode {
     }
     if let Some(id) = cli.only
         && ids.is_empty()
-        && (!scan || report.rows.is_empty())
+        && !report.rows.iter().any(|row| row.id == *id)
     {
         report.input_error(id.clone(), format!("no spec matched {id}"));
     }
@@ -603,26 +628,22 @@ fn verify_spec(
                     })
                 }
                 Ok(mut query) => {
+                    let names = (!raw_model).then_some(program);
                     let outcome = if scan {
-                        runner::run_safety_scan(
-                            &mut query,
-                            spec.expect,
-                            timeout,
-                            (!raw_model).then_some(program),
-                        )
+                        runner::run_safety_scan(&mut query, spec.expect, timeout, names)
                     } else {
-                        run_with_model(
-                            &query,
-                            spec.expect,
-                            timeout,
-                            (!raw_model).then_some(program),
-                        )
+                        run_with_model(&query, spec.expect, timeout, names)
                     };
                     result.verdict = verdict_label(&outcome.verdict);
                     if let Verdict::Error(reason) = outcome.verdict {
                         result.error = Some(BuildError {
                             stage: "solver".into(),
                             message: reason,
+                        });
+                    } else if let Some(message) = outcome.solver_note {
+                        result.error = Some(BuildError {
+                            stage: "solver".into(),
+                            message,
                         });
                     } else if let Some(message) = outcome.witness_error {
                         result.verdict = "error".into();
