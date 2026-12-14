@@ -369,7 +369,14 @@ impl<'a> Executor<'a> {
         let witness = self.boxes[i].witness.clone();
         let value = self.choose_val(ty, Choice::Payload, &ctx)?;
         if let Some((name, active)) = witness {
-            self.record_value(&format!("{name} (payload)"), "", active, ty, &value)?;
+            self.record_value(
+                crate::WitnessScope::Reachable,
+                &format!("{name} (payload)"),
+                "",
+                active,
+                ty,
+                &value,
+            )?;
         }
         self.boxes[i].values.insert(ty, value.clone());
         Ok(Some(value))
@@ -536,6 +543,7 @@ impl<'a> Executor<'a> {
 
     pub(crate) fn record_value(
         &mut self,
+        scope: crate::WitnessScope,
         label: &str,
         suffix: &str,
         active: TermId,
@@ -547,7 +555,14 @@ impl<'a> Executor<'a> {
             Val::Struct(values) => {
                 if let Type::Struct { fields } = self.program.underlying(ty)? {
                     for (f, v) in fields.iter().zip(values) {
-                        self.record_value(&format!("{label}.{}", f.name), suffix, active, f.ty, v)?;
+                        self.record_value(
+                            scope,
+                            &format!("{label}.{}", f.name),
+                            suffix,
+                            active,
+                            f.ty,
+                            v,
+                        )?;
                     }
                 }
                 return Ok(());
@@ -566,11 +581,14 @@ impl<'a> Executor<'a> {
             Val::Scalar(t) | Val::Array(t) | Val::Ptr(t) => *t,
             Val::Slice(_) => return Ok(()),
         };
-        if suffix.is_empty() && matches!(self.terms.node(term).op, TermOp::Int(_) | TermOp::Bool(_))
+        if matches!(scope, crate::WitnessScope::Reachable)
+            && suffix.is_empty()
+            && matches!(self.terms.node(term).op, TermOp::Int(_) | TermOp::Bool(_))
         {
             return Ok(());
         }
         self.model_values.push(ModelValue {
+            scope,
             name,
             term,
             active,

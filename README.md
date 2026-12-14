@@ -38,7 +38,33 @@ tminus [--only <ID>] [--timeout <SECS>] [--out <FILE.md>] [--json <FILE>] <PATH>
 
 ## Specification
 
-Verifications specs are written in JSON with SMT-LIB predicates.
+In a same-package `*_tminus_test.go` file, write a `VerifyXxx` function with named
+integer, boolean or string inputs. Go's build constraints apply. For example,
+[the Quotient harnesses](testdata/quotient/quotient_tminus_test.go) include this proof.
+
+```go
+func VerifyQuotient(d int) {
+    tm.Assume(d == 3)
+    r := Quotient(d)
+    tm.Assert(r == 4)
+}
+```
+
+Import `github.com/notJoon/tminus/tm`. Place premises first, then straight-line
+calls and assignments, then one or more assertions. Same-package predicates
+can be ordinary Go functions. In premises they take scalar arguments by value.
+Run the package tests to type-check the harness, and tminus to verify it.
+
+```sh
+go test ./testdata/quotient
+tminus --harness ./testdata/quotient --only VerifyQuotient
+```
+
+Omit `--only` to run every harness in one package. Each expects `unsat`.
+A counterexample, contradictory premises, or a verification error fails the
+command. The Quotient package includes deliberately failing examples.
+
+JSON specs support external targets, SMT-LIB predicates and explicit call contracts.
 
 Start with [your first spec](experiments/net-http/README.md). [How tminus works](docs/HOW_IT_WORKS.md) explains what a verdict covers. See the [spec reference](docs/specification.md) for the format and supported semantics.
 

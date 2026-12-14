@@ -241,10 +241,24 @@ impl<'a> Executor<'a> {
                             } else {
                                 format!("*{label}")
                             };
-                            self.record_value(&label, "", active, *elem, &value)?;
+                            self.record_value(
+                                crate::WitnessScope::Reachable,
+                                &label,
+                                "",
+                                active,
+                                *elem,
+                                &value,
+                            )?;
                         }
                         (Val::Struct(_) | Val::Iface { .. }, _) => {
-                            self.record_value(&label, "", active, decl.ty, &val)?;
+                            self.record_value(
+                                crate::WitnessScope::Reachable,
+                                &label,
+                                "",
+                                active,
+                                decl.ty,
+                                &val,
+                            )?;
                         }
                         _ => {}
                     }
@@ -419,21 +433,34 @@ impl<'a> Executor<'a> {
                 origin,
                 dst,
                 max_cap,
+                input,
             } => {
                 if *max_cap != 0 {
                     return unsupported!("Choose max_cap for slices");
                 }
                 let id = func.value_ty(*dst)?;
                 if frame.func != self.spec.harness
-                    && !matches!(self.program.underlying(id)?, Type::Bool)
+                    && (input.is_some() || !matches!(self.program.underlying(id)?, Type::Bool))
                 {
-                    return invalid_ir!("non-boolean choice outside harness");
+                    return invalid_ir!("only evaluation order choices allowed outside harness");
                 }
                 let ctx = CreationContext {
                     origin: frame.to_origin(origin),
                     call: None,
                 };
                 let val = self.choose_val(id, Choice::Declaration, &ctx)?;
+                if let Some(name) = input {
+                    let Val::Scalar(term) = val else {
+                        return invalid_ir!("expected scalar harness input");
+                    };
+                    self.model_values.push(ModelValue {
+                        scope: crate::WitnessScope::Input,
+                        ty: id,
+                        name: format!("input {name}"),
+                        term,
+                        active,
+                    });
+                }
                 self.set_value(frame, *dst, val)
             }
 
@@ -481,7 +508,23 @@ impl<'a> Executor<'a> {
                 Ok(())
             }
 
-            Stmt::Assert { origin, cond } => {
+            Stmt::Assert {
+                origin,
+                cond,
+                locals,
+            } => {
+                for local in locals {
+                    let decl = func.local(*local)?;
+                    let val = self.read_place(frame, &Place::Local { local: *local })?;
+                    self.record_value(
+                        crate::WitnessScope::Claim(self.obligations.len()),
+                        &decl.name,
+                        "",
+                        active,
+                        decl.ty,
+                        &val,
+                    )?;
+                }
                 let predicate = self.eval_bool(frame, cond, "Assert")?;
                 let guard = if self.spec.allow_panic {
                     self.terms.or(active, self.explicit_panic)

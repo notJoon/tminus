@@ -14,6 +14,9 @@ use vcgen::{ObligationId, ObligationKind, generate};
 #[derive(Parser)]
 #[command(version, about = "Verify specs and report counterexamples")]
 struct Cli {
+    /// Verify Go harnesses in the given package directory
+    #[arg(long)]
+    harness: bool,
     /// Print raw solver values in counterexamples
     #[arg(long)]
     raw_model: bool,
@@ -38,10 +41,17 @@ fn is_spec(path: &Path) -> bool {
     path.as_os_str().as_encoded_bytes().ends_with(b".spec.json")
 }
 
-fn lower(path: &Path) -> io::Result<std::process::Output> {
-    let invoke = |mut cmd: Command| cmd.arg("-spec").arg(path).output();
+fn lower(path: &Path, harness: bool, only: Option<&str>) -> io::Result<std::process::Output> {
+    let invoke = |mut cmd: Command, path: &Path| {
+        if harness && let Some(id) = only {
+            cmd.args(["-spec-id", id]);
+        }
+        cmd.arg(if harness { "-harness" } else { "-spec" })
+            .arg(path)
+            .output()
+    };
     if let Some(bin) = env::var_os("TMINUS_LOWER") {
-        return invoke(Command::new(&bin)).map_err(|err| {
+        return invoke(Command::new(&bin), path).map_err(|err| {
             io::Error::new(
                 err.kind(),
                 format!("TMINUS_LOWER={} ({err})", Path::new(&bin).display()),
@@ -51,7 +61,7 @@ fn lower(path: &Path) -> io::Result<std::process::Output> {
     let name = format!("tminus-lower{}", env::consts::EXE_SUFFIX);
     let sibling = env::current_exe()?.with_file_name(&name);
     for bin in [&sibling, Path::new(&name)] {
-        match invoke(Command::new(bin)) {
+        match invoke(Command::new(bin), path) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
             other => return other,
         }
@@ -64,20 +74,17 @@ fn lower(path: &Path) -> io::Result<std::process::Output> {
                     .any(|line| line.trim() == "module github.com/notJoon/tminus")
             })
     }) {
-        return Command::new("go")
-            .current_dir(root)
-            .args(["run", "./cmd/tminus-lower", "-spec"])
-            .arg(cwd.join(path))
-            .output()
-            .map_err(|err| {
-                io::Error::new(
-                    err.kind(),
-                    format!(
-                        "tried {}, PATH, then go run ./cmd/tminus-lower: {err}",
-                        sibling.display()
-                    ),
-                )
-            });
+        let mut cmd = Command::new("go");
+        cmd.current_dir(root).args(["run", "./cmd/tminus-lower"]);
+        return invoke(cmd, &cwd.join(path)).map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!(
+                    "tried {}, PATH, then go run ./cmd/tminus-lower: {err}",
+                    sibling.display()
+                ),
+            )
+        });
     }
     Err(io::Error::new(
         io::ErrorKind::NotFound,
@@ -144,9 +151,14 @@ impl Report {
         inputs
     }
 
-    fn load_program(&mut self, path: &Path) -> Result<Program, String> {
-        let raw = if is_spec(path) {
-            let output = lower(path).map_err(|e| {
+    fn load_program(
+        &mut self,
+        path: &Path,
+        harness: bool,
+        only: Option<&str>,
+    ) -> Result<Program, String> {
+        let raw = if harness || is_spec(path) {
+            let output = lower(path, harness, only).map_err(|e| {
                 self.missing_lower |= e.kind() == io::ErrorKind::NotFound;
                 e.to_string()
             })?;
@@ -219,7 +231,9 @@ impl Report {
             for ob in &row.obligations {
                 let Some(model) = &ob.model else { continue };
                 let location = match (&ob.path, ob.line, ob.col) {
-                    (Some(path), Some(line), Some(col)) if ob.kind != "postcondition" => {
+                    (Some(path), Some(line), Some(col))
+                        if ob.spec.is_none() || ob.kind != "postcondition" =>
+                    {
                         format!("{path}:{line}:{col}")
                     }
                     _ => ob
@@ -283,7 +297,15 @@ fn model_value(value: &str) -> String {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let mut report = Report::default();
-    let inputs = report.collect_inputs(cli.paths);
+    let inputs = if cli.harness {
+        if cli.paths.len() != 1 || !cli.paths[0].is_dir() {
+            eprintln!("--harness requires one package directory");
+            return ExitCode::from(2);
+        }
+        cli.paths
+    } else {
+        report.collect_inputs(cli.paths)
+    };
     if inputs.is_empty() && report.rows.is_empty() {
         eprintln!("no input specs found");
         return ExitCode::from(2);
@@ -291,7 +313,7 @@ fn main() -> ExitCode {
     let timeout = Duration::from_secs(cli.timeout);
     let mut ids = HashSet::new();
     for path in inputs {
-        let program = match report.load_program(&path) {
+        let program = match report.load_program(&path, cli.harness, cli.only.as_deref()) {
             Ok(program) => program,
             Err(message) => {
                 report.input_error(path.display().to_string(), message);

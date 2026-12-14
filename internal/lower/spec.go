@@ -75,6 +75,8 @@ func (sb *specBuilder) specOrigin(field string) ir.Origin {
 	return o
 }
 
+const defaultLoopFuel = 34
+
 func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string, selected specSelection) error {
 	if len(spec.FuncLoopUnroll) > 0 {
 		return fmt.Errorf("spec %s: func_loop_unroll is not supported yet", spec.ID)
@@ -89,7 +91,7 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 		return fmt.Errorf("spec %s: negative max_loop_unroll %d", spec.ID, loopFuel)
 	}
 	if loopFuel == 0 {
-		loopFuel = 34 // must match the max_loop_unroll default in frontend.VerificationSpec
+		loopFuel = defaultLoopFuel // must match the max_loop_unroll default in frontend.VerificationSpec
 	}
 
 	sb := &specBuilder{

@@ -39,8 +39,13 @@ func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*ir.Program, 
 
 // LowerSelected translates the declarations selected for a validated suite.
 func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, selection Selection) (*ir.Program, error) {
+	return lowerSelected(pkg, suite, selection, nil)
+}
+
+func lowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, selection Selection, roots map[*types.Func]bool) (*ir.Program, error) {
 	l := &lowerer{
-		pkg: pkg,
+		roots: roots,
+		pkg:   pkg,
 		prog: ir.Program{
 			Version:         ir.Version,
 			ContractTargets: selection.contractTargets,
@@ -85,6 +90,11 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 
 	l.prog.Funcs = append(l.prog.Funcs, l.dispatchers...)
 	for i := range suite.Specs {
+		if roots != nil {
+			id := suite.Specs[i].ID
+			l.prog.Specs = append(l.prog.Specs, ir.Spec{ID: id, Harness: l.funcIDs[selection.specs[i].stepCallees[0]], Expect: "unsat", CheckSafety: true, LoopFuel: defaultLoopFuel})
+			continue
+		}
 		if err := l.lowerSpec(&suite.Specs[i], suite.SMTDefs, selection.specs[i]); err != nil {
 			return nil, err
 		}
@@ -98,6 +108,7 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 }
 
 type lowerer struct {
+	roots       map[*types.Func]bool
 	pkg         *frontend.TypedPackage
 	prog        ir.Program
 	types       typeTable
@@ -236,6 +247,13 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 	}
 	fb.fn.Hash = hash
 
+	if l.roots[obj] {
+		if err := fb.lowerHarness(decl); err != nil {
+			return err
+		}
+		l.prog.Funcs = append(l.prog.Funcs, fb.fn)
+		return nil
+	}
 	for _, stmt := range decl.Body.List {
 		if err := fb.lowerStmt(stmt); err != nil {
 			return fmt.Errorf("func %s: %w", name, err)

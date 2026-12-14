@@ -491,6 +491,9 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	if f == nil {
 		return nil, fmt.Errorf("%s: unsupported call target", fb.l.pos(c))
 	}
+	if intrinsic(f) != "" || fb.l.roots[f] {
+		return nil, fmt.Errorf("%s: %s can only be used as a harness entry point or top-level verification statement", fb.l.pos(c), f.FullName())
+	}
 	var recvSel *ast.SelectorExpr
 	if sel != nil && info.Selections[sel] != nil {
 		if info.Selections[sel].Kind() != types.MethodVal {
@@ -525,6 +528,9 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	}
 
 	if callee.Kind == ir.CalleeIface || callee.Kind == ir.CalleeExtern {
+		if fb.l.roots != nil {
+			return nil, fmt.Errorf("%s: Go harness requires a modeled body for %s", fb.l.pos(c), f.FullName())
+		}
 		callee.Contract = fb.l.contractIDs[f.Origin()]
 	}
 	args := []ir.Operand{}

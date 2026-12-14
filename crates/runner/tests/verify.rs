@@ -761,3 +761,39 @@ fn model_probes_are_looked_up_by_declaration() {
     );
     assert!(outcome.models.is_empty());
 }
+
+#[test]
+fn go_harness_verdicts_and_witnesses() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tminus"))
+            .arg("--harness")
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .unwrap()
+    };
+    let quotient = run(&["testdata/quotient"]);
+    assert_eq!(quotient.status.code(), Some(1));
+    let report = String::from_utf8(quotient.stdout).unwrap();
+    for expected in [
+        "| VerifyQuotient | unsat | unsat | pass |",
+        "| VerifyWrongQuotient | unsat | sat | fail |",
+        "| VerifyDivisor | unsat | sat | fail |",
+        "| VerifyContradiction | unsat | vacuous | fail |",
+        "failed postcondition at testdata/quotient/quotient_tminus_test.go:14:15\n\n    input d = 3\n    r = 4",
+        "failed div_zero at testdata/quotient/quotient.go:6:9\n\n    input d = 0",
+    ] {
+        assert!(report.contains(expected), "{report}");
+    }
+    assert!(
+        run(&["testdata/structs", "--only", "VerifySetTwice"])
+            .status
+            .success()
+    );
+    assert!(
+        !run(&["testdata/structs", "--only", "Missing"])
+            .status
+            .success()
+    );
+}

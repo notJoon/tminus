@@ -489,6 +489,16 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		if err != nil {
 			return err
 		}
+		if s.Input != "" {
+			switch fc.underlying(dstTy).(type) {
+			case ir.IntType, ir.BoolType, ir.StringType:
+			default:
+				return errors.New("named harness input must be scalar")
+			}
+			if !fc.harness {
+				return errors.New("named input outside harness")
+			}
+		}
 		switch base := fc.underlying(dstTy); base.(type) {
 		case ir.BoolType:
 		case ir.IntType, ir.StringType, ir.ArrayType, ir.StructType, ir.InterfaceType:
@@ -530,6 +540,11 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		}
 		return fc.checkBoolCond("trap", s.Span, s.Cond)
 	case ir.Assert:
+		for _, id := range s.Locals {
+			if _, err := fc.placeType(ir.Local{Local: id}); err != nil {
+				return err
+			}
+		}
 		return fc.checkBoolCond("assert", s.Span, s.Cond)
 	case ir.Assume:
 		return fc.checkBoolCond("assume", s.Span, s.Cond)

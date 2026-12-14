@@ -100,3 +100,42 @@ func TestKeepGoingLoadFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestGoHarnessDiscoveryAndBoundaries(t *testing.T) {
+	dir := t.TempDir()
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", fmt.Sprintf("module sample\n\ngo 1.27.0\n\nrequire github.com/notJoon/tminus v0.0.0\nreplace github.com/notJoon/tminus => %q\n", root))
+	write("source.go", "package sample\ntype cell struct { X int }; func Assert(x int) bool { return x > 0 }")
+	write("ordinary_test.go", "package sample\nvar _ = unknown")
+	write("tag_tminus_test.go", "//go:build harness_tag\n\npackage sample\nvar _ = unknown")
+	write("external_tminus_test.go", "package sample_test\nvar _ = unknown")
+	const imports = "package sample\nimport proof \"github.com/notJoon/tminus/tm\"\n"
+	check := func(body, want string) {
+		t.Helper()
+		write("sample_tminus_test.go", imports+body)
+		err := run([]string{"-harness", dir, "-spec-id", "VerifySample"}, io.Discard, io.Discard)
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Fatalf("want %q, got %v", want, err)
+		}
+	}
+	const body = "func VerifyOther(){ defer func(){}() }; func VerifySample(x int){proof.Assume(Assert(x)); var c cell; c.X=x; proof.Assert(Assert(c.X))}"
+	check(body, "")
+	t.Setenv("GOFLAGS", "-tags=harness_tag")
+	check(body, "undefined: unknown")
+	t.Setenv("GOFLAGS", "")
+	check("func VerifySample(){proof.Assert(true); proof.Assume(false)}", "Assume must precede")
+	check("func VerifySample(x int){proof.Assert(true); x++}", "trailing Assert")
+	check("func VerifySample(x int){ if x>0 {proof.Assert(true)} }", "straight-line")
+	check("func helper(){proof.Assert(false)}; func VerifySample(){helper(); proof.Assert(true)}", "top-level verification statement")
+	check("func VerifySample(){var c cell; proof.Assert(c.Removed == 0)}", "c.Removed undefined")
+	check("func VerifySample(){var c cell; c.Removed(); proof.Assert(true)}", "c.Removed undefined")
+}

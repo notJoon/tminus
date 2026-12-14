@@ -29,6 +29,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("tminus-lower", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	specPath := flags.String("spec", "", "path to .spec.json")
+	harness := flags.String("harness", "", "package directory containing Go harnesses")
 	id := flags.String("spec-id", "", "select one verification spec")
 	keep := flags.Bool("keep-going", false, "record each spec independently")
 	out := flags.String("out", "", "empty output directory for -keep-going")
@@ -37,6 +38,24 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return nil
 		}
 		return flagError{err}
+	}
+	if *harness != "" {
+		if *specPath != "" || *keep || *out != "" || flags.NArg() != 0 {
+			return errors.New("usage: tminus-lower -harness <package directory> [-spec-id VerifyXxx]")
+		}
+		pkg, roots, err := frontend.LoadHarnesses(*harness, *id)
+		if err != nil {
+			return err
+		}
+		draft, err := lower.LowerHarnesses(pkg, roots)
+		if err != nil {
+			return err
+		}
+		checked, err := ircheck.Check(draft)
+		if err != nil {
+			return err
+		}
+		return checked.WriteJSON(stdout)
 	}
 	if *specPath == "" || flags.NArg() != 0 {
 		return errors.New("usage: tminus-lower -spec <spec.json> [-spec-id <id>] [-keep-going -out <dir>]")
