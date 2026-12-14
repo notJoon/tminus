@@ -10,10 +10,11 @@ tminus is an SMT-based verification tool. It checks whether a sequence of functi
 Requires Go 1.27, Rust 1.100, and the Z3 library.
 
 ```sh
-go install ./cmd/tminus-lower
-cargo install --path crates/runner
+mise run install
 ```
 
+
+The command installs into Cargo’s bin directory (normally `~/.cargo/bin`). Put that directory on your PATH and keep the project’s Go toolchain active when verifying Go packages.
 
 ## Usage
 
@@ -40,7 +41,7 @@ tminus [--only <ID>] [--timeout <SECS>] [--out <FILE.md>] [--json <FILE>] <PATH>
 
 Verifications specs are written in JSON with SMT-LIB predicates.
 
-See [spec](specification.md) documentation for the format and supported semantics.
+Start with [your first spec](experiments/net-http/README.md). [How tminus works](docs/HOW_IT_WORKS.md) explains what a verdict covers. See the [spec reference](docs/specification.md) for the format and supported semantics.
 
 
 
