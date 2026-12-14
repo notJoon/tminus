@@ -1,0 +1,26 @@
+{
+  "suite_name": "image.Rectangle.Inset midpoint",
+  "package_dir": "${GOROOT}/src/image",
+  "smt_defs": [
+    "(define-fun box2 ((r (Array Int Int))) Bool (and (= (select r 2) (+ (select r 0) 2)) (= (select r 1) 0) (= (select r 3) 2)))",
+    "(define-fun centered ((r (Array Int Int)) (q (Array Int Int))) Bool (let ((cx (+ (select r 0) 1))) (and (= (select q 0) cx) (= (select q 1) 1) (= (select q 2) cx) (= (select q 3) 1))))"
+  ],
+  "specs": [{
+    "decls": [{"name": "r", "type": "Rectangle"}],
+    "steps": [{"call": "Rectangle.Inset", "receiver": "r", "args": ["2"], "returns": ["q"]}],
+    "cases": [
+      {
+        "id": "Inset_center_small_coordinates",
+        "preconditions": ["(box2 pre_r)", "(<= (- 1000000) (select pre_r 0) 1000000)"],
+        "postconditions": ["(centered pre_r post_q)"],
+        "expect": "unsat"
+      },
+      {
+        "id": "Inset_center_full_coordinates",
+        "preconditions": ["(box2 pre_r)"],
+        "postconditions": ["(centered pre_r post_q)"],
+        "expect": "sat"
+      }
+    ]
+  }]
+}

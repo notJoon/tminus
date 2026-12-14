@@ -78,7 +78,7 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 		fb.emit(ir.Jump{Origin: fb.at(s), Target: fb.label(s.Label)})
 		return nil
 	case *ast.DeclStmt:
-		return fb.lowerVarDecl(s)
+		return fb.lowerDecl(s)
 	case *ast.IncDecStmt:
 		op := ir.OpAdd
 		if s.Tok == token.DEC {
@@ -116,8 +116,11 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 	}
 }
 
-func (fb *funcBuilder) lowerVarDecl(s *ast.DeclStmt) error {
+func (fb *funcBuilder) lowerDecl(s *ast.DeclStmt) error {
 	decl, ok := s.Decl.(*ast.GenDecl)
+	if ok && decl.Tok == token.CONST {
+		return nil // go/types supplies the folded value at each use.
+	}
 	if !ok || decl.Tok != token.VAR {
 		return fmt.Errorf("%s: unsupported local declaration", fb.l.pos(s))
 	}

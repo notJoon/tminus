@@ -80,7 +80,7 @@ fn tminus_cli_outputs_and_rejections() {
     assert!(reason.contains("unknown_result"), "{reason}");
     assert!(
         String::from_utf8_lossy(&failed.stdout)
-            .contains(&format!("**Quotient_d3_is_4** solver: {reason}"))
+            .contains(&format!("**Quotient_d3_is_4**\n\nsolver: {reason}"))
     );
 
     // The first postcondition fails, but Z3 leaves the second probe quantified.
@@ -208,13 +208,11 @@ fn tminus_cli_outputs_and_rejections() {
             .count(),
         1
     );
-    assert!(
-        stdout.contains(
-            "**Quotient_d0_div_zero** failed div_zero at testdata/quotient/quotient.go:6:9"
-        )
-    );
     assert!(stdout.contains(
-        "**Quotient_d3_is_5** failed postcondition at postconditions[0]: pre_d = 3, post_r = 4"
+        "**Quotient_d0_div_zero**\n\nfailed div_zero at testdata/quotient/quotient.go:6:9"
+    ));
+    assert!(stdout.contains(
+        "**Quotient_d3_is_5**\n\nfailed postcondition: (= post_r 5) (postconditions[0])\n\n    pre_d = 3\n    post_r = 4"
     ));
 
     let rows: Vec<serde_json::Value> =
@@ -305,7 +303,7 @@ fn reports_whole_spec_vacuity() {
         ("Plain_unsat", "unsat"),
     ] {
         assert_eq!(row(id)["verdict"], verdict, "{id}");
-        let noted = text.contains(&format!("**{id}** premises unsatisfiable"));
+        let noted = text.contains(&format!("**{id}**\n\npremises unsatisfiable"));
         assert_eq!(noted, verdict == "vacuous", "{id}");
     }
 }
@@ -315,7 +313,7 @@ fn reports_assumptions_only_at_executed_call_sites() {
     let (text, rows) = suite_report("boundaries");
     for (id, verdict) in [("External_free", "sat"), ("External_contract", "unsat")] {
         assert!(text.contains(&format!(
-            "**{id}** {verdict} under assumptions  \nextern example.org/dep.Identity at "
+            "**{id}**\n\n{verdict} under assumptions\n\nextern example.org/dep.Identity at "
         )));
     }
     let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
@@ -598,7 +596,7 @@ fn net_http_first_spec_tutorial() {
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{text}");
     assert!(text.contains("| NoBody304 | unsat | unsat | pass |"));
-    assert!(text.contains("pre_code = 304, post_ok = false"));
+    assert!(text.contains("pre_code = 304\n    post_ok = false"));
     let (text, rows) = spec_report("experiments/net-http/status.spec.json");
     assert_eq!(rows.len(), 5);
     assert!(text.contains("post_text = \"\""));

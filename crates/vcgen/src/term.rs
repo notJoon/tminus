@@ -127,14 +127,10 @@ pub(crate) struct Terms {
 impl Terms {
     pub fn new() -> Self {
         let mut table = TermTable::new();
-        debug_assert_eq!(
-            intern(&mut table, TermOp::Bool(true), Ty::Bool, vec![]),
-            TRUE
-        );
-        debug_assert_eq!(
-            intern(&mut table, TermOp::Bool(false), Ty::Bool, vec![]),
-            FALSE
-        );
+        let true_id = intern(&mut table, TermOp::Bool(true), Ty::Bool, vec![]);
+        let false_id = intern(&mut table, TermOp::Bool(false), Ty::Bool, vec![]);
+        debug_assert_eq!(true_id, TRUE);
+        debug_assert_eq!(false_id, FALSE);
         Self {
             table,
             choose_count: 0,
@@ -387,5 +383,17 @@ impl Terms {
             other => return unsupported!("eval op {other:?}"),
         };
         Ok(self.fold_op(top, ty, args))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_terms_reserves_boolean_ids() {
+        let terms = Terms::new();
+        assert_eq!(terms.node(TRUE).op, TermOp::Bool(true));
+        assert_eq!(terms.node(FALSE).op, TermOp::Bool(false));
     }
 }

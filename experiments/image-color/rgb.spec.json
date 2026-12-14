@@ -1,0 +1,26 @@
+{
+  "suite_name": "image/color.RGBToYCbCr",
+  "package_dir": "${GOROOT}/src/image/color",
+  "smt_defs": [
+    "(define-fun round16 ((x Int)) Int (div (+ x 32768) 65536))",
+    "(define-fun chroma ((x Int)) Int (let ((n (+ 128 (round16 x)))) (ite (< n 0) 0 (ite (> n 255) 255 n))))"
+  ],
+  "specs": [
+    {
+      "id": "RGBToYCbCr_gray",
+      "decls": [{"name": "v", "type": "uint8"}],
+      "steps": [{"call": "RGBToYCbCr", "args": ["v", "v", "v"], "returns": ["y", "cb", "cr"]}],
+      "postconditions": ["(and (= post_y pre_v) (= post_cb 128) (= post_cr 128))"]
+    },
+    {
+      "id": "RGBToYCbCr_fixed_point",
+      "decls": [{"name": "r", "type": "uint8"}, {"name": "g", "type": "uint8"}, {"name": "b", "type": "uint8"}],
+      "steps": [{"call": "RGBToYCbCr", "args": ["r", "g", "b"], "returns": ["y", "cb", "cr"]}],
+      "postconditions": [
+        "(= post_y (round16 (+ (* 19595 pre_r) (* 38470 pre_g) (* 7471 pre_b))))",
+        "(= post_cb (chroma (+ (* (- 11056) pre_r) (* (- 21712) pre_g) (* 32768 pre_b))))",
+        "(= post_cr (chroma (+ (* 32768 pre_r) (* (- 27440) pre_g) (* (- 5328) pre_b))))"
+      ]
+    }
+  ]
+}
