@@ -148,11 +148,11 @@ Call arguments and assignment values are JSON strings containing a declaration n
 
 ## Predicates
 
-Preconditions, postconditions, and contracts contain Boolean SMT-LIB expressions. Each precondition is assumed and each postcondition is checked separately.
+Preconditions, postconditions, and contracts contain Boolean SMT-LIB expressions. Each precondition is assumed and each postcondition is checked separately. SMT-LIB is the predicate language for all frontends. This keeps existing suites compatible and gives each predicate the same arithmetic and comparison rules regardless of the source language. The frontend interprets source-specific type names, calls, and observed paths.
 
 ### Names
 
-Declaration names, return names, and snapshot labels accept ASCII letters, digits, and the punctuation `~!@$%^&*_-+=<>.?/`. An identifier cannot start with a digit. Generated state names must be unambiguous.
+Declaration names, return names, and snapshot labels accept ASCII letters, digits, and the punctuation `~!@$%^&*_-+=<>.?/`. An identifier cannot start with a digit. Generated state names must be unambiguous. Prefixes such as `saved_`, `written_`, and `linked_` come from the Step’s chosen snapshot label.
 
 | Symbol | Available in | Meaning |
 | --- | --- | --- |
@@ -161,6 +161,7 @@ Declaration names, return names, and snapshot labels accept ASCII letters, digit
 | `post_r` | Postconditions | Named result of a call. |
 | `saved_d` | Postconditions | Value of declaration `d` immediately after the Step labeled `saved`. |
 | `post_panicked` | Postconditions | Whether the execution reached an explicit panic. |
+| `arg0`, `result0` | Contracts | Arguments and results of an abstract call, numbered from zero. A method’s receiver occupies `arg0`. |
 
 ### Observed values
 
@@ -217,7 +218,7 @@ A target in `opaque_function` produces the same results for the same arguments, 
 
 ### Contracts
 
-Each contract constrains results whenever its target is abstracted, including at a recursion cutoff. Arguments are `arg0`, `arg1`, … and results are `result0`, `result1`, …. For a method, `arg0` is the receiver. Imported targets use fully qualified names such as `example.org/dep.F` or `(*example.org/dep.T).M`.
+Each contract constrains results whenever its target is abstracted, including at a recursion cutoff. Argument and result bindings are listed under [Names](#names). Imported targets use fully qualified names such as `example.org/dep.F` or `(*example.org/dep.T).M`.
 
 For example, `"contracts":{"example.org/dep.Identity":["(= result0 arg0)"]}` assumes the result equals its argument. Omitting a contract permits any result consistent with the call mode and type. An unused contract fails the Case.
 
@@ -279,4 +280,6 @@ String operations beyond equality and inequality are unsupported, including leng
 
 Relative `package_dir` paths resolve from the Suite file’s directory. Absolute paths are accepted. A leading `${GOROOT}` resolves through `go env GOROOT`. A `${GNO_DIR}` reference requires a nonempty `GNO_DIR` environment variable.
 
-Without an explicit file list, discovery includes non-test Go files matching the active build constraints and non-test, non-filetest Gno sources. Relative entries in `files` resolve from the package directory. The frontend obtains Go export data via `go list -mod=readonly -export` using the toolchain on `PATH`. Cached dependencies and local module replacements work offline.
+Without an explicit file list, discovery includes non-test Go files matching the active build constraints and non-test, non-filetest Gno sources. Relative entries in `files` resolve from the package directory.
+
+The frontend reads import data offline with `go list -mod=readonly -export` (`-mod=vendor` for standard-library suites). It sets `GOTOOLCHAIN=local` for this command, so the active Go installation must satisfy the target module’s minimum version and its compiler must match its `go` executable. Dependencies must be cached, available through local module replacements, or supplied by the Go distribution.

@@ -1,8 +1,7 @@
 package frontend
 
 // SuiteSpec keeps the existing go2smt .spec.json input format.
-// Expression strings are raw SMT-LIB. Unprefixed strings keep that meaning
-// while the spec language decision (review 3.2) is pending.
+// Predicate strings use SMT-LIB across frontends.
 type SuiteSpec struct {
 	Implementors map[string][]string `json:"implementors,omitempty"`
 	sourceRoot   string

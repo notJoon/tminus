@@ -7,14 +7,13 @@ tminus is an SMT-based verification tool. It checks whether a sequence of functi
 
 ## Install
 
-Requires Go 1.27, Rust 1.100, and the Z3 library.
+Requires Go 1.27, Rust 1.100, and the Z3 library. For a custom Z3 install, set `LIBRARY_PATH` to the directory containing `libz3`.
 
 ```sh
 mise run install
 ```
 
-
-The command installs into Cargo’s bin directory (normally `~/.cargo/bin`). Put that directory on your PATH and keep the project’s Go toolchain active when verifying Go packages.
+Add Cargo’s bin directory (normally `~/.cargo/bin`) to your PATH. Go imports use the active toolchain with `GOTOOLCHAIN=local`. See [Package loading](docs/specification.md#package-loading) for details.
 
 ## Usage
 

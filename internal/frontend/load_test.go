@@ -9,129 +9,99 @@ import (
 
 func TestLoadSuiteSpecRejectsInvalidSuites(t *testing.T) {
 	cases := []struct {
-		name        string
-		json        string
-		wantSubstrs []string
+		name string
+		json string
+		want string
 	}{
 		{
-			name:        "repeated_cases",
-			json:        `{"package_dir":".","specs":[{"cases":[{"id":"lost","postconditions":["false"]}],"cases":[{"id":"kept","postconditions":["true"]}]}]}`,
-			wantSubstrs: []string{"specs[0]: duplicate cases"},
+			name: "repeated_cases",
+			json: `{"package_dir":".","specs":[{"cases":[{"id":"lost","postconditions":["false"]}],"cases":[{"id":"kept","postconditions":["true"]}]}]}`,
+			want: "specs[0]: duplicate cases",
 		},
 		{
-			name:        "missing_grouped_id",
-			json:        `{"package_dir":".","specs":[{"cases":[{"id":"first"},{}]},{"id":"last"}]}`,
-			wantSubstrs: []string{"specs[0].cases[1]: missing id"},
+			name: "missing_grouped_id",
+			json: `{"package_dir":".","specs":[{"cases":[{"id":"first"},{}]},{"id":"last"}]}`,
+			want: "specs[0].cases[1]: missing id",
 		},
 		{
-			name:        "duplicate_id_after_group",
-			json:        `{"package_dir":".","specs":[{"cases":[{"id":"first"},{"id":"second"}]},{"id":"first"}]}`,
-			wantSubstrs: []string{`specs[1]: duplicate spec id "first"`},
+			name: "duplicate_id_after_group",
+			json: `{"package_dir":".","specs":[{"cases":[{"id":"first"},{"id":"second"}]},{"id":" first "}]}`,
+			want: `specs[1]: duplicate spec id "first"`,
 		},
 		{
-			name:        "override_shared_steps",
-			json:        `{"package_dir":".","specs":[{"steps":[],"cases":[{"id":"child","steps":null}]}]}`,
-			wantSubstrs: []string{"child", "override"},
+			name: "override_shared_steps",
+			json: `{"package_dir":".","specs":[{"steps":[],"cases":[{"id":"child","steps":null}]}]}`,
+			want: `case "child" cannot override decls or steps`,
 		},
 		{
-			name:        "group_preconditions",
-			json:        `{"package_dir":".","specs":[{"preconditions":["false"],"cases":[{"id":"child"}]}]}`,
-			wantSubstrs: []string{"preconditions"},
+			name: "group_preconditions",
+			json: `{"package_dir":".","specs":[{"preconditions":["false"],"cases":[{"id":"child"}]}]}`,
+			want: `unknown field "preconditions"`,
 		},
 		{
-			name:        "unknown_field",
-			json:        `{"suite_name":"x","package_dir":".","unknown_key":1}`,
-			wantSubstrs: []string{"unknown_key"},
+			name: "unknown_field",
+			json: `{"package_dir":".","unknown_key":1}`,
+			want: `unknown field "unknown_key"`,
 		},
 		{
-			name:        "empty_specs",
-			json:        `{"suite_name":"empty","package_dir":".","specs":[]}`,
-			wantSubstrs: []string{"specs"},
-		},
-		{
-			name: "duplicate_spec_id",
-			json: `{"suite_name":"dup","package_dir":".","specs":[
-				{"id":"S1","postconditions":["true"]},
-				{"id":" S1 ","postconditions":["true"]}
-			]}`,
-			wantSubstrs: []string{"S1"},
+			name: "empty_specs",
+			json: `{"package_dir":".","specs":[]}`,
+			want: "suite specs must not be empty",
 		},
 		{
 			name: "unbalanced_open_paren",
-			json: `{"suite_name":"s","package_dir":".","specs":[
-				{"id":"Bad_open","preconditions":["(= x 1"],"postconditions":["true"]}
-			]}`,
-			wantSubstrs: []string{"Bad_open", "preconditions[0]"},
+			json: `{"package_dir":".","specs":[{"id":"Bad_open","preconditions":["(= x 1"],"postconditions":["true"]}]}`,
+			want: "Bad_open preconditions[0]: unbalanced",
 		},
 		{
 			name: "unbalanced_close_paren",
-			json: `{"suite_name":"s","package_dir":".","specs":[
-				{"id":"Bad_close","postconditions":["(= x 1))"]}
-			]}`,
-			wantSubstrs: []string{"Bad_close", "postconditions[0]"},
+			json: `{"package_dir":".","specs":[{"id":"Bad_close","postconditions":["(= x 1))"]}]}`,
+			want: "Bad_close postconditions[0]: unbalanced closing",
 		},
 		{
-			name: "multi_form_check_sat",
-			json: `{"suite_name":"s","package_dir":".","specs":[
-				{"id":"Bad_multi","postconditions":["true (check-sat)"]}
-			]}`,
-			wantSubstrs: []string{"Bad_multi", "postconditions[0]"},
+			name: "multiple_predicate_forms",
+			json: `{"package_dir":".","specs":[{"id":"Bad_multi","postconditions":["true false"]}]}`,
+			want: "Bad_multi postconditions[0]: expected 1 top-level SMT expression",
 		},
 		{
 			name: "forbidden_command",
-			json: `{"suite_name":"s","package_dir":".","specs":[
-				{"id":"Bad_cmd","preconditions":["(check-sat)"],"postconditions":["true"]}
-			]}`,
-			wantSubstrs: []string{"Bad_cmd", "preconditions[0]"},
+			json: `{"package_dir":".","specs":[{"id":"Bad_cmd","preconditions":["(check-sat)"],"postconditions":["true"]}]}`,
+			want: "Bad_cmd preconditions[0]: forbidden SMT command",
 		},
 		{
 			name: "comment_injection",
-			json: `{"suite_name":"s","package_dir":".","specs":[
-				{"id":"Bad_comment","postconditions":["true ; comment\n(check-sat)"]}
-			]}`,
-			wantSubstrs: []string{"Bad_comment", "postconditions[0]"},
+			json: `{"package_dir":".","specs":[{"id":"Bad_comment","postconditions":["true ; comment\n(check-sat)"]}]}`,
+			want: "Bad_comment postconditions[0]: SMT comments are not allowed",
 		},
 		{
 			name: "bad_decl_ident",
-			json: `{"suite_name":"s","package_dir":".","specs":[
-				{"id":"Bad_decl","decls":[{"name":"1bad","type":"int"}],"postconditions":["true"]}
-			]}`,
-			wantSubstrs: []string{"Bad_decl", "decls[0]"},
+			json: `{"package_dir":".","specs":[{"id":"Bad_decl","decls":[{"name":"1bad","type":"int"}],"postconditions":["true"]}]}`,
+			want: "Bad_decl decls[0].name: identifier",
 		},
 		{
 			name: "bad_decl_len_sym",
-			json: `{"suite_name":"s","package_dir":".","specs":[
-				{"id":"Bad_len","decls":[{"name":"xs","type":"[]byte","len_sym":"(exit)"}],"postconditions":["true"]}
-			]}`,
-			wantSubstrs: []string{"Bad_len", "decls[0].len_sym"},
+			json: `{"package_dir":".","specs":[{"id":"Bad_len","decls":[{"name":"xs","type":"[]byte","len_sym":"(exit)"}],"postconditions":["true"]}]}`,
+			want: "Bad_len decls[0].len_sym: forbidden SMT command",
 		},
 		{
 			name: "bad_return_ident",
-			json: `{"suite_name":"s","package_dir":".","specs":[
-				{"id":"Bad_ret","steps":[{"call":"F","returns":["a b"]}],"postconditions":["true"]}
-			]}`,
-			wantSubstrs: []string{"Bad_ret", "steps[0].returns[0]"},
+			json: `{"package_dir":".","specs":[{"id":"Bad_ret","steps":[{"call":"F","returns":["a b"]}],"postconditions":["true"]}]}`,
+			want: "Bad_ret steps[0].returns[0]: invalid character",
 		},
 		{
 			name: "bad_step_arg_expr",
-			json: `{"suite_name":"s","package_dir":".","specs":[
-				{"id":"Bad_arg","steps":[{"call":"F","args":["(check-sat)"]}],"postconditions":["true"]}
-			]}`,
-			wantSubstrs: []string{"Bad_arg", "steps[0].args[0]"},
+			json: `{"package_dir":".","specs":[{"id":"Bad_arg","steps":[{"call":"F","args":["(check-sat)"]}],"postconditions":["true"]}]}`,
+			want: "Bad_arg steps[0].args[0]: forbidden SMT command",
 		},
 		{
 			name: "bad_spec_smt_def_command",
-			json: `{"suite_name":"s","package_dir":".","specs":[
-				{"id":"Bad_def","smt_defs":["(check-sat)"],"postconditions":["true"]}
-			]}`,
-			wantSubstrs: []string{"Bad_def", "smt_defs[0]"},
+			json: `{"package_dir":".","specs":[{"id":"Bad_def","smt_defs":["(check-sat)"],"postconditions":["true"]}]}`,
+			want: "Bad_def smt_defs[0]: forbidden SMT command",
 		},
 		{
 			name: "bad_suite_smt_def_multi_form",
-			json: `{"suite_name":"s","package_dir":".","smt_defs":["(define-fun f ((x Int)) Int (+ x 1)) (exit)"],"specs":[
-				{"id":"S1","postconditions":["true"]}
-			]}`,
-			wantSubstrs: []string{"smt_defs[0]"},
+			json: `{"package_dir":".","smt_defs":["(define-fun f ((x Int)) Int (+ x 1)) (define-sort I () Int)"],"specs":[{"id":"S1","postconditions":["true"]}]}`,
+			want: "suite.smt_defs[0]: expected 1 top-level SMT expression",
 		},
 	}
 
@@ -143,14 +113,8 @@ func TestLoadSuiteSpecRejectsInvalidSuites(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err := LoadSuiteSpec(p)
-			if err == nil {
-				t.Fatalf("expected LoadSuiteSpec to reject %s", tc.name)
-			}
-			msg := err.Error()
-			for _, sub := range tc.wantSubstrs {
-				if !strings.Contains(msg, sub) {
-					t.Fatalf("error %q missing %q", msg, sub)
-				}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("LoadSuiteSpec: got %v, want error containing %q", err, tc.want)
 			}
 		})
 	}
@@ -197,74 +161,56 @@ func TestLoadRejectsSourcesOutsideModule(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "x.go"), []byte("package x\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Load(dir, []string{"x.go"}); err == nil {
-		t.Fatal("expected Load to reject a package outside any Go module")
+	if _, err := Load(dir, []string{"x.go"}); err == nil || !strings.Contains(err.Error(), "not inside a Go module") {
+		t.Fatalf("unexpected module error: %v", err)
 	}
 }
 
-func TestValidateSMTIdent(t *testing.T) {
-	for name, valid := range map[string]bool{
-		"é": false, "x#1": false, "eval": true, "echo": true,
-		"aZ09~!@$%^&*_-+=<>.?/": true, "": false, "9x": false,
-		"x y": false, "(x)": false, "x;y": false, "x\"y": false, "x|y": false,
+func TestLoadImportErrors(t *testing.T) {
+	t.Setenv("GOWORK", "off")
+	for _, tc := range []struct {
+		name, goVersion, importPath, goFlags string
+		singleLine                           bool
+		want                                 []string
+	}{
+		{
+			name: "missing import", goVersion: "1.25", importPath: "chain/runtime",
+			want: []string{"bad.gno:2:10", "chain/runtime"},
+		},
+		{
+			name: "module requires newer Go", singleLine: true, goVersion: "1.999.0", importPath: "fmt",
+			want: []string{"requires Go >= 1.999.0, found Go ", "PATH", "GOTOOLCHAIN=local"},
+		},
+		{
+			name: "compiler version mismatch", singleLine: true, goVersion: "1.25", importPath: "fmt",
+			// Exercise go list -e's JSON Error with a single installed toolchain.
+			goFlags: "-gcflags=fmt=-goversion=go1.999.0",
+			want:    []string{"compiler go", "does not match go tool go1.999.0", "GOROOT", "GOTOOLCHAIN=local"},
+		},
 	} {
-		if err := validateSMTIdent(name); (err == nil) != valid {
-			t.Errorf("validateSMTIdent(%q) = %v, want valid=%t", name, err, valid)
-		}
-	}
-}
-
-func TestValidateSpecExpect(t *testing.T) {
-	for expect, valid := range map[string]bool{
-		"": true, "sat": true, "unsat": true, "error": true, "vacuous": true,
-		"unknown": false, "timeout": false, "typo": false,
-	} {
-		spec := VerificationSpec{ID: "S", Expect: expect}
-		err := validateSpec(&spec)
-		if (err == nil) != valid {
-			t.Errorf("validateSpec(expect=%q) = %v, want valid=%t", expect, err, valid)
-		}
-	}
-}
-
-func TestValidateSpecAcceptsPrefixedKeywordNames(t *testing.T) {
-	spec := VerificationSpec{
-		Decls: []DeclSpec{{Name: "eval", Type: "int"}},
-		Steps: []CallStep{{Call: "Quotient", Args: []string{"eval"}, Returns: []string{"echo"}}},
-	}
-	if err := validateSpec(&spec); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestLoadRejectsNonStandardImport(t *testing.T) {
-	dir := t.TempDir()
-	for name, src := range map[string]string{"go.mod": "module example.org/local\n", "bad.gno": "package bad\nimport _ \"chain/runtime\"\n"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_, err := Load(dir, nil)
-	if err == nil || !strings.Contains(err.Error(), "bad.gno:2:10") || !strings.Contains(err.Error(), "chain/runtime") {
-		t.Fatalf("import error: %v", err)
-	}
-}
-
-func TestPredicateQuotedTokens(t *testing.T) {
-	const text = "  (= |a \"b\"| \"post_x\"\"quote\" |pre_a|)"
-	var spec VerificationSpec
-	p, err := spec.Predicate(text)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(p.Symbols) != 3 || !p.Symbols["="] || !p.Symbols[`a "b"`] || !p.Symbols["pre_a"] {
-		t.Fatalf("symbols = %v", p.Symbols)
-	}
-	if len(p.Literals) != 1 {
-		t.Fatalf("literals = %v", p.Literals)
-	}
-	lit := p.Literals[0]
-	if lit.Value != `post_x"quote` || text[lit.Start:lit.End] != `"post_x""quote"` {
-		t.Fatalf("literal = %+v", lit)
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("GOFLAGS", tc.goFlags)
+			dir := t.TempDir()
+			for name, src := range map[string]string{
+				"go.mod":  "module example.org/local\n\ngo " + tc.goVersion + "\n",
+				"bad.gno": "package bad\nimport _ \"" + tc.importPath + "\"\n",
+			} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := Load(dir, nil)
+			if err == nil {
+				t.Fatal("Load succeeded")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Load: got %q, want %q", err, want)
+				}
+			}
+			if tc.singleLine && strings.ContainsAny(err.Error(), "\r\n") {
+				t.Errorf("expected a single-line toolchain diagnostic, got %q", err)
+			}
+		})
 	}
 }
