@@ -410,7 +410,6 @@ impl<'a> Executor<'a> {
             Type::Slice { .. } => Val::Slice(SliceHeader {
                 backing: vec![],
                 window: SliceWindow::Nil,
-                cap: 0,
             }),
             Type::Struct { fields } => Val::Struct(
                 fields
@@ -663,26 +662,24 @@ impl<'a> Executor<'a> {
                     return Err(VcError::InvalidIr("array slice arity".into()));
                 };
                 let (id, ty) = self.pointer(frame, ptr)?;
-                let Type::Array { len: cap, .. } = underlying(self.program, ty)? else {
+                let Type::Array { len, .. } = underlying(self.program, ty)? else {
                     return Err(VcError::InvalidIr("array slice base".into()));
                 };
                 let off = self.eval_scalar(frame, lo)?;
                 let hi = self.eval_scalar(frame, hi)?;
                 let start = self.slice_bound(off)?;
                 let end = self.slice_bound(hi)?;
-                if start > end || end > *cap {
+                if start > end || end > *len {
                     return Err(VcError::InvalidIr(
                         "invalid constant array slice bounds".into(),
                     ));
                 }
-                let cap = *cap - start;
                 let slice = SliceHeader {
                     backing: self.object_candidates(id, ty)?,
                     window: SliceWindow::Elements {
                         offset: start,
                         len: end - start,
                     },
-                    cap,
                 };
                 self.set_value(frame, *dst, Val::Slice(slice))
             }
@@ -2313,15 +2310,8 @@ impl<'a> Executor<'a> {
         if frame.func == self.harness
             && let Val::Slice(slice) = &val
         {
-            let Type::Slice { elem } = underlying(
-                self.program,
-                *at(
-                    &self.program.funcs[frame.func.0 as usize].values,
-                    dst.0,
-                    "ValueId",
-                )?,
-            )?
-            else {
+            let ty = self.operand_type(frame, &Operand::Value { id: dst })?;
+            let Type::Slice { elem } = underlying(self.program, ty)? else {
                 return Err(VcError::InvalidIr("slice has non-slice SSA type".into()));
             };
             let mut backing = self.empty_slice_array(*elem)?;

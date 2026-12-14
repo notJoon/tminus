@@ -170,18 +170,29 @@ func load(dir string, files []string, root string, stdlib bool) (*TypedPackage, 
 		}
 		for _, e := range entries {
 			name := e.Name()
-			if !e.IsDir() && isPackageSourceFile(name) {
-				if filepath.Ext(name) == ".go" {
-					match, err := build.Default.MatchFile(dir, name)
-					if err != nil {
-						return nil, err
-					}
-					if !match {
-						continue
-					}
-				}
-				names = append(names, name)
+			if e.IsDir() {
+				continue
 			}
+			switch filepath.Ext(name) {
+			case ".go":
+				if strings.HasSuffix(name, "_test.go") {
+					continue
+				}
+				match, err := build.Default.MatchFile(dir, name)
+				if err != nil {
+					return nil, err
+				}
+				if !match {
+					continue
+				}
+			case ".gno":
+				if strings.HasSuffix(name, "_test.gno") || strings.HasSuffix(name, "_filetest.gno") {
+					continue
+				}
+			default:
+				continue
+			}
+			names = append(names, name)
 		}
 	}
 	if len(names) == 0 {
@@ -332,16 +343,6 @@ func importExports(dir string, files []*ast.File, goRoot string) (map[string]exp
 		exports[entry.ImportPath] = entry
 	}
 	return exports, nil
-}
-
-func isPackageSourceFile(name string) bool {
-	switch filepath.Ext(name) {
-	case ".go":
-		return !strings.HasSuffix(name, "_test.go")
-	case ".gno":
-		return !strings.HasSuffix(name, "_test.gno") && !strings.HasSuffix(name, "_filetest.gno")
-	}
-	return false
 }
 
 // moduleRoot returns the nearest directory at or above dir that holds go.mod.

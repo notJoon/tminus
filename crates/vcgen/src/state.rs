@@ -36,7 +36,6 @@ pub struct SliceHeader {
     /// Object index and selection condition for each possible backing array.
     pub backing: Vec<(usize, TermId)>,
     pub window: SliceWindow,
-    pub cap: u64,
 }
 
 /// Per call locals, temporaries and path flags.
