@@ -9,7 +9,7 @@ import (
 )
 
 func TestDocumentedSpecFields(t *testing.T) {
-	doc, err := os.ReadFile("../../specification.md")
+	doc, err := os.ReadFile("../../docs/specification.md")
 	if err != nil {
 		t.Fatal(err)
 	}

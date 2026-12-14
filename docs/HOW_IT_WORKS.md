@@ -57,4 +57,4 @@ If no starting state satisfies the preconditions, tminus reports `vacuous` inste
 
 Verification can also depend on assumptions about code outside the model. If an imported function is modeled by a contract stating that it returns its argument, the proof depends on that contract being correct. A counterexample may likewise contain values allowed by the model but impossible in the actual implementation.
 
-tminus reports these assumptions alongside the verdict. See [Call boundaries](../specification.md#call-boundaries) for details.
+tminus reports these assumptions alongside the verdict. See [Call boundaries](specification.md#call-boundaries) for details.
