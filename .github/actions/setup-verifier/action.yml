@@ -1,0 +1,41 @@
+name: Set up the verifier
+description: Install pinned Z3 and the project toolchains, and restore the Cargo cache.
+runs:
+  using: composite
+  steps:
+    # z3-sys finds the library through pkg-config, and the release archive
+    # carries no .pc file, so write one pointing at the extracted tree.
+    - name: Install Z3
+      shell: bash
+      run: |
+        archive="z3-${Z3_VERSION}-x64-glibc-2.39"
+        gh release download "z3-${Z3_VERSION}" --repo Z3Prover/z3 \
+          --pattern "${archive}.zip" --dir /tmp
+        unzip -q "/tmp/${archive}.zip" -d /tmp
+        sudo mv "/tmp/${archive}" "$Z3_PREFIX"
+        sudo mkdir -p "$Z3_PREFIX/lib/pkgconfig"
+        sudo tee "$Z3_PREFIX/lib/pkgconfig/z3.pc" >/dev/null <<EOF
+        prefix=$Z3_PREFIX
+        libdir=\${prefix}/bin
+        includedir=\${prefix}/include
+
+        Name: z3
+        Description: Z3 theorem prover
+        Version: $Z3_VERSION
+        Libs: -L\${libdir} -lz3
+        Cflags: -I\${includedir}
+        EOF
+        echo "PKG_CONFIG_PATH=$Z3_PREFIX/lib/pkgconfig" >> "$GITHUB_ENV"
+        echo "LD_LIBRARY_PATH=$Z3_PREFIX/bin" >> "$GITHUB_ENV"
+        echo "$Z3_PREFIX/bin" >> "$GITHUB_PATH"
+      env:
+        GH_TOKEN: ${{ github.token }}
+
+    - name: Report Z3 version
+      shell: bash
+      run: z3 --version
+
+    # Toolchain versions and the clippy and rustfmt components come from mise.toml.
+    - uses: jdx/mise-action@v2
+
+    - uses: Swatinem/rust-cache@v2

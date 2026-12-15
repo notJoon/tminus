@@ -16,45 +16,12 @@ env:
   Z3_PREFIX: /opt/z3
 
 jobs:
-  check:
+  lint:
+    name: Format and lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      # z3-sys finds the library through pkg-config, and the release archive
-      # carries no .pc file, so write one pointing at the extracted tree.
-      - name: Install Z3
-        run: |
-          archive="z3-${Z3_VERSION}-x64-glibc-2.39"
-          gh release download "z3-${Z3_VERSION}" --repo Z3Prover/z3 \
-            --pattern "${archive}.zip" --dir /tmp
-          unzip -q "/tmp/${archive}.zip" -d /tmp
-          sudo mv "/tmp/${archive}" "$Z3_PREFIX"
-          sudo mkdir -p "$Z3_PREFIX/lib/pkgconfig"
-          sudo tee "$Z3_PREFIX/lib/pkgconfig/z3.pc" >/dev/null <<EOF
-          prefix=$Z3_PREFIX
-          libdir=\${prefix}/bin
-          includedir=\${prefix}/include
-
-          Name: z3
-          Description: Z3 theorem prover
-          Version: $Z3_VERSION
-          Libs: -L\${libdir} -lz3
-          Cflags: -I\${includedir}
-          EOF
-          echo "PKG_CONFIG_PATH=$Z3_PREFIX/lib/pkgconfig" >> "$GITHUB_ENV"
-          echo "LD_LIBRARY_PATH=$Z3_PREFIX/bin" >> "$GITHUB_ENV"
-          echo "$Z3_PREFIX/bin" >> "$GITHUB_PATH"
-        env:
-          GH_TOKEN: ${{ github.token }}
-
-      - name: Report Z3 version
-        run: z3 --version
-
-      # Toolchain versions and the clippy and rustfmt components come from mise.toml.
-      - uses: jdx/mise-action@v2
-
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-verifier
 
       # Only tracked sources: gitignored directories hold third-party fixtures.
       - name: gofmt
@@ -71,13 +38,32 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      # The Rust tests shell out to go, so both toolchains have to be present.
-      - name: go test
-        run: go test ./...
+  go-test:
+    name: Go tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go test ./...
 
-      - name: cargo test
-        run: cargo test --workspace
+  rust-test:
+    name: Rust tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The runner integration tests also invoke the Go lowerer.
+      - uses: ./.github/actions/setup-verifier
+      - run: cargo test --workspace
 
+  proofs:
+    name: Go harnesses and JSON specs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-verifier
       - name: Verify repository-owned Go harnesses and JSON specs
         run: |
           go build -o target/tminus-lower ./cmd/tminus-lower
