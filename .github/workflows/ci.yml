@@ -78,5 +78,8 @@ jobs:
       - name: cargo test
         run: cargo test --workspace
 
-      - name: Verify Go harnesses and JSON specs together
-        run: cargo run --locked -q --bin tminus -- test ./testdata/structs/...
+      - name: Verify repository-owned Go harnesses and JSON specs
+        run: |
+          go build -o target/tminus-lower ./cmd/tminus-lower
+          cargo build --locked --bin tminus --target-dir target
+          TMINUS_LOWER="$PWD/target/tminus-lower" python3 scripts/verify_owned.py

@@ -52,6 +52,18 @@ with a dot or underscore. You can select any of those directories explicitly.
 The command fails on an empty selection, duplicate spec IDs, input errors, or
 an unexpected verdict. Report and baseline flags work as in a single run.
 
+CI runs `tminus test` in each directory with tracked repository proof files,
+including nested modules such as `testdata/boundaries`. The default suite
+excludes the external-source suites under `experiments` and `testdata/uint256`.
+The runner integration test checks the intentionally failing quotient diagnostics
+separately. To run the CI proof step locally from the repository root:
+
+```sh
+go build -o target/tminus-lower ./cmd/tminus-lower
+cargo build --locked --bin tminus --target-dir target
+TMINUS_LOWER="$PWD/target/tminus-lower" python3 scripts/verify_owned.py
+```
+
 ## Safety scan
 
 Run `tminus scan ./pkg` on one Go package to check exported functions and methods
