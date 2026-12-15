@@ -57,3 +57,8 @@ func fieldWrites(x, a Op) bool {
 func VerifySetField(x, a Op) {
 	tm.Assert(fieldWrites(x, a))
 }
+
+func VerifySetFieldWrong(x, a Op) {
+	tm.Expect("sat")
+	tm.Assert(!fieldWrites(x, a))
+}

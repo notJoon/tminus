@@ -91,6 +91,11 @@ func TestGoHarnessDiscoveryAndBoundaries(t *testing.T) {
 	}
 	const body = "func VerifyOther(){ defer func(){}() }; func VerifySample(x int){proof.Assume(Assert(x)); var c cell; c.X=x; proof.Assert(Assert(c.X))}"
 	check(body, "")
+	check(`const verdict = "unsat"; func VerifySample(){proof.Expect(verdict); proof.Assert(true)}`, "")
+	check(`func VerifySample(){proof.Expect("error"); proof.Assert(true)}`, "Expect requires")
+	check(`func VerifySample(v string){proof.Expect(v); proof.Assert(true)}`, "constant string")
+	check(`func VerifySample(){proof.Expect("sat"); proof.Expect("unsat"); proof.Assert(true)}`, "first harness statement")
+	check(`func VerifySample(){proof.Assume(true); proof.Expect("sat"); proof.Assert(true)}`, "first harness statement")
 	t.Setenv("GOFLAGS", "-tags=harness_tag")
 	check(body, "undefined: unknown")
 	t.Setenv("GOFLAGS", "")

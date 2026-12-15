@@ -113,10 +113,7 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 	if err := l.types.finishInterfaces(); err != nil {
 		return nil, err
 	}
-	switch f := selection.root; selection.rootMode {
-	case rootHarness:
-		l.prog.Specs = append(l.prog.Specs, harnessSpec(LocalFuncName(f), l.funcIDs[f]))
-	case rootScan:
+	if f := selection.root; selection.rootMode == rootScan {
 		if err := l.addScanHarness(f, selection.nodes[f].(*ast.FuncDecl)); err != nil {
 			return nil, err
 		}
@@ -272,9 +269,11 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 	fb.fn.Hash = hash
 
 	if l.isHarnessRoot(obj) {
-		if err := fb.lowerHarness(decl); err != nil {
+		spec := harnessSpec(LocalFuncName(obj), l.funcIDs[obj])
+		if err := fb.lowerHarness(decl, &spec); err != nil {
 			return err
 		}
+		l.prog.Specs = append(l.prog.Specs, spec)
 		l.prog.Funcs = append(l.prog.Funcs, fb.fn)
 		return nil
 	}

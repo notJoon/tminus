@@ -561,7 +561,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		fb.emit(ir.Trap{Origin: fb.at(c), Kind: ir.TrapPanic, Cond: bad})
 		return nil, nil
 	}
-	if intrinsic(f) == "Assert" || fb.l.isHarnessRoot(f) {
+	if intrinsic(f) != "" || fb.l.isHarnessRoot(f) {
 		return nil, fmt.Errorf("%s: %s can only be used as a harness entry point or top-level verification statement", fb.l.pos(c), f.FullName())
 	}
 	var recvSel *ast.SelectorExpr

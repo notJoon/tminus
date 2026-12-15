@@ -3,6 +3,7 @@ package lower
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/types"
 	"slices"
 
@@ -18,7 +19,7 @@ func LowerHarness(pkg *frontend.TypedPackage, decl *ast.FuncDecl) (*ir.Program, 
 func intrinsic(f *types.Func) string {
 	if f != nil && f.Pkg() != nil && f.Pkg().Path() == "github.com/notJoon/tminus/tm" && f.Pkg().Scope().Lookup(f.Name()) == f {
 		switch f.Name() {
-		case "Assume", "Assert":
+		case "Assume", "Assert", "Expect":
 			return f.Name()
 		}
 	}
@@ -39,8 +40,13 @@ func (fb *funcBuilder) harnessStatement(stmt ast.Stmt) (string, ast.Expr, error)
 	if name == "" {
 		return "", nil, nil
 	}
-	if len(call.Args) != 1 || !types.Identical(f.Type().(*types.Signature).Params().At(0).Type(), types.Typ[types.Bool]) {
-		return "", nil, fmt.Errorf("%s: %s requires one bool argument", fb.l.pos(call), name)
+	want := types.Typ[types.Bool]
+	if name == "Expect" {
+		want = types.Typ[types.String]
+	}
+	params := f.Type().(*types.Signature).Params()
+	if len(call.Args) != 1 || params.Len() != 1 || !types.Identical(params.At(0).Type(), want) {
+		return "", nil, fmt.Errorf("%s: %s requires one %s argument", fb.l.pos(call), name, want)
 	}
 	return name, call.Args[0], nil
 }
@@ -73,7 +79,7 @@ func (fb *funcBuilder) premiseCall(call *ast.CallExpr) bool {
 	return true
 }
 
-func (fb *funcBuilder) lowerHarness(decl *ast.FuncDecl) error {
+func (fb *funcBuilder) lowerHarness(decl *ast.FuncDecl, spec *ir.Spec) error {
 	if len(fb.fn.Results) != 0 {
 		return fmt.Errorf("%s: harness must not return values", fb.l.pos(decl))
 	}
@@ -92,12 +98,24 @@ func (fb *funcBuilder) lowerHarness(decl *ast.FuncDecl) error {
 	}
 	fb.fn.Params = nil
 	started, claimed := false, false
-	for _, stmt := range decl.Body.List {
+	for i, stmt := range decl.Body.List {
 		kind, arg, err := fb.harnessStatement(stmt)
 		if err != nil {
 			return err
 		}
 		switch kind {
+		case "Expect":
+			if i != 0 {
+				return fmt.Errorf("%s: Expect must be the first harness statement", fb.l.pos(stmt))
+			}
+			value := fb.l.pkg.Info.Types[arg].Value
+			if value == nil || value.Kind() != constant.String {
+				return fmt.Errorf("%s: Expect requires a constant string", fb.l.pos(arg))
+			}
+			spec.Expect = constant.StringVal(value)
+			if spec.Expect != "sat" && spec.Expect != "unsat" {
+				return fmt.Errorf("%s: Expect requires \"sat\" or \"unsat\", got %q", fb.l.pos(arg), spec.Expect)
+			}
 		case "Assume":
 			if started {
 				return fmt.Errorf("%s: Assume must precede the harness body", fb.l.pos(stmt))

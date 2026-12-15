@@ -835,16 +835,11 @@ fn go_harness_verdicts_and_witnesses() {
             .status
             .success()
     );
-    let negative = Command::new(env!("CARGO_BIN_EXE_tminus"))
-        .current_dir(&root)
-        .env("GOFLAGS", "-tags=tminus_negative")
-        .args(["test", "testdata/structs", "--only", "VerifySetFieldWrong"])
-        .output()
-        .unwrap();
-    assert_eq!(negative.status.code(), Some(1));
+    let negative = run(&["testdata/structs", "--only", "VerifySetFieldWrong"]);
+    assert!(negative.status.success());
     let report = String::from_utf8(negative.stdout).unwrap();
     assert!(
-        report.contains("| VerifySetFieldWrong | unsat | sat | fail |"),
+        report.contains("| VerifySetFieldWrong | sat | sat | pass |"),
         "{report}"
     );
     assert!(report.contains("failed postcondition"), "{report}");

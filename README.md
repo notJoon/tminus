@@ -105,9 +105,12 @@ go test ./testdata/quotient
 tminus test ./testdata/quotient --only VerifyQuotient
 ```
 
-Omit `--only` to run the harnesses and JSON specs in that directory. Each Go harness expects `unsat`.
-A counterexample, contradictory premises, or a verification error fails the
-command. The Quotient package includes deliberately failing examples.
+Omit `--only` to run the harnesses and JSON specs in that directory. Go harnesses default to `unsat`: a counterexample fails the check.
+To test that a counterexample exists, put `tm.Expect("sat")` first in the harness,
+before any premises. A witness for a failed assertion or safety check then counts
+as a pass, and `unsat` fails. You can also write `tm.Expect("unsat")` explicitly.
+Both expectations require a matching solver verdict; contradictory premises and
+verification errors fail the check. The Quotient package includes deliberately failing examples.
 
 JSON specs support external targets, SMT-LIB predicates and explicit call contracts.
 
