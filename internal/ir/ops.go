@@ -35,7 +35,7 @@ const (
 	OpMapHas     Op = "map_has" // args: map, key
 )
 
-// TrapKind names match the go2smt obligation kinds so goldens stay comparable.
+// TrapKind identifies the runtime safety check.
 type TrapKind string
 
 const (

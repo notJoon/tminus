@@ -241,10 +241,24 @@ impl<'a> Executor<'a> {
                             } else {
                                 format!("*{label}")
                             };
-                            self.record_value(&label, "", active, *elem, &value)?;
+                            self.record_value(
+                                crate::WitnessScope::Reachable,
+                                &label,
+                                "",
+                                active,
+                                *elem,
+                                &value,
+                            )?;
                         }
                         (Val::Struct(_) | Val::Iface { .. }, _) => {
-                            self.record_value(&label, "", active, decl.ty, &val)?;
+                            self.record_value(
+                                crate::WitnessScope::Reachable,
+                                &label,
+                                "",
+                                active,
+                                decl.ty,
+                                &val,
+                            )?;
                         }
                         _ => {}
                     }
@@ -298,6 +312,33 @@ impl<'a> Executor<'a> {
                     },
                 };
                 self.set_value(frame, *dst, Val::Slice(slice))
+            }
+            Stmt::Eval {
+                dst,
+                op: Op::Len,
+                args,
+                ty,
+                ..
+            } => {
+                let [arg] = args.as_slice() else {
+                    return invalid_ir!("len expects one slice");
+                };
+                let Val::Slice(slice) = self.eval_operand(frame, arg)? else {
+                    return invalid_ir!("len expects a slice");
+                };
+                let result_ty = self.program.term_ty(*ty)?;
+                if result_ty
+                    != (Ty::Int {
+                        bits: 64,
+                        signed: true,
+                    })
+                    || *ty != func.value_ty(*dst)?
+                {
+                    return invalid_ir!("len requires int result");
+                }
+                let (_, len) = slice.window.offset_and_len();
+                let term = self.terms.int_lit(len.into(), result_ty);
+                self.set_value(frame, *dst, Val::Scalar(term))
             }
             Stmt::Eval {
                 dst,
@@ -415,25 +456,44 @@ impl<'a> Executor<'a> {
                 origin,
             } => self.exec_call(func, frame, dsts, callee, args, origin, active),
 
-            Stmt::Choose {
-                origin,
-                dst,
-                max_cap,
-            } => {
-                if *max_cap != 0 {
-                    return unsupported!("Choose max_cap for slices");
-                }
+            Stmt::Choose { origin, dst, input } => {
                 let id = func.value_ty(*dst)?;
                 if frame.func != self.spec.harness
-                    && !matches!(self.program.underlying(id)?, Type::Bool)
+                    && (input.is_some() || !matches!(self.program.underlying(id)?, Type::Bool))
                 {
-                    return invalid_ir!("non-boolean choice outside harness");
+                    return invalid_ir!("only evaluation order choices allowed outside harness");
                 }
                 let ctx = CreationContext {
                     origin: frame.to_origin(origin),
                     call: None,
                 };
-                let val = self.choose_val(id, Choice::Declaration, &ctx)?;
+                let choice = if input.is_some() {
+                    Choice::Input { root: true }
+                } else {
+                    Choice::Declaration
+                };
+                let val = self.choose_val(id, choice, &ctx)?;
+                if let Some(name) = input {
+                    let scope = crate::WitnessScope::Input;
+                    self.record_value(scope, &format!("input {name}"), "", active, id, &val)?;
+                    if let (Val::Ptr(ptr), Type::Pointer { elem }) =
+                        (&val, self.program.underlying(id)?)
+                    {
+                        let data = self.deref(*ptr, *elem)?;
+                        let zero = self.terms.math_int(0);
+                        let nil = self.terms.eq(*ptr, zero);
+                        let nonnil = self.terms.not(nil);
+                        let guard = self.terms.and(active, nonnil);
+                        self.record_value(
+                            scope,
+                            &format!("*input {name}"),
+                            "",
+                            guard,
+                            *elem,
+                            &data,
+                        )?;
+                    }
+                }
                 self.set_value(frame, *dst, val)
             }
 
@@ -481,7 +541,23 @@ impl<'a> Executor<'a> {
                 Ok(())
             }
 
-            Stmt::Assert { origin, cond } => {
+            Stmt::Assert {
+                origin,
+                cond,
+                locals,
+            } => {
+                for local in locals {
+                    let decl = func.local(*local)?;
+                    let val = self.read_place(frame, &Place::Local { local: *local })?;
+                    self.record_value(
+                        crate::WitnessScope::Claim(self.obligations.len()),
+                        &decl.name,
+                        "",
+                        active,
+                        decl.ty,
+                        &val,
+                    )?;
+                }
                 let predicate = self.eval_bool(frame, cond, "Assert")?;
                 let guard = if self.spec.allow_panic {
                     self.terms.or(active, self.explicit_panic)
@@ -709,6 +785,34 @@ impl<'a> Executor<'a> {
         Ok(value)
     }
 
+    fn slice_index(
+        &mut self,
+        frame: &Frame,
+        slice: &Operand,
+        index: &Operand,
+    ) -> Result<(SliceHeader, TypeId, TermId), VcError> {
+        let Type::Slice { elem } = self.program.underlying(self.operand_type(frame, slice)?)?
+        else {
+            return invalid_ir!("slice index requires a slice");
+        };
+        let Val::Slice(header) = self.eval_operand(frame, slice)? else {
+            return invalid_ir!("expected slice value");
+        };
+        let idx = self.eval_scalar(frame, index)?;
+        if !matches!(self.terms.ty(idx), Ty::Int { .. }) {
+            return invalid_ir!("slice index requires an integer");
+        }
+        let (offset, _) = header.window.offset_and_len();
+        let physical = if offset == 0 {
+            idx
+        } else {
+            let base = self.terms.math_int(offset);
+            self.terms
+                .fold_op(TermOp::Add, Ty::MathInt, vec![base, idx])
+        };
+        Ok((header, *elem, physical))
+    }
+
     fn read_place(&mut self, frame: &Frame, place: &Place) -> Result<Val, VcError> {
         match place {
             Place::Local { local } => match frame.addresses.get(local) {
@@ -724,6 +828,17 @@ impl<'a> Executor<'a> {
                     return invalid_ir!("expected struct");
                 };
                 Ok(at(&fields, *field, "field")?.clone())
+            }
+            Place::SliceIndex { slice, index } => {
+                let (header, elem, idx) = self.slice_index(frame, slice, index)?;
+                let Val::Scalar(mut value) = self.zero_val(elem)? else {
+                    return unsupported!("non-scalar slice element");
+                };
+                for (id, selected) in header.backing {
+                    let v = self.terms.select(self.storage.backing_array(id)?, idx)?;
+                    value = self.terms.ite(selected, v, value);
+                }
+                Ok(Val::Scalar(value))
             }
             Place::Index { base, index } => {
                 let Val::Array(arr) = self.read_place(frame, base)? else {
@@ -756,6 +871,18 @@ impl<'a> Executor<'a> {
                 };
                 *at_mut(&mut fields, *field, "field")? = val;
                 self.write_place(frame, base, Val::Struct(fields))?;
+            }
+            Place::SliceIndex { slice, index } => {
+                let (header, _, idx) = self.slice_index(frame, slice, index)?;
+                let Val::Scalar(value) = val else {
+                    return unsupported!("non-scalar slice element");
+                };
+                for (id, selected) in header.backing {
+                    let old = self.storage.backing_array(id)?;
+                    let updated = self.terms.store(old, idx, value)?;
+                    *self.storage.value_mut(id)? =
+                        Val::Array(self.terms.ite(selected, updated, old));
+                }
             }
             Place::Index { base, index } => {
                 let Val::Array(arr) = self.read_place(frame, base)? else {

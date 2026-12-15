@@ -221,6 +221,23 @@ func (fc *funcChecker) placeType(pl ir.Place) (ir.TypeID, error) {
 			return 0, errors.New("invalid struct field")
 		}
 		return base.Fields[p.Field].Type, nil
+	case ir.SliceIndex:
+		ty, err := fc.operandType(p.Slice)
+		if err != nil {
+			return 0, err
+		}
+		sl, ok := fc.underlying(ty).(ir.SliceType)
+		if !ok {
+			return 0, errors.New("slice index requires slice")
+		}
+		idx, err := fc.operandType(p.Index)
+		if err != nil {
+			return 0, err
+		}
+		if _, ok := fc.underlying(idx).(ir.IntType); !ok {
+			return 0, errors.New("slice index requires integer")
+		}
+		return sl.Elem, nil
 	case ir.Index:
 		ty, err := fc.placeType(p.Base)
 		if err != nil {
@@ -489,22 +506,36 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		if err != nil {
 			return err
 		}
+		if s.Input != "" && !fc.harness {
+			return errors.New("named input outside harness")
+		}
 		switch base := fc.underlying(dstTy); base.(type) {
 		case ir.BoolType:
-		case ir.IntType, ir.StringType, ir.ArrayType, ir.StructType, ir.InterfaceType:
+		case ir.PointerType:
+			if s.Input == "" {
+				return errors.New("pointer choice requires a named harness input")
+			}
+		case ir.InterfaceType:
+			if s.Input != "" {
+				return errors.New("unsupported named harness input")
+			}
+			if !fc.harness {
+				return errors.New("only evaluation order choices allowed outside harness")
+			}
+		case ir.IntType, ir.StringType, ir.ArrayType, ir.StructType:
 			if !fc.harness {
 				return errors.New("only evaluation order choices allowed outside harness")
 			}
 		default:
+			if s.Input != "" {
+				return errors.New("unsupported named harness input")
+			}
 			if !fc.harness {
 				return errors.New("only evaluation order choices allowed outside harness")
 			}
 			if base != (ir.ExternalType{Name: "func"}) {
 				return fmt.Errorf("unsupported choose destination TypeID %d", dstTy)
 			}
-		}
-		if s.MaxCap != 0 {
-			return fmt.Errorf("choose max_cap %d is only valid for slices", s.MaxCap)
 		}
 		return nil
 	case ir.Raw:
@@ -530,6 +561,11 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		}
 		return fc.checkBoolCond("trap", s.Span, s.Cond)
 	case ir.Assert:
+		for _, id := range s.Locals {
+			if _, err := fc.placeType(ir.Local{Local: id}); err != nil {
+				return err
+			}
+		}
 		return fc.checkBoolCond("assert", s.Span, s.Cond)
 	case ir.Assume:
 		return fc.checkBoolCond("assume", s.Span, s.Cond)

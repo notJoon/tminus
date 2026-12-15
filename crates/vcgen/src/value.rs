@@ -42,6 +42,9 @@ pub(crate) struct CreationContext<'a> {
 /// Role of a synthesized symbolic value, governing pointer, slice, and uninterpreted-result rules.
 pub(crate) enum Choice<'b> {
     Declaration,
+    Input {
+        root: bool,
+    },
     Payload,
     Component,
     AbstractResult,
@@ -112,6 +115,24 @@ impl<'a> Executor<'a> {
         choice: Choice<'_>,
         ctx: &CreationContext<'a>,
     ) -> Result<Val, VcError> {
+        let component = || {
+            if matches!(choice, Choice::Input { .. }) {
+                Choice::Input { root: false }
+            } else {
+                Choice::Component
+            }
+        };
+        if let Choice::Input { root } = choice {
+            match self.program.underlying(id)? {
+                Type::Bool
+                | Type::Int { .. }
+                | Type::String
+                | Type::Struct { .. }
+                | Type::Array { .. } => {}
+                Type::Pointer { .. } if root => {}
+                ty => return unsupported!("symbolic harness input {ty:?}"),
+            }
+        }
         let nested_ptr = matches!(choice, Choice::Payload)
             .then(|| nested_pointer_path(self.program, id))
             .transpose()?
@@ -171,15 +192,17 @@ impl<'a> Executor<'a> {
                 return Ok(Val::Struct(
                     fields
                         .iter()
-                        .map(|f| self.fresh_val(f.ty, Choice::Component, ctx))
+                        .map(|f| self.fresh_val(f.ty, component(), ctx))
                         .collect::<Result<_, _>>()?,
                 ));
             }
             Type::Pointer { .. } if matches!(choice, Choice::Declaration) => {
                 return unsupported!("symbolic pointer");
             }
-            Type::Pointer { elem } if matches!(choice, Choice::Payload) => {
-                let data = self.fresh_val(*elem, Choice::Component, ctx)?;
+            Type::Pointer { elem }
+                if matches!(choice, Choice::Payload | Choice::Input { root: true }) =>
+            {
+                let data = self.fresh_val(*elem, component(), ctx)?;
                 self.storage.alloc(*elem, data);
                 let mut ptr = self.terms.math_int(0);
                 for (j, obj) in self.storage.objects.iter().enumerate() {
@@ -369,7 +392,14 @@ impl<'a> Executor<'a> {
         let witness = self.boxes[i].witness.clone();
         let value = self.choose_val(ty, Choice::Payload, &ctx)?;
         if let Some((name, active)) = witness {
-            self.record_value(&format!("{name} (payload)"), "", active, ty, &value)?;
+            self.record_value(
+                crate::WitnessScope::Reachable,
+                &format!("{name} (payload)"),
+                "",
+                active,
+                ty,
+                &value,
+            )?;
         }
         self.boxes[i].values.insert(ty, value.clone());
         Ok(Some(value))
@@ -536,6 +566,7 @@ impl<'a> Executor<'a> {
 
     pub(crate) fn record_value(
         &mut self,
+        scope: crate::WitnessScope,
         label: &str,
         suffix: &str,
         active: TermId,
@@ -547,7 +578,14 @@ impl<'a> Executor<'a> {
             Val::Struct(values) => {
                 if let Type::Struct { fields } = self.program.underlying(ty)? {
                     for (f, v) in fields.iter().zip(values) {
-                        self.record_value(&format!("{label}.{}", f.name), suffix, active, f.ty, v)?;
+                        self.record_value(
+                            scope,
+                            &format!("{label}.{}", f.name),
+                            suffix,
+                            active,
+                            f.ty,
+                            v,
+                        )?;
                     }
                 }
                 return Ok(());
@@ -566,11 +604,14 @@ impl<'a> Executor<'a> {
             Val::Scalar(t) | Val::Array(t) | Val::Ptr(t) => *t,
             Val::Slice(_) => return Ok(()),
         };
-        if suffix.is_empty() && matches!(self.terms.node(term).op, TermOp::Int(_) | TermOp::Bool(_))
+        if matches!(scope, crate::WitnessScope::Reachable)
+            && suffix.is_empty()
+            && matches!(self.terms.node(term).op, TermOp::Int(_) | TermOp::Bool(_))
         {
             return Ok(());
         }
         self.model_values.push(ModelValue {
+            scope,
             name,
             term,
             active,

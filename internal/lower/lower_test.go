@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"flag"
 	"fmt"
+	"go/types"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -203,14 +204,6 @@ func TestLowerRejectsUnsupportedSpecFeatures(t *testing.T) {
 			spec: frontend.VerificationSpec{
 				ID:    "bad_recv",
 				Steps: []frontend.CallStep{{Receiver: "r", Call: "Quotient"}},
-			},
-			want: "steps[0]",
-		},
-		{
-			name: "set_array_slot",
-			spec: frontend.VerificationSpec{
-				ID:    "bad_slot",
-				Steps: []frontend.CallStep{{SetArraySlot: "xs", SlotIndex: "0", SlotValue: "1"}},
 			},
 			want: "steps[0]",
 		},
@@ -539,13 +532,23 @@ func Unsupported(p *T) { panic(1.5) }
 	}
 }
 
+func TestScanRejectsImpurePremise(t *testing.T) {
+	pkg, err := frontend.LoadProduction("../../testdata/safety")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = lower.LowerScan(pkg, pkg.Pkg.Scope().Lookup("ImpurePremise").(*types.Func))
+	if err == nil || !strings.Contains(err.Error(), "scan premise must read inputs") {
+		t.Fatalf("unexpected scan diagnostic: %v", err)
+	}
+}
+
 func TestSelectedDeclarationDiagnostics(t *testing.T) {
 	pkg, err := frontend.Load("../../testdata/lowering", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ call, want string }{
-		{"FirstValue", "lazy.go:43:38: unsupported index base"},
 		{"Invoke", "lazy.go:29:24: call through lowering.Visitor is unsupported: function values model equality only"},
 		{"Register", "lazy.go:31:26: method Events: unsupported Go type chan int"},
 		{"Outside", "comparison.go:30:36: comparison type lowering.Second outside implementors of lowering.Kind"},
@@ -557,6 +560,16 @@ func TestSelectedDeclarationDiagnostics(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: got %v, want %q", tc.call, err, tc.want)
 		}
+	}
+}
+
+func TestSliceFieldIndexLowers(t *testing.T) {
+	pkg, err := frontend.Load("../../testdata/lowering", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lower.LowerFunction(pkg, pkg.Pkg.Scope().Lookup("FirstValue").(*types.Func)); err != nil {
+		t.Fatal(err)
 	}
 }
 

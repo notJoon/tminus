@@ -330,61 +330,6 @@
     {
       "decls": [
         {
-          "name": "m",
-          "type": "*Links"
-        },
-        {
-          "name": "a",
-          "type": "*Op"
-        },
-        {
-          "name": "x",
-          "type": "Op"
-        }
-      ],
-      "steps": [
-        {
-          "set_field": "m.Inner.Bytes[1]",
-          "field_value": "3",
-          "snapshot": "written"
-        },
-        {
-          "set_field": "m.Inner.Bytes[1]",
-          "field_value": "x"
-        },
-        {
-          "set_field": "m.A",
-          "field_value": "a"
-        }
-      ],
-      "cases": [
-        {
-          "id": "SetField_correct",
-          "observe": [
-            "m.Inner.Bytes[1]",
-            "m.A"
-          ],
-          "postconditions": [
-            "(and (= written_m.Inner.Bytes.1 3) (= post_m.Inner.Bytes.1 pre_x) (= post_m.A pre_a))"
-          ],
-          "expect": "unsat"
-        },
-        {
-          "id": "SetField_wrong",
-          "observe": [
-            "m.Inner.Bytes[1]",
-            "m.A"
-          ],
-          "postconditions": [
-            "(not (and (= written_m.Inner.Bytes.1 3) (= post_m.Inner.Bytes.1 pre_x) (= post_m.A pre_a)))"
-          ],
-          "expect": "sat"
-        }
-      ]
-    },
-    {
-      "decls": [
-        {
           "name": "x",
           "type": "Op"
         }

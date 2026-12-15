@@ -21,12 +21,69 @@ Add Cargo’s bin directory (normally `~/.cargo/bin`) to your PATH. Go imports u
 tminus [--only <ID>] [--timeout <SECS>] [--out <FILE.md>] [--json <FILE>] <PATH>...
 ```
 
-* `PATH` accepts spec files, directories searched recursively for specs, or lowered JSON programs.
+* `PATH` accepts spec files or directories searched recursively for specs.
 * `--only <ID>` verifies one spec by ID.
 * `--timeout <SECS>` sets the per-spec Z3 timeout (default 60).
 * `--out <FILE.md>` saves the Markdown printed to stdout.
-* `--json <FILE>` saves the JSON report.
+* `--json <FILE>` saves the JSON report, including an `ir_hash` for each lowered spec.
+* `--baseline <FILE>` compares matching spec IDs against a previous JSON report.
 
+```sh
+tminus test ./testdata/structs --json before.json
+# After editing the package, compare against the saved run.
+tminus test ./testdata/structs --baseline before.json --json after.json
+```
+
+The SHA-256 digest covers the harness, reachable lowered functions and types,
+and verification settings such as safety checks and loop bounds. Source positions,
+expected verdicts and timings are excluded. A changed digest produces a Markdown
+notice and an `ir_drift` entry with the previous hash and verdict. Drift is
+informational. The verification result determines success. A new spec or an older
+report without a hash establishes a first measurement when the new report is saved.
+
+
+## CI verification
+
+Run `tminus test ./...` to verify active same-package Go harnesses and
+`*.spec.json` files under the current directory, including specs in folders
+without Go files. Use `tminus test ./pkg` for a single directory. Recursive
+discovery skips nested modules, vendor, testdata and directories starting
+with a dot or underscore. You can select any of those directories explicitly.
+The command fails on an empty selection, duplicate spec IDs, input errors, or
+an unexpected verdict. Report and baseline flags work as in a single run.
+
+CI runs `tminus test` in each directory with tracked repository proof files,
+including nested modules such as `testdata/boundaries`. The default suite
+excludes the external-source suites under `experiments` and `testdata/uint256`.
+The runner integration test checks the intentionally failing quotient diagnostics
+separately. To run the CI proof step locally from the repository root:
+
+```sh
+go build -o target/tminus-lower ./cmd/tminus-lower
+cargo build --locked --bin tminus --target-dir target
+TMINUS_LOWER="$PWD/target/tminus-lower" python3 scripts/verify_owned.py
+```
+
+## Safety scan
+
+Run `tminus scan ./pkg` on one Go package to check exported functions and methods
+with symbolic arguments. For example, `tminus scan ./testdata/quotient`
+reports division by zero at the division expression with `input d = 0`.
+Use `--only Function` or `--only Type.Method` to select one entry point.
+The usual timeout, JSON report and baseline options also apply.
+
+Each function gets its own safety harness. The solver searches for a witness
+for each reachable safety obligation within the function's timeout. The report
+places nonzero examples first and includes unsupported functions. Findings,
+incomplete checks and unsupported functions produce a nonzero exit status.
+
+Inputs can be modeled integers, booleans, strings, scalar arrays, structs made
+of these types, and pointers to these values. Pointers can be nil or share a
+modeled object. Multiple pointer inputs must point to the same scalar type.
+Slice, interface and nested pointer inputs currently produce a
+diagnostic. A leading `tm.Assume(d != 0)` in the target function restricts its
+scan inputs. Entry premises accept expressions over inputs without function
+calls or address-taking. At ordinary Go runtime a false premise panics.
 
 ## Features
 
@@ -38,7 +95,36 @@ tminus [--only <ID>] [--timeout <SECS>] [--out <FILE.md>] [--json <FILE>] <PATH>
 
 ## Specification
 
-Verifications specs are written in JSON with SMT-LIB predicates.
+In a same-package `*_tminus_test.go` file, write a `VerifyXxx` function with named
+integer, boolean or string inputs. Go's build constraints apply. For example,
+[the Quotient harnesses](testdata/quotient/quotient_tminus_test.go) include this proof.
+
+```go
+func VerifyQuotient(d int) {
+    tm.Assume(d == 3)
+    r := Quotient(d)
+    tm.Assert(r == 4)
+}
+```
+
+Import `github.com/notJoon/tminus/tm`. Place premises first, then straight-line
+calls and assignments, then one or more assertions. Same-package predicates
+can be ordinary Go functions. In premises they take scalar arguments by value.
+Run the package tests to type-check the harness, and tminus to verify it.
+
+```sh
+go test ./testdata/quotient
+tminus test ./testdata/quotient --only VerifyQuotient
+```
+
+Omit `--only` to run the harnesses and JSON specs in that directory. Go harnesses default to `unsat`: a counterexample fails the check.
+To test that a counterexample exists, put `tm.Expect("sat")` first in the harness,
+before any premises. A witness for a failed assertion or safety check then counts
+as a pass, and `unsat` fails. You can also write `tm.Expect("unsat")` explicitly.
+Both expectations require a matching solver verdict; contradictory premises and
+verification errors fail the check. The Quotient package checks both an incorrect assertion and a zero divisor with `tm.Expect("sat")`.
+
+JSON specs support external targets, SMT-LIB predicates and explicit call contracts.
 
 Start with [your first spec](experiments/net-http/README.md). [How tminus works](docs/HOW_IT_WORKS.md) explains what a verdict covers. See the [spec reference](docs/specification.md) for the format and supported semantics.
 

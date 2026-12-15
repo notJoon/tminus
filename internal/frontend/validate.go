@@ -226,7 +226,7 @@ func parseSMTStructure(raw string, allowTopDefine bool, predicate *Predicate) er
 func (s *SuiteSpec) Validated() (*SuiteSpec, error) {
 	suite := *s
 	suite.Specs = slices.Clone(s.Specs)
-	if err := ValidateSuiteIDs(&suite); err != nil {
+	if err := validateSuiteIDs(&suite); err != nil {
 		return nil, err
 	}
 	for i, def := range suite.SMTDefs {
@@ -242,8 +242,8 @@ func (s *SuiteSpec) Validated() (*SuiteSpec, error) {
 	return &suite, nil
 }
 
-// ValidateSuiteIDs checks the requested inventory.
-func ValidateSuiteIDs(suite *SuiteSpec) error {
+// validateSuiteIDs checks the requested inventory.
+func validateSuiteIDs(suite *SuiteSpec) error {
 	if len(suite.Specs) == 0 {
 		return errors.New("suite specs must not be empty")
 	}
@@ -316,11 +316,7 @@ func validateSpec(vs *VerificationSpec) error {
 			return fmt.Errorf("spec %s decls[%d].name: duplicate decl %q", vs.ID, i, d.Name)
 		}
 		seenDecls[d.Name] = true
-		if d.LenSym != "" {
-			if err := validateSMTExpr(d.LenSym); err != nil {
-				return fmt.Errorf("spec %s decls[%d].len_sym: %w", vs.ID, i, err)
-			}
-		}
+
 	}
 	for i, pre := range vs.Preconditions {
 		if err := predicate(pre); err != nil {
@@ -345,24 +341,9 @@ func validateSpec(vs *VerificationSpec) error {
 				}
 			}
 		}
-		if st.CloneTo != "" {
-			if err := validateSMTIdent(st.CloneTo); err != nil {
-				return fmt.Errorf("spec %s steps[%d].clone_to: %w", vs.ID, i, err)
-			}
-		}
-		for _, f := range []struct {
-			name     string
-			expr     string
-			validate func(string) error
-		}{
-			{"slot_index", st.SlotIndex, validateSMTExpr},
-			{"slot_value", st.SlotValue, validateSMTExpr},
-			{"field_value", st.FieldValue, validateStepValue},
-		} {
-			if f.expr != "" {
-				if err := f.validate(f.expr); err != nil {
-					return fmt.Errorf("spec %s steps[%d].%s: %w", vs.ID, i, f.name, err)
-				}
+		if st.FieldValue != "" {
+			if err := validateStepValue(st.FieldValue); err != nil {
+				return fmt.Errorf("spec %s steps[%d].field_value: %w", vs.ID, i, err)
 			}
 		}
 		for j, arg := range st.Args {

@@ -34,6 +34,7 @@ pub struct SolverOutcome {
     pub models: BTreeMap<ObligationId, BTreeMap<String, String>>,
     pub verdict: Verdict,
     pub witness_error: Option<String>,
+    pub solver_note: Option<String>,
     pub expected: Expect,
     pub obligations: Vec<ObligationId>,
     pub assumptions: Vec<AssumptionId>,
@@ -185,10 +186,34 @@ pub fn run_with_model(
     timeout: Duration,
     program: Option<&vcgen::ir::Program>,
 ) -> SolverOutcome {
+    let mut result = solve_with_model(query, expected, timeout, program);
+    if result.verdict == Verdict::Unsat && !query.assumptions.is_empty() {
+        let start = Instant::now();
+        result.verdict = match check_body(
+            logic(query),
+            &query.body,
+            timeout.saturating_sub(result.elapsed),
+        ) {
+            Verdict::Sat => Verdict::Unsat,
+            Verdict::Unsat => Verdict::Vacuous,
+            other => other,
+        };
+        result.elapsed += start.elapsed();
+    }
+    result
+}
+
+fn solve_with_model(
+    query: &SmtQuery,
+    expected: Expect,
+    timeout: Duration,
+    program: Option<&vcgen::ir::Program>,
+) -> SolverOutcome {
     let start = Instant::now();
     let mut models = BTreeMap::new();
     let mut witness_error = None;
-    let verdict = solve_query(query, timeout, |solver| {
+    let full = format!("{}\n{}", query.body, query.goal);
+    let verdict = solve(logic(query), &full, timeout, |solver| {
         match solver
             .get_model()
             .ok_or_else(|| format!("spec {}: Z3 returned sat without a model", query.spec))
@@ -202,6 +227,7 @@ pub fn run_with_model(
     SolverOutcome {
         models,
         witness_error,
+        solver_note: None,
         spec: query.spec.clone(),
         verdict,
         expected,
@@ -213,25 +239,57 @@ pub fn run_with_model(
     }
 }
 
-/// Solves the full query. Unsat premises prove anything, so an unsat candidate with
-/// assumptions is rechecked without its goal, within the same budget.
-fn solve_query(
-    query: &SmtQuery,
+/// Search the remaining obligations after each counterexample. Mutually
+/// exclusive failures require different models, within one function's budget.
+pub fn run_safety_scan(
+    query: &mut SmtQuery,
+    expected: Expect,
     timeout: Duration,
-    on_sat: impl FnOnce(&z3::Solver) + Send + Sync,
-) -> Verdict {
+    program: Option<&vcgen::ir::Program>,
+) -> SolverOutcome {
     let start = Instant::now();
-    let logic = Some(query.logic.as_str()).filter(|l| !l.is_empty());
-    let full = format!("{}\n{}", query.body, query.goal);
-    let verdict = solve(logic, &full, timeout, on_sat);
-    if verdict != Verdict::Unsat || query.assumptions.is_empty() {
-        return verdict;
+    let mut result = run_with_model(query, expected, timeout, program);
+    if result.verdict == Verdict::Sat && result.witness_error.is_none() {
+        // A counterexample proved the premises satisfiable, so follow-ups skip the vacuity recheck.
+        let unchecked = loop {
+            query
+                .witnesses
+                .retain(|w| !result.models.contains_key(&w.obligation));
+            if query.witnesses.is_empty() {
+                break None;
+            }
+            let remaining = timeout.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                break Some("timeout".to_owned());
+            }
+            query.goal = smtenc::violation_goal(&query.witnesses, &query.probes);
+            let next = solve_with_model(query, expected, remaining, program);
+            break match next.verdict {
+                Verdict::Unsat => None,
+                Verdict::Sat if next.witness_error.is_none() => {
+                    result.models.extend(next.models);
+                    continue;
+                }
+                Verdict::Sat => next.witness_error,
+                Verdict::Timeout => Some("timeout".to_owned()),
+                Verdict::Unknown(reason) => Some(format!("unknown ({reason})")),
+                Verdict::Error(reason) => Some(reason),
+                Verdict::Vacuous => unreachable!("follow-up skips the premise recheck"),
+            };
+        };
+        if let Some(reason) = unchecked {
+            result.solver_note = Some(format!(
+                "{} obligations unchecked after {reason}",
+                query.witnesses.len()
+            ));
+        }
     }
-    match check_body(logic, &query.body, timeout.saturating_sub(start.elapsed())) {
-        Verdict::Sat => Verdict::Unsat,
-        Verdict::Unsat => Verdict::Vacuous,
-        other => other,
-    }
+    result.elapsed = start.elapsed();
+    result
+}
+
+fn logic(query: &SmtQuery) -> Option<&str> {
+    Some(query.logic.as_str()).filter(|l| !l.is_empty())
 }
 
 fn extract_witnesses(

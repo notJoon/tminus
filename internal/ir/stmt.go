@@ -115,14 +115,15 @@ type Assume struct {
 // Assert holds only in harnesses (postconditions).
 type Assert struct {
 	Origin
-	Cond Operand `json:"cond"`
+	Locals []LocalID `json:"locals,omitempty"`
+	Cond   Operand   `json:"cond"`
 }
 
 // Choose binds an unconstrained value of type Values[Dst] (spec decls).
 type Choose struct {
 	Origin
-	Dst    ValueID `json:"dst"`
-	MaxCap int     `json:"max_cap,omitempty"` // slices only
+	Input string  `json:"input,omitempty"`
+	Dst   ValueID `json:"dst"`
 }
 
 // Raw is a raw SMT expression from a spec. Binds name the SMT symbols it

@@ -32,20 +32,6 @@ type TypedPackage struct {
 	Info  *types.Info // Defs, Uses, Types and Selections drive lowering
 }
 
-// LoadSuiteSpec reads a .spec.json file with strict field checking, validates
-// raw SMT expressions, and resolves a relative PackageDir against the spec directory.
-func LoadSuiteSpec(path string) (*SuiteSpec, error) {
-	suite, err := ReadSuiteSpec(path)
-	if err != nil {
-		return nil, err
-	}
-	suite, err = suite.Validated()
-	if err != nil {
-		return nil, fmt.Errorf("validate spec %s: %w", path, err)
-	}
-	return suite, nil
-}
-
 type casesPresent bool
 
 func (seen *casesPresent) UnmarshalJSON(_ []byte) error {
@@ -101,8 +87,9 @@ func expandSpec(raw json.RawMessage, sourcePath string) ([]VerificationSpec, err
 	return specs, nil
 }
 
-// ReadSuiteSpec reads the suite and resolves package paths for per-spec validation.
-func ReadSuiteSpec(path string) (*SuiteSpec, error) {
+// LoadSuiteSpec reads a .spec.json file with strict field checking, validates
+// raw SMT expressions, and resolves a relative PackageDir against the spec directory.
+func LoadSuiteSpec(path string) (*SuiteSpec, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read spec %s: %w", path, err)
@@ -134,32 +121,36 @@ func ReadSuiteSpec(path string) (*SuiteSpec, error) {
 	if strings.HasPrefix(suite.PackageDir, "${GOROOT}/") || suite.PackageDir == "${GOROOT}" {
 		out, err := exec.Command("go", "env", "GOROOT").Output()
 		if err != nil {
-			return &suite, fmt.Errorf("spec %s: go env GOROOT: %w", path, err)
+			return nil, fmt.Errorf("spec %s: go env GOROOT: %w", path, err)
 		}
 		suite.stdlib = true
 		suite.sourceRoot = strings.TrimSpace(string(out))
 		if !filepath.IsAbs(suite.sourceRoot) {
-			return &suite, fmt.Errorf("spec %s: go env GOROOT returned invalid root %q", path, suite.sourceRoot)
+			return nil, fmt.Errorf("spec %s: go env GOROOT returned invalid root %q", path, suite.sourceRoot)
 		}
 		suite.PackageDir = filepath.Join(suite.sourceRoot, strings.TrimPrefix(suite.PackageDir, "${GOROOT}"))
 	} else if strings.Contains(suite.PackageDir, "${GNO_DIR}") {
 		gnoDir := os.Getenv("GNO_DIR")
 		if gnoDir == "" {
-			return &suite, fmt.Errorf("spec %s references ${GNO_DIR} with empty GNO_DIR", path)
+			return nil, fmt.Errorf("spec %s references ${GNO_DIR} with empty GNO_DIR", path)
 		}
 		suite.sourceRoot, err = filepath.Abs(gnoDir)
 		if err != nil {
-			return &suite, err
+			return nil, err
 		}
 		suite.PackageDir = strings.ReplaceAll(suite.PackageDir, "${GNO_DIR}", suite.sourceRoot)
 	}
 	if suite.PackageDir == "" {
-		return &suite, fmt.Errorf("spec %s: missing package_dir", path)
+		return nil, fmt.Errorf("spec %s: missing package_dir", path)
 	}
 	if !filepath.IsAbs(suite.PackageDir) {
 		suite.PackageDir = filepath.Join(filepath.Dir(path), suite.PackageDir)
 	}
-	return &suite, nil
+	validated, err := suite.Validated()
+	if err != nil {
+		return nil, fmt.Errorf("validate spec %s: %w", path, err)
+	}
+	return validated, nil
 }
 
 // LoadPackage records source paths relative to the root used by the suite.

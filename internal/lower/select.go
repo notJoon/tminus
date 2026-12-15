@@ -37,6 +37,8 @@ type specSelection struct {
 
 // Selection lists source declarations and their required initializers in execution order.
 type Selection struct {
+	root            *types.Func
+	rootMode        rootMode
 	contractIDs     map[*types.Func]*ir.ContractID
 	contractTargets []string
 	methods         methodUses
@@ -64,6 +66,10 @@ type selector struct {
 
 // Select follows each spec's dependencies before merging its declarations into the suite.
 func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, error) {
+	return selectRoots(pkg, suite, nil, rootNone)
+}
+
+func selectRoots(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, root *types.Func, mode rootMode) (Selection, error) {
 	explicit, explicitNames, err := configuredWorld(pkg, suite)
 	if err != nil {
 		return Selection{}, err
@@ -71,6 +77,8 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 	s := &selector{
 		pkg: pkg,
 		sel: Selection{
+			root:        root,
+			rootMode:    mode,
 			contractIDs: map[*types.Func]*ir.ContractID{},
 			methods:     methodUses{},
 			worlds:      worldCache{explicit: explicit, inferred: map[types.Type]inferredWorld{}},
@@ -86,7 +94,7 @@ func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, e
 	s.indexPackage()
 
 	for i := range suite.Specs {
-		if err := s.selectSpec(&suite.Specs[i], explicitNames); err != nil {
+		if err := s.selectSpec(&suite.Specs[i], explicitNames, root); err != nil {
 			return Selection{}, err
 		}
 	}
@@ -226,7 +234,7 @@ func (s *selector) resolveOpaques(spec *frontend.VerificationSpec) (map[types.Ob
 		for i, name := range group.names {
 			f := resolveCall(s.pkg, name)
 			where := fmt.Sprintf("spec %s %s[%d]", spec.ID, group.field, i)
-			if f == nil || f.Pkg() != s.pkg.Pkg || name != localFuncName(f) || s.sel.nodes[f] == nil {
+			if f == nil || f.Pkg() != s.pkg.Pkg || name != LocalFuncName(f) || s.sel.nodes[f] == nil {
 				return nil, fmt.Errorf("%s: unknown opaque function %q", where, name)
 			}
 			if opaque[f] {
@@ -267,7 +275,7 @@ type specSelector struct {
 	err          error
 }
 
-func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*types.TypeName) error {
+func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*types.TypeName, root *types.Func) error {
 	selected, err := selectPredicates(spec)
 	if err != nil {
 		return err
@@ -290,6 +298,9 @@ func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*
 		calls:    map[*ast.SelectorExpr]*types.Selection{},
 	}
 
+	if root != nil {
+		ss.visit(root)
+	}
 	for _, name := range explicitNames {
 		ss.visit(name)
 	}
@@ -618,10 +629,11 @@ func callName(pkg *frontend.TypedPackage, f *types.Func) string {
 	if f.Pkg() != nil && f.Pkg() != pkg.Pkg {
 		return f.FullName()
 	}
-	return localFuncName(f)
+	return LocalFuncName(f)
 }
 
-func localFuncName(f *types.Func) string {
+// LocalFuncName returns the package-local function or receiver-qualified method name.
+func LocalFuncName(f *types.Func) string {
 	if r := f.Type().(*types.Signature).Recv(); r != nil {
 		t := r.Type()
 		if p, ok := t.(*types.Pointer); ok {

@@ -256,22 +256,6 @@ Each failing check includes its source or Case location and relevant values. Arr
 
 ## Limitations
 
-### Format compatibility
-
-These go2smt fields are recognized but **unimplemented**. The default has no effect. A non-default value is rejected. Field names below are qualified by their owning object.
-
-| Field | Type | Default | Description |
-| --- | --- | --- | --- |
-| `Case.func_loop_unroll` | map of strings to integers | `{}` | Per-function loop bounds. |
-| `Declaration.max_cap` | integer | `0` | Symbolic slice capacity bound. |
-| `Declaration.len_sym` | string | `""` | Symbolic slice length. |
-| `Step.clone_from` | string | `""` | Clone source. |
-| `Step.clone_to` | string | `""` | Clone destination. |
-| `Step.set_array_slot` | string | `""` | Array-slot write target. |
-| `Step.get_array_slot` | string | `""` | Array-slot read target. |
-| `Step.slot_index` | string | `""` | Slot index operand. |
-| `Step.slot_value` | string | `""` | Slot value operand. |
-
 ### Go frontend
 
 Selected package variables and execution of selected package `init` functions are unsupported. By default, selection follows relevant init functions for referenced globals. With `skip_init: true`, selection skips those init dependencies. A referenced package variable can still cause lowering to fail. The mere presence of unrelated globals or init functions in a package does not reject every Case.

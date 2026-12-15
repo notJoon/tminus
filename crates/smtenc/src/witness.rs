@@ -54,7 +54,18 @@ impl TermEncoder<'_> {
         let mut counts = HashMap::<&str, usize>::new();
         let mut model_names = Vec::with_capacity(vc.model_values.len());
         let mut model_indices = HashMap::<TermId, Vec<usize>>::new();
+        let mut inputs = Vec::new();
+        let mut claims = HashMap::<usize, Vec<usize>>::new();
         for (i, v) in vc.model_values.iter().enumerate() {
+            match v.scope {
+                vcgen::WitnessScope::Input => inputs.push(i),
+                vcgen::WitnessScope::Claim(index) => claims.entry(index).or_default().push(i),
+                vcgen::WitnessScope::Reachable => {}
+            }
+            if !matches!(v.scope, vcgen::WitnessScope::Reachable) {
+                model_names.push(v.name.clone());
+                continue;
+            }
             let n = counts.entry(&v.name).or_default();
             *n += 1;
             model_names.push(if *n == 1 {
@@ -123,6 +134,10 @@ impl TermEncoder<'_> {
                     });
                 }
             }
+            models.extend_from_slice(&inputs);
+            if let Some(indices) = claims.get(&(id.0 as usize)) {
+                models.extend_from_slice(indices);
+            }
             models.sort_unstable();
             for i in models {
                 let v = &vc.model_values[i];
@@ -153,11 +168,12 @@ impl TermEncoder<'_> {
             .unwrap();
             probe_names.push(name);
         }
-        let holds: Vec<_> = witnesses
-            .iter()
-            .map(|w| probe_names[w.holds].as_str())
-            .collect();
-        let goal = format!("(assert (not {}))\n", nary("and", "true", &holds));
+        let goal = violation_goal(&witnesses, &probe_names);
         Ok((witnesses, probe_names, goal))
     }
+}
+
+pub fn violation_goal(witnesses: &[Witness], probes: &[String]) -> String {
+    let holds: Vec<_> = witnesses.iter().map(|w| probes[w.holds].as_str()).collect();
+    format!("(assert (not {}))\n", nary("and", "true", &holds))
 }

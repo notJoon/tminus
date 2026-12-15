@@ -264,6 +264,7 @@ impl<'a> Executor<'a> {
             };
             let value = exec.choose_val(id, choice, &creation)?;
             exec.record_value(
+                crate::WitnessScope::Reachable,
                 &format!("{kind} {name} result{index}"),
                 &suffix,
                 active,

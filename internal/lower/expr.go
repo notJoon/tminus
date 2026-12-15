@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"go/types"
 	"math/big"
+	"slices"
 
 	"github.com/notJoon/tminus/internal/ir"
 )
@@ -119,19 +120,37 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 }
 
 func (fb *funcBuilder) structLiteral(e *ast.CompositeLit, ty ir.TypeID, st *types.Struct) (ir.Operand, error) {
-	// Evaluate all positional elements: even a field omitted from the IR may have an initializer with side effects.
-	values, err := fb.orderedOperands(e.Elts)
+	// Evaluate every initializer in source order, including fields omitted from the IR.
+	exprs := slices.Clone(e.Elts)
+	for i, elem := range exprs {
+		if keyed, ok := elem.(*ast.KeyValueExpr); ok {
+			exprs[i] = keyed.Value
+		}
+	}
+	values, err := fb.orderedOperands(exprs)
 	if err != nil {
 		return nil, err
 	}
 	dst := fb.tempLocal(ty)
 	for i, value := range values {
-		field := st.Field(i)
-		index := fb.l.types.fieldIndex(st, i)
+		fieldIndex := i
+		if keyed, ok := e.Elts[i].(*ast.KeyValueExpr); ok {
+			key := keyed.Key.(*ast.Ident)
+			for fieldIndex = 0; fieldIndex < st.NumFields(); fieldIndex++ {
+				if st.Field(fieldIndex).Name() == key.Name {
+					break
+				}
+			}
+			if fieldIndex == st.NumFields() {
+				return nil, fmt.Errorf("%s: unknown struct field %s", fb.l.pos(key), key.Name)
+			}
+		}
+		field := st.Field(fieldIndex)
+		index := fb.l.types.fieldIndex(st, fieldIndex)
 		if index < 0 || field.Name() == "_" {
 			continue
 		}
-		elem := e.Elts[i]
+		elem := exprs[i]
 		src, err := fb.coerceAt(elem, value, field.Type())
 		if err != nil {
 			return nil, err
@@ -241,6 +260,13 @@ type loweredPlace struct {
 
 func (fb *funcBuilder) indexPlace(e *ast.IndexExpr) (loweredPlace, error) {
 	t := fb.l.pkg.Info.TypeOf(e.X).Underlying()
+	if _, ok := t.(*types.Slice); ok {
+		args, err := fb.orderedOperands([]ast.Expr{e.X, e.Index})
+		if err != nil {
+			return loweredPlace{}, err
+		}
+		return loweredPlace{Place: ir.SliceIndex{Slice: args[0], Index: args[1]}}, nil
+	}
 	ptr, indirect := t.(*types.Pointer)
 	if indirect {
 		t = ptr.Elem().Underlying()
@@ -373,6 +399,13 @@ func (b *irBuilder) placeTraps(n ast.Node, place loweredPlace) {
 	switch dst := ir.Root(place.Place).(type) {
 	case ir.Deref:
 		b.nilTrap(n, dst.Ptr)
+	case ir.SliceIndex:
+		u64 := b.l.types.uint64Type()
+		length := b.emitEval(n, ir.OpLen, b.l.types.int64Type(), dst.Slice)
+		limit := b.emitEval(n, ir.OpConvert, u64, length)
+		index := b.emitEval(n, ir.OpConvert, u64, dst.Index)
+		bad := b.emitEval(n, ir.OpGe, b.l.types.boolType(), index, limit)
+		b.emit(ir.Trap{Origin: b.at(n), Kind: ir.TrapBounds, Cond: bad})
 	case ir.Index:
 		boolTy := b.l.types.boolType()
 		b.placeTraps(n, loweredPlace{Place: dst.Base})
@@ -391,7 +424,18 @@ func (fb *funcBuilder) address(e ast.Expr, ty ir.TypeID) (ir.Operand, error) {
 	switch x := ast.Unparen(e).(type) {
 	case *ast.CompositeLit:
 		elem := fb.l.types.base(ty).(ir.PointerType).Elem
-		_, array := fb.l.types.base(elem).(ir.ArrayType)
+		base := fb.l.types.base(elem)
+		if _, st := base.(ir.StructType); st && len(x.Elts) > 0 {
+			value, err := fb.evalExpr(x)
+			if err != nil {
+				return nil, err
+			}
+			dst := fb.allocValue(ty)
+			ptr := ir.Value{ID: dst}
+			fb.emit(ir.New{Origin: fb.at(x), Dst: dst, Type: elem}, ir.Assign{Origin: fb.at(x), Dst: ir.Deref{Ptr: ptr}, Src: value})
+			return ptr, nil
+		}
+		_, array := base.(ir.ArrayType)
 		if len(x.Elts) == 0 || array {
 			dst := fb.allocValue(ty)
 			fb.emit(ir.New{Origin: fb.at(e), Dst: dst, Type: elem})
@@ -471,6 +515,19 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	}
 
 	switch builtinName(info, c.Fun) {
+	case "len":
+		if _, ok := info.TypeOf(c.Args[0]).Underlying().(*types.Slice); !ok {
+			return nil, fmt.Errorf("%s: unsupported nonconstant len of %s", fb.l.pos(c), info.TypeOf(c.Args[0]))
+		}
+		value, err := fb.evalExpr(c.Args[0])
+		if err != nil {
+			return nil, err
+		}
+		ty, err := fb.l.types.lower(info.TypeOf(c))
+		if err != nil {
+			return nil, err
+		}
+		return []ir.Operand{fb.emitEval(c, ir.OpLen, ty, value)}, nil
 	case "panic":
 		if _, err := fb.evalExpr(c.Args[0]); err != nil {
 			return nil, err
@@ -490,6 +547,22 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	f, sel := calleeFunc(info, c.Fun)
 	if f == nil {
 		return nil, fmt.Errorf("%s: unsupported call target", fb.l.pos(c))
+	}
+	// A false premise in an ordinary call panics, as it does in Go.
+	if intrinsic(f) == "Assume" {
+		if len(c.Args) != 1 {
+			return nil, fmt.Errorf("%s: Assume requires one bool argument", fb.l.pos(c))
+		}
+		v, err := fb.evalExpr(c.Args[0])
+		if err != nil {
+			return nil, err
+		}
+		bad := fb.emitEval(c, ir.OpNot, fb.l.types.boolType(), v)
+		fb.emit(ir.Trap{Origin: fb.at(c), Kind: ir.TrapPanic, Cond: bad})
+		return nil, nil
+	}
+	if intrinsic(f) != "" || fb.l.isHarnessRoot(f) {
+		return nil, fmt.Errorf("%s: %s can only be used as a harness entry point or top-level verification statement", fb.l.pos(c), f.FullName())
 	}
 	var recvSel *ast.SelectorExpr
 	if sel != nil && info.Selections[sel] != nil {
@@ -525,6 +598,9 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	}
 
 	if callee.Kind == ir.CalleeIface || callee.Kind == ir.CalleeExtern {
+		if fb.l.rootMode == rootHarness {
+			return nil, fmt.Errorf("%s: Go harness requires a modeled body for %s", fb.l.pos(c), f.FullName())
+		}
 		callee.Contract = fb.l.contractIDs[f.Origin()]
 	}
 	args := []ir.Operand{}

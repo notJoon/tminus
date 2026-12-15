@@ -10,7 +10,7 @@ import (
 // evalArity lists every Eval op the checker accepts. Ops missing here are
 // rejected as unsupported.
 var evalArity = map[ir.Op]int{
-	ir.OpPanicked: 0, ir.OpSlice: 3, ir.OpAdd: 2, ir.OpSub: 2, ir.OpMul: 2, ir.OpQuo: 2, ir.OpRem: 2, ir.OpNeg: 1,
+	ir.OpLen: 1, ir.OpPanicked: 0, ir.OpSlice: 3, ir.OpAdd: 2, ir.OpSub: 2, ir.OpMul: 2, ir.OpQuo: 2, ir.OpRem: 2, ir.OpNeg: 1,
 	ir.OpEq: 2, ir.OpNe: 2, ir.OpLt: 2, ir.OpLe: 2, ir.OpGt: 2, ir.OpGe: 2,
 	ir.OpConvert: 1, ir.OpShl: 2, ir.OpShr: 2, ir.OpAnd: 2, ir.OpOr: 2, ir.OpXor: 2, ir.OpAndNot: 2, ir.OpCom: 1, ir.OpNot: 1,
 }
@@ -28,6 +28,11 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 	isBool := func(t ir.TypeID) bool { _, ok := fc.underlying(t).(ir.BoolType); return ok }
 
 	switch op {
+	case ir.OpLen:
+		_, slice := fc.underlying(args[0]).(ir.SliceType)
+		if !slice || fc.underlying(dst) != (ir.IntType{Bits: 64, Signed: true}) {
+			return fmt.Errorf("len requires a slice and int result")
+		}
 	case ir.OpPanicked:
 		if !fc.harness || !isBool(dst) {
 			return fmt.Errorf("panicked requires a harness and bool result")

@@ -332,8 +332,8 @@ stmts! {
     },
     Trap => "trap" { trap: TrapKind, cond: Operand },
     Assume => "assume" { cond: Operand },
-    Assert => "assert" { cond: Operand },
-    Choose => "choose" { dst: ValueId, #[serde(default)] max_cap: u32 },
+    Assert => "assert" { #[serde(default)] locals: Vec<LocalId>, cond: Operand },
+    Choose => "choose" { input: Option<String>, dst: ValueId },
     Raw => "raw" {
         dst: ValueId,
         text: String,
@@ -377,6 +377,7 @@ pub enum Place {
     Global { global: GlobalId },
     FieldOf { base: Box<Place>, field: u32 },
     Index { base: Box<Place>, index: Operand },
+    SliceIndex { slice: Operand, index: Operand },
     Deref { ptr: Operand },
 }
 

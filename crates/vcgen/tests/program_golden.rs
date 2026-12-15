@@ -45,6 +45,7 @@ fn reads_go_program() {
         Stmt::Assert {
             origin: assertion,
             cond: Operand::Value { id: ValueId(5) },
+            ..
         },
         Stmt::Loop { body, .. },
         Stmt::Trap { .. },

@@ -75,10 +75,14 @@ func (sb *specBuilder) specOrigin(field string) ir.Origin {
 	return o
 }
 
+const defaultLoopFuel = 34
+
+// harnessSpec expects a proof with safety checks for a Go or generated harness.
+func harnessSpec(id string, harness ir.FuncID) ir.Spec {
+	return ir.Spec{ID: id, Harness: harness, Expect: "unsat", CheckSafety: true, LoopFuel: defaultLoopFuel}
+}
+
 func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string, selected specSelection) error {
-	if len(spec.FuncLoopUnroll) > 0 {
-		return fmt.Errorf("spec %s: func_loop_unroll is not supported yet", spec.ID)
-	}
 	if len(spec.Postconditions) == 0 && spec.Outcome != "panics" {
 		return fmt.Errorf("spec %s: postconditions must not be empty", spec.ID)
 	}
@@ -89,7 +93,7 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 		return fmt.Errorf("spec %s: negative max_loop_unroll %d", spec.ID, loopFuel)
 	}
 	if loopFuel == 0 {
-		loopFuel = 34 // must match the max_loop_unroll default in frontend.VerificationSpec
+		loopFuel = defaultLoopFuel // must match the max_loop_unroll default in frontend.VerificationSpec
 	}
 
 	sb := &specBuilder{
@@ -374,9 +378,9 @@ func (sb *specBuilder) initDecls() error {
 		if d.Name == "_" {
 			return fmt.Errorf("spec %s decls[%d].name: '_' is not a valid decl name", sb.spec.ID, i)
 		}
-		ty, err := sb.l.lowerDeclType(sb.spec.ID, i, &d, sb.declTypes[i])
+		ty, err := sb.l.types.lower(sb.declTypes[i])
 		if err != nil {
-			return err
+			return fmt.Errorf("spec %s decls[%d]: %w", sb.spec.ID, i, err)
 		}
 		field := fmt.Sprintf("decls[%d]", i)
 		val := sb.initDecl(field, d.Name, ty)
@@ -459,36 +463,14 @@ func (sb *specBuilder) bindValue(role ir.BindRole, field, name string, ty ir.Typ
 	)
 }
 
-func (l *lowerer) lowerDeclType(specID string, idx int, d *frontend.DeclSpec, t types.Type) (ir.TypeID, error) {
-	if d.MaxCap != 0 {
-		return 0, fmt.Errorf("spec %s decls[%d]: max_cap is not supported yet", specID, idx)
-	}
-	if d.LenSym != "" {
-		return 0, fmt.Errorf("spec %s decls[%d]: len_sym is not supported yet", specID, idx)
-	}
-	id, err := l.types.lower(t)
-	if err != nil {
-		return 0, fmt.Errorf("spec %s decls[%d]: %w", specID, idx, err)
-	}
-	return id, nil
-}
-
 func validateSupportedStep(specID string, idx int, st *frontend.CallStep) error {
 	switch {
-	case st.CloneFrom != "" || st.CloneTo != "":
-		return fmt.Errorf("spec %s steps[%d]: clone_from/clone_to is not supported yet", specID, idx)
-	case st.SetArraySlot != "":
-		return fmt.Errorf("spec %s steps[%d]: set_array_slot is not supported yet", specID, idx)
-	case st.GetArraySlot != "":
-		return fmt.Errorf("spec %s steps[%d]: get_array_slot is not supported yet", specID, idx)
 	case st.SetField != "" && st.FieldValue == "":
 		return fmt.Errorf("spec %s steps[%d]: set_field requires field_value", specID, idx)
 	case st.FieldValue != "" && st.SetField == "":
 		return fmt.Errorf("spec %s steps[%d]: field_value requires set_field", specID, idx)
 	case st.SetField != "" && (st.Call != "" || st.Receiver != "" || len(st.Args)+len(st.Returns) > 0):
 		return fmt.Errorf("spec %s steps[%d]: set_field cannot include call operands", specID, idx)
-	case st.SlotIndex != "" || st.SlotValue != "":
-		return fmt.Errorf("spec %s steps[%d]: slot_index/slot_value is not supported yet", specID, idx)
 	case st.Call == "" && st.SetField == "":
 		return fmt.Errorf("spec %s steps[%d]: missing call target", specID, idx)
 	default:

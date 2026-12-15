@@ -37,10 +37,31 @@ func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*ir.Program, 
 	return LowerSelected(pkg, suite, selection)
 }
 
+// rootMode says how a single root function selected outside a suite becomes a harness.
+type rootMode int
+
+const (
+	rootNone    rootMode = iota
+	rootHarness          // the root body is a Go harness
+	rootScan             // a generated harness calls the root with symbolic inputs
+)
+
+// lowerRoot selects one declaration and its dependencies, isolating it from siblings.
+func lowerRoot(pkg *frontend.TypedPackage, f *types.Func, mode rootMode) (*ir.Program, error) {
+	suite := frontend.SuiteSpec{Specs: []frontend.VerificationSpec{{ID: LocalFuncName(f)}}}
+	sel, err := selectRoots(pkg, &suite, f, mode)
+	if err != nil {
+		return nil, err
+	}
+	return LowerSelected(pkg, &frontend.SuiteSpec{}, sel)
+}
+
 // LowerSelected translates the declarations selected for a validated suite.
 func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, selection Selection) (*ir.Program, error) {
 	l := &lowerer{
-		pkg: pkg,
+		root:     selection.root,
+		rootMode: selection.rootMode,
+		pkg:      pkg,
 		prog: ir.Program{
 			Version:         ir.Version,
 			ContractTargets: selection.contractTargets,
@@ -92,12 +113,23 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 	if err := l.types.finishInterfaces(); err != nil {
 		return nil, err
 	}
+	if f := selection.root; selection.rootMode == rootScan {
+		if err := l.addScanHarness(f, selection.nodes[f].(*ast.FuncDecl)); err != nil {
+			return nil, err
+		}
+	}
 	l.prog.Types = l.types.list
 	l.prog.TypeLabels = l.types.labels
 	return &l.prog, nil
 }
 
+func (l *lowerer) isHarnessRoot(f *types.Func) bool {
+	return l.rootMode == rootHarness && f == l.root
+}
+
 type lowerer struct {
+	root        *types.Func
+	rootMode    rootMode
 	pkg         *frontend.TypedPackage
 	prog        ir.Program
 	types       typeTable
@@ -236,6 +268,15 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 	}
 	fb.fn.Hash = hash
 
+	if l.isHarnessRoot(obj) {
+		spec := harnessSpec(LocalFuncName(obj), l.funcIDs[obj])
+		if err := fb.lowerHarness(decl, &spec); err != nil {
+			return err
+		}
+		l.prog.Specs = append(l.prog.Specs, spec)
+		l.prog.Funcs = append(l.prog.Funcs, fb.fn)
+		return nil
+	}
 	for _, stmt := range decl.Body.List {
 		if err := fb.lowerStmt(stmt); err != nil {
 			return fmt.Errorf("func %s: %w", name, err)

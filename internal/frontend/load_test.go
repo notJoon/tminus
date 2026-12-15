@@ -81,7 +81,7 @@ func TestLoadSuiteSpecRejectsInvalidSuites(t *testing.T) {
 		{
 			name: "bad_decl_len_sym",
 			json: `{"package_dir":".","specs":[{"id":"Bad_len","decls":[{"name":"xs","type":"[]byte","len_sym":"(exit)"}],"postconditions":["true"]}]}`,
-			want: "Bad_len decls[0].len_sym: forbidden SMT command",
+			want: "unknown field \"len_sym\"",
 		},
 		{
 			name: "bad_return_ident",
@@ -123,10 +123,10 @@ func TestLoadSuiteSpecRejectsInvalidSuites(t *testing.T) {
 func TestStandardLibraryPackageDir(t *testing.T) {
 	t.Setenv("GNO_DIR", "")
 	path := filepath.Join(t.TempDir(), "stdlib.spec.json")
-	if err := os.WriteFile(path, []byte(`{"package_dir":"${GOROOT}/src/unicode/utf16"}`), 0644); err != nil {
+	if err := os.WriteFile(path, []byte(`{"package_dir":"${GOROOT}/src/unicode/utf16","specs":[{"id":"valid","postconditions":["true"]}]}`), 0644); err != nil {
 		t.Fatal(err)
 	}
-	suite, err := ReadSuiteSpec(path)
+	suite, err := LoadSuiteSpec(path)
 	if err != nil {
 		t.Fatal(err)
 	}

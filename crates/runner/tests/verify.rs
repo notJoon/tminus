@@ -761,3 +761,232 @@ fn model_probes_are_looked_up_by_declaration() {
     );
     assert!(outcome.models.is_empty());
 }
+
+#[test]
+fn safety_scan_keeps_a_model_when_the_remaining_goal_is_unknown() {
+    use smtenc::{EncoderConfig, SmtQuery, Witness};
+    use vcgen::{ObligationId, ir::Expect};
+
+    let mut query = SmtQuery {
+        spec: "partial".into(),
+        logic: "ALL".into(),
+        body: "(declare-const x Real)(declare-const a Bool)(declare-const b Bool)
+               (assert (= a (not b)))(assert (=> a (= (^ 2.0 x) 3.0)))"
+            .into(),
+        // Start with the easy violation. The remaining goal forces real exponentiation.
+        goal: "(assert (not a))".into(),
+        probes: vec!["a".into(), "b".into()],
+        witnesses: (0..2)
+            .map(|i| Witness {
+                obligation: ObligationId(i as u32),
+                holds: i,
+                values: vec![],
+            })
+            .collect(),
+        string_literals: vec![],
+        assumptions: vec![],
+        raws: vec![],
+        config: EncoderConfig { check_safety: true },
+    };
+    let outcome = runner::run_safety_scan(
+        &mut query,
+        Expect::Unsat,
+        std::time::Duration::from_secs(5),
+        None,
+    );
+    assert_eq!(outcome.verdict, runner::Verdict::Sat);
+    assert!(outcome.models.contains_key(&ObligationId(0)));
+    assert!(
+        outcome
+            .solver_note
+            .unwrap()
+            .contains("unchecked after unknown")
+    );
+}
+
+#[test]
+fn go_harness_verdicts_and_witnesses() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tminus"))
+            .arg("test")
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .unwrap()
+    };
+    let quotient = run(&["testdata/quotient"]);
+    assert!(quotient.status.success());
+    let report = String::from_utf8(quotient.stdout).unwrap();
+    for expected in [
+        "| VerifyQuotient | unsat | unsat | pass |",
+        "| VerifyWrongQuotient | sat | sat | pass |",
+        "| VerifyDivisor | sat | sat | pass |",
+        "failed postcondition at testdata/quotient/quotient_tminus_test.go:15:15\n\n    input d = 3\n    r = 4",
+        "failed div_zero at testdata/quotient/quotient.go:6:9\n\n    input d = 0",
+    ] {
+        assert!(report.contains(expected), "{report}");
+    }
+    let diagnostics = run(&["testdata/quotient/testdata/diagnostics"]);
+    assert_eq!(diagnostics.status.code(), Some(1));
+    let report = String::from_utf8(diagnostics.stdout).unwrap();
+    for expected in [
+        "| VerifyContradiction | unsat | vacuous | fail |",
+        "| VerifyUnsupported | | error | fail |",
+        "Go harness requires a modeled body for strconv.Itoa",
+    ] {
+        assert!(report.contains(expected), "{report}");
+    }
+    assert!(
+        run(&["testdata/structs", "--only", "VerifySetTwice"])
+            .status
+            .success()
+    );
+    let negative = run(&["testdata/structs", "--only", "VerifySetFieldWrong"]);
+    assert!(negative.status.success());
+    let report = String::from_utf8(negative.stdout).unwrap();
+    assert!(
+        report.contains("| VerifySetFieldWrong | sat | sat | pass |"),
+        "{report}"
+    );
+    assert!(report.contains("failed postcondition"), "{report}");
+    assert!(
+        !run(&["testdata/structs", "--only", "Missing"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn ir_drift_compares_the_reachable_program_across_reports() {
+    use serde_json::{Value, json};
+
+    let dir = std::env::temp_dir().join(format!("tminus-ir-drift-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("program.json");
+    let baseline = dir.join("baseline.json");
+    let current = dir.join("current.json");
+    let run = |compare: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tminus"));
+        if compare {
+            cmd.arg("--baseline").arg(&baseline);
+        }
+        let out = cmd
+            .arg("--only")
+            .arg("Quotient_d3_is_4")
+            .arg("--json")
+            .arg(&current)
+            .arg(&program)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let rows: Value = serde_json::from_slice(&fs::read(&current).unwrap()).unwrap();
+        (rows[0].clone(), String::from_utf8(out.stdout).unwrap())
+    };
+
+    let mut ir: Value = serde_json::from_str(QUOTIENT_GOLDEN).unwrap();
+    fs::write(&program, ir.to_string()).unwrap();
+    let (original, _) = run(false);
+    let hash = &original["ir_hash"];
+    assert_eq!(hash.as_str().unwrap().len(), 64);
+    fs::copy(&current, &baseline).unwrap();
+
+    // Move the callee behind the harnesses and change another case.
+    let funcs = ir["funcs"].as_array_mut().unwrap();
+    let mut quotient = funcs.remove(1);
+    quotient["span"]["line"] = json!(90);
+    quotient["hash"] = json!("formatted declaration changed");
+    let new_id = funcs.len();
+    funcs.push(quotient);
+    for spec in ir["specs"].as_array_mut().unwrap() {
+        spec["harness"] = json!(spec["harness"].as_u64().unwrap() - 1);
+    }
+    for func in ir["funcs"].as_array_mut().unwrap() {
+        for stmt in func["body"].as_array_mut().into_iter().flatten() {
+            if stmt["kind"] == "call" {
+                stmt["callee"]["func"] = json!(new_id);
+            }
+        }
+    }
+    ir["funcs"][2]["body"] = json!([]);
+    fs::write(&program, ir.to_string()).unwrap();
+    let (moved, md) = run(true);
+    assert_eq!(&moved["ir_hash"], hash);
+    assert!(moved.get("ir_drift").is_none());
+    assert!(!md.contains("covered code changed"));
+
+    // 13 / 3 still proves the claim, but the callee's lowered operation changed.
+    let body = ir["funcs"][new_id]["body"].as_array_mut().unwrap();
+    let div = body.iter_mut().find(|s| s["op"] == "quo").unwrap();
+    div["args"][0]["int"] = json!("13");
+    fs::write(&program, ir.to_string()).unwrap();
+    let (changed, md) = run(true);
+    assert_ne!(&changed["ir_hash"], hash);
+    assert_eq!(&changed["ir_drift"]["previous_hash"], hash);
+    assert!(md.contains("verdict unchanged, covered code changed"));
+
+    let mut legacy = original;
+    legacy.as_object_mut().unwrap().remove("ir_hash");
+    fs::write(&baseline, json!([legacy]).to_string()).unwrap();
+    assert!(run(true).0.get("ir_drift").is_none());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn safety_scan_reports_each_reachable_failure_and_keeps_unsupported_rows() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let report = std::env::temp_dir().join(format!("tminus-scan-{}.json", std::process::id()));
+    let run = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tminus"))
+            .current_dir(&root)
+            .args(["scan", "testdata/safety", "--json"])
+            .arg(&report)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let out = run(&[]);
+    assert_eq!(out.status.code(), Some(1));
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    let branch = row("Branch")["obligations"].as_array().unwrap();
+    assert_eq!(branch.len(), 2);
+    assert_eq!(branch[0]["kind"], "no_panic");
+    assert_eq!(branch[0]["model"]["input x"], "7");
+    assert_eq!(branch[1]["kind"], "div_zero");
+    assert_eq!(branch[1]["model"]["input x"], "0");
+    let read = &row("Cell.Read")["obligations"][0];
+    assert_eq!(read["model"]["input c"], "nil");
+    assert_eq!(read["path"], "testdata/safety/safety.go");
+    let alias = row("Aliases")["obligations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["kind"] == "no_panic")
+        .unwrap();
+    assert_eq!(alias["model"]["*input a"], "4");
+    assert_eq!(alias["model"]["input a"], alias["model"]["input b"]);
+    assert_eq!(row("WithPremise")["verdict"], "unsat");
+    let empty = &row("EmptySliceIndex")["obligations"][0];
+    assert_eq!(empty["kind"], "bounds");
+    assert!(empty["model"].is_object());
+    assert!(
+        row("Unsupported")["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unsupported symbolic input")
+    );
+    assert!(
+        row("Overlap")["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("same scalar element type")
+    );
+    assert!(run(&["--only", "WithPremise"]).status.success());
+    assert!(!run(&["--only", "Missing"]).status.success());
+    fs::remove_file(report).unwrap();
+}

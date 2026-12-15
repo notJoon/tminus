@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -29,32 +30,54 @@ func run(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("tminus-lower", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	specPath := flags.String("spec", "", "path to .spec.json")
+	coverage := flags.Bool("coverage", false, "measure checked IR lowering for all functions in the listed package directories")
+	discover := flags.String("discover", "", "discover proof inputs in a directory or ./... pattern")
+	scan := flags.String("scan", "", "package directory to scan for safety violations")
+	harness := flags.String("harness", "", "package directory containing Go harnesses")
 	id := flags.String("spec-id", "", "select one verification spec")
-	keep := flags.Bool("keep-going", false, "record each spec independently")
-	out := flags.String("out", "", "empty output directory for -keep-going")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return flagError{err}
 	}
-	if *specPath == "" || flags.NArg() != 0 {
-		return errors.New("usage: tminus-lower -spec <spec.json> [-spec-id <id>] [-keep-going -out <dir>]")
-	}
-	load := frontend.LoadSuiteSpec
-	if *keep {
-		if *out == "" {
-			return errors.New("-keep-going requires -out")
+	modes := 0
+	for _, set := range []bool{*specPath != "", *coverage, *discover != "", *scan != "", *harness != ""} {
+		if set {
+			modes++
 		}
-		load = frontend.ReadSuiteSpec
-	} else if *out != "" {
-		return errors.New("-out requires -keep-going")
 	}
-	suite, loadErr := load(*specPath)
-	if loadErr != nil && (!*keep || suite == nil) {
-		return loadErr
+	// Positional arguments belong to -coverage, and -spec-id to -spec, -scan and -harness.
+	if modes != 1 || (flags.NArg() > 0) != *coverage || *id != "" && (*coverage || *discover != "") {
+		return errors.New("usage: tminus-lower -spec <spec.json> [-spec-id <id>] | -harness <dir> [-spec-id VerifyXxx] | -scan <dir> [-spec-id <function>] | -discover <pattern> | -coverage <dir>...")
 	}
-	if err := frontend.ValidateSuiteIDs(suite); err != nil {
+	switch {
+	case *coverage:
+		return measureCoverage(flags.Args(), stdout)
+	case *discover != "":
+		paths, err := frontend.DiscoverProofs(*discover)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(paths)
+	case *scan != "":
+		return scanPackage(*scan, *id, stdout)
+	case *harness != "":
+		pkg, roots, err := frontend.LoadHarnesses(*harness, *id)
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(stdout)
+		for _, root := range roots {
+			prog, err := lower.LowerHarness(pkg, root)
+			if err := writeProgramRow(enc, root.Name.Name, prog, err); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	suite, err := frontend.LoadSuiteSpec(*specPath)
+	if err != nil {
 		return err
 	}
 	if *id != "" {
@@ -63,9 +86,6 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("unknown spec id %q", *id)
 		}
 		suite.Specs = suite.Specs[i : i+1]
-	}
-	if *keep {
-		return lowerEach(suite, *specPath, *out, loadErr)
 	}
 	pkg, err := suite.LoadPackage()
 	if err != nil {

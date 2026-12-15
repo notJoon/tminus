@@ -52,51 +52,56 @@ func TestGroupedCasesMatchExplicitIR(t *testing.T) {
 	}
 }
 
-func TestKeepGoing(t *testing.T) {
+func TestGoHarnessDiscoveryAndBoundaries(t *testing.T) {
 	dir := t.TempDir()
-	err := run([]string{"-spec", "../../testdata/migration/mixed.json", "-keep-going", "-out", dir}, io.Discard, io.Discard)
+	root, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, "status.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rows []lowerStatus
-	if err := json.Unmarshal(raw, &rows); err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 2 || rows[0].ID != "Unused" || rows[0].Status != "unsupported" || !strings.Contains(rows[0].Message, "a.gno:") || rows[1].ID != "Simple" || rows[1].Status != "lowered" {
-		t.Fatalf("%+v", rows)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "1.program.json")); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestKeepGoingLoadFailure(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "suite.json")
-	if err := os.WriteFile(path, []byte(`{"package_dir":".","files":["missing.go"],"specs":[{"id":"first"},{"id":"second"}]}`), 0644); err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	if err := run([]string{"-spec", path, "-keep-going", "-out", dir}, io.Discard, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(filepath.Join(dir, "status.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rows []lowerStatus
-	if err := json.Unmarshal(raw, &rows); err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 2 || rows[0].ID != "first" || rows[1].ID != "second" {
-		t.Fatalf("%+v", rows)
-	}
-	for _, r := range rows {
-		if r.Status != "unsupported" || r.Stage != "load" || r.Message == "" || r.Message != rows[0].Message {
-			t.Fatalf("%+v", r)
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0644); err != nil {
+			t.Fatal(err)
 		}
 	}
+	write("go.mod", fmt.Sprintf("module sample\n\ngo 1.27.0\n\nrequire github.com/notJoon/tminus v0.0.0\nreplace github.com/notJoon/tminus => %q\n", root))
+	write("source.go", "package sample\ntype cell struct { X int }; func Assert(x int) bool { return x > 0 }")
+	write("ordinary_test.go", "package sample\nvar _ = unknown")
+	write("tag_tminus_test.go", "//go:build harness_tag\n\npackage sample\nvar _ = unknown")
+	write("external_tminus_test.go", "package sample_test\nvar _ = unknown")
+	const imports = "package sample\nimport proof \"github.com/notJoon/tminus/tm\"\n"
+	check := func(body, want string) {
+		t.Helper()
+		write("sample_tminus_test.go", imports+body)
+		var out strings.Builder
+		err := run([]string{"-harness", dir, "-spec-id", "VerifySample"}, &out, io.Discard)
+		var message string
+		if err != nil {
+			message = err.Error()
+		} else {
+			var row struct{ ID, Error string }
+			if err := json.Unmarshal([]byte(out.String()), &row); err != nil || row.ID != "VerifySample" {
+				t.Fatalf("invalid harness row: %s", out.String())
+			}
+			message = row.Error
+		}
+		if want == "" && message != "" || !strings.Contains(message, want) {
+			t.Fatalf("want %q, got %q", want, message)
+		}
+	}
+	const body = "func VerifyOther(){ defer func(){}() }; func VerifySample(x int){proof.Assume(Assert(x)); var c cell; c.X=x; proof.Assert(Assert(c.X))}"
+	check(body, "")
+	check(`const verdict = "unsat"; func VerifySample(){proof.Expect(verdict); proof.Assert(true)}`, "")
+	check(`func VerifySample(){proof.Expect("error"); proof.Assert(true)}`, "Expect requires")
+	check(`func VerifySample(v string){proof.Expect(v); proof.Assert(true)}`, "constant string")
+	check(`func VerifySample(){proof.Expect("sat"); proof.Expect("unsat"); proof.Assert(true)}`, "first harness statement")
+	check(`func VerifySample(){proof.Assume(true); proof.Expect("sat"); proof.Assert(true)}`, "first harness statement")
+	t.Setenv("GOFLAGS", "-tags=harness_tag")
+	check(body, "undefined: unknown")
+	t.Setenv("GOFLAGS", "")
+	check("func VerifySample(){proof.Assert(true); proof.Assume(false)}", "Assume must precede")
+	check("func VerifySample(x int){proof.Assert(true); x++}", "trailing Assert")
+	check("func VerifySample(x int){ if x>0 {proof.Assert(true)} }", "straight-line")
+	check("func helper(){proof.Assert(false)}; func VerifySample(){helper(); proof.Assert(true)}", "top-level verification statement")
+	check("func VerifySample(){var c cell; proof.Assert(c.Removed == 0)}", "c.Removed undefined")
 }

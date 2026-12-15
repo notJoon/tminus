@@ -1,6 +1,6 @@
 package frontend
 
-// SuiteSpec keeps the existing go2smt .spec.json input format.
+// SuiteSpec describes a .spec.json input file.
 // Predicate strings use SMT-LIB across frontends.
 type SuiteSpec struct {
 	Implementors map[string][]string `json:"implementors,omitempty"`
@@ -24,12 +24,11 @@ type VerificationSpec struct {
 	Outcome        string              `json:"outcome,omitempty"`
 	ID             string              `json:"id"`
 	Description    string              `json:"description"`
-	Expect         string              `json:"expect,omitempty"`           // defaults to "unsat"
-	MaxLoopUnroll  int                 `json:"max_loop_unroll,omitempty"`  // default 34
-	FuncLoopUnroll map[string]int      `json:"func_loop_unroll,omitempty"` // unimplemented go2smt field
-	CheckSafety    *bool               `json:"check_safety,omitempty"`     // default true
-	SkipInit       bool                `json:"skip_init,omitempty"`        // skips init() funcs, globals still initialize
-	SMTDefs        []string            `json:"smt_defs,omitempty"`         // `(define-fun ...)` or `(define-sort ...)`
+	Expect         string              `json:"expect,omitempty"`          // defaults to "unsat"
+	MaxLoopUnroll  int                 `json:"max_loop_unroll,omitempty"` // default 34
+	CheckSafety    *bool               `json:"check_safety,omitempty"`    // default true
+	SkipInit       bool                `json:"skip_init,omitempty"`       // skips init() funcs, globals still initialize
+	SMTDefs        []string            `json:"smt_defs,omitempty"`        // `(define-fun ...)` or `(define-sort ...)`
 	Decls          []DeclSpec          `json:"decls"`
 	Preconditions  []string            `json:"preconditions,omitempty"`
 	Steps          []CallStep          `json:"steps"` // slice order is execution order
@@ -37,10 +36,8 @@ type VerificationSpec struct {
 }
 
 type DeclSpec struct {
-	Name   string `json:"name"`
-	Type   string `json:"type"`              // Go type syntax
-	MaxCap int    `json:"max_cap,omitempty"` // unimplemented go2smt field
-	LenSym string `json:"len_sym,omitempty"` // unimplemented go2smt field
+	Name string `json:"name"`
+	Type string `json:"type"` // Go type syntax
 }
 
 // CallStep calls a function or assigns a struct field.
@@ -53,12 +50,4 @@ type CallStep struct {
 
 	SetField   string `json:"set_field,omitempty"` // <var>.<field>
 	FieldValue string `json:"field_value,omitempty"`
-
-	// Unimplemented go2smt fields.
-	SetArraySlot string `json:"set_array_slot,omitempty"`
-	GetArraySlot string `json:"get_array_slot,omitempty"`
-	SlotIndex    string `json:"slot_index,omitempty"`
-	SlotValue    string `json:"slot_value,omitempty"`
-	CloneFrom    string `json:"clone_from,omitempty"`
-	CloneTo      string `json:"clone_to,omitempty"`
 }
