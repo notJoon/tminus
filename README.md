@@ -110,7 +110,7 @@ To test that a counterexample exists, put `tm.Expect("sat")` first in the harnes
 before any premises. A witness for a failed assertion or safety check then counts
 as a pass, and `unsat` fails. You can also write `tm.Expect("unsat")` explicitly.
 Both expectations require a matching solver verdict; contradictory premises and
-verification errors fail the check. The Quotient package includes deliberately failing examples.
+verification errors fail the check. The Quotient package checks both an incorrect assertion and a zero divisor with `tm.Expect("sat")`.
 
 JSON specs support external targets, SMT-LIB predicates and explicit call contracts.
 

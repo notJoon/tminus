@@ -9,18 +9,14 @@ func VerifyQuotient(d int) {
 }
 
 func VerifyWrongQuotient(d int) {
+	proof.Expect("sat")
 	proof.Assume(d == 3)
 	r := Quotient(d)
 	proof.Assert(r == 5)
 }
 
 func VerifyDivisor(d int) {
+	proof.Expect("sat")
 	r := Quotient(d)
 	proof.Assert(r == r)
-}
-
-func VerifyContradiction(d int) {
-	proof.Assume(d == 0)
-	proof.Assume(d != 0)
-	proof.Assert(false)
 }

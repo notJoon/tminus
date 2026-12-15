@@ -816,17 +816,24 @@ fn go_harness_verdicts_and_witnesses() {
             .unwrap()
     };
     let quotient = run(&["testdata/quotient"]);
-    assert_eq!(quotient.status.code(), Some(1));
+    assert!(quotient.status.success());
     let report = String::from_utf8(quotient.stdout).unwrap();
     for expected in [
         "| VerifyQuotient | unsat | unsat | pass |",
-        "| VerifyWrongQuotient | unsat | sat | fail |",
+        "| VerifyWrongQuotient | sat | sat | pass |",
+        "| VerifyDivisor | sat | sat | pass |",
+        "failed postcondition at testdata/quotient/quotient_tminus_test.go:15:15\n\n    input d = 3\n    r = 4",
+        "failed div_zero at testdata/quotient/quotient.go:6:9\n\n    input d = 0",
+    ] {
+        assert!(report.contains(expected), "{report}");
+    }
+    let diagnostics = run(&["testdata/quotient/testdata/diagnostics"]);
+    assert_eq!(diagnostics.status.code(), Some(1));
+    let report = String::from_utf8(diagnostics.stdout).unwrap();
+    for expected in [
+        "| VerifyContradiction | unsat | vacuous | fail |",
         "| VerifyUnsupported | | error | fail |",
         "Go harness requires a modeled body for strconv.Itoa",
-        "| VerifyDivisor | unsat | sat | fail |",
-        "| VerifyContradiction | unsat | vacuous | fail |",
-        "failed postcondition at testdata/quotient/quotient_tminus_test.go:14:15\n\n    input d = 3\n    r = 4",
-        "failed div_zero at testdata/quotient/quotient.go:6:9\n\n    input d = 0",
     ] {
         assert!(report.contains(expected), "{report}");
     }
