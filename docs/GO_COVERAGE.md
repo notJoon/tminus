@@ -72,10 +72,11 @@ done
 | --- | ---: | ---: | ---: | ---: | ---: |
 | structs | 50 ms | 20 | 5 | 11 | 5 |
 | callsbits | 18 ms | 4 | 0 | 6 | 1 |
-| safety | 91 ms | 8 | 4 | 1 | 2 |
+| safety | 91 ms | 8 | 4 | 1 | 3 |
 
 On darwin/arm64 with a warm Go build cache, all three runs completed without a
 solver timeout. The highest reported time for an individual function was 34 ms.
-The eight error rows are excluded from the SAT and UNSAT counts. These small
+The nine error rows include the intentionally rejected `ImpurePremise` fixture,
+added after the timing runs. Error rows are excluded from the SAT and UNSAT counts. These small
 fixtures give no performance reason to change the solver encoding. The known
 `block.insert` timeout remains outside this measurement.
