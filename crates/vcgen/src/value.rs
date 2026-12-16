@@ -547,6 +547,11 @@ impl<'a> Executor<'a> {
                     "whole struct snapshot with function field: observe the field directly"
                 );
             }
+            (Type::External { .. }, _) => {
+                return unsupported!(
+                    "whole struct snapshot with external field: observe the field directly"
+                );
+            }
             (Type::String, _) if pointees.is_none() => {
                 return unsupported!(
                     "whole struct snapshot with string field: observe the field directly"

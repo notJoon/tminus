@@ -156,7 +156,12 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 		id := *l.contractIDs[f]
 		contracts[id] = make([]ir.Predicate, len(predicates))
 		for i, p := range predicates {
-			contracts[id][i] = ir.Predicate{Text: p.Text, Symbols: slices.Sorted(maps.Keys(p.Symbols))}
+			text, lits := rewriteContractLiterals(p, sb.symbols)
+			contracts[id][i] = ir.Predicate{
+				Text:     text,
+				Symbols:  slices.Sorted(maps.Keys(p.Symbols)),
+				Literals: lits,
+			}
 		}
 	}
 	l.prog.Specs = append(l.prog.Specs, ir.Spec{
@@ -405,6 +410,32 @@ func (sb *specBuilder) snapshot(label string) error {
 		sb.bindValue(role, field, name, slot.ty, val)
 	}
 	return sb.bindObserved(label)
+}
+
+func rewriteContractLiterals(p *frontend.Predicate, reserved map[string]bool) (string, []ir.LiteralBind) {
+	if len(p.Literals) == 0 {
+		return p.Text, nil
+	}
+	var text strings.Builder
+	var lits []ir.LiteralBind
+	start := 0
+	seen := map[string]bool{}
+	for _, span := range p.Literals {
+		literal := hex.EncodeToString([]byte(span.Value))
+		name := "$str_" + literal
+		for reserved[name] {
+			name += "$"
+		}
+		if !seen[name] {
+			lits = append(lits, ir.LiteralBind{Name: name, StringHex: literal})
+			seen[name] = true
+		}
+		text.WriteString(p.Text[start:span.Start])
+		text.WriteString(" " + name + " ")
+		start = span.End
+	}
+	text.WriteString(p.Text[start:])
+	return text.String(), lits
 }
 
 func (sb *specBuilder) lowerConds(kind string, conds []*frontend.Predicate, binds []ir.Bind, wrap func(ir.Origin, ir.Operand) ir.Stmt) {

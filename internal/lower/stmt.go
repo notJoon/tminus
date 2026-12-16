@@ -224,8 +224,8 @@ func (fb *funcBuilder) emitDefers(origin ast.Node) {
 
 func (fb *funcBuilder) lowerDecl(s *ast.DeclStmt) error {
 	decl, ok := s.Decl.(*ast.GenDecl)
-	if ok && decl.Tok == token.CONST {
-		return nil // go/types supplies the folded value at each use.
+	if ok && (decl.Tok == token.CONST || decl.Tok == token.TYPE) {
+		return nil // go/types supplies folded constants and resolves local types at each use.
 	}
 	if !ok || decl.Tok != token.VAR {
 		return fmt.Errorf("%s: unsupported local declaration", fb.l.pos(s))

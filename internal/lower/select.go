@@ -200,8 +200,12 @@ func (s *selector) resolveSpecContracts(spec *frontend.VerificationSpec, selecte
 			if s.externs == nil {
 				s.externs = map[string]*types.Func{}
 				for _, obj := range s.pkg.Info.Uses {
-					if fn, ok := obj.(*types.Func); ok && fn.Pkg() != s.pkg.Pkg {
-						s.externs[callName(s.pkg, fn)] = fn.Origin()
+					if fn, ok := obj.(*types.Func); ok {
+						if fn.Pkg() != s.pkg.Pkg {
+							s.externs[callName(s.pkg, fn)] = fn.Origin()
+						} else if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil && types.IsInterface(sig.Recv().Type()) {
+							s.externs[callName(s.pkg, fn)] = fn.Origin()
+						}
 					}
 				}
 			}
@@ -620,20 +624,59 @@ func declType(pkg *frontend.TypedPackage, text string) (types.Type, []*types.Typ
 		return nil, nil, err
 	}
 	info := types.Info{Uses: make(map[*ast.Ident]types.Object), Types: make(map[ast.Expr]types.TypeAndValue)}
-	if err := types.CheckExpr(pkg.Fset, pkg.Pkg, token.NoPos, expr, &info); err != nil {
+	if err := types.CheckExpr(pkg.Fset, pkg.Pkg, token.NoPos, expr, &info); err == nil {
+		tv := info.Types[expr]
+		if !tv.IsType() {
+			return nil, nil, fmt.Errorf("%q is not a type", text)
+		}
+		var names []*types.TypeName
+		for _, obj := range info.Uses {
+			if t, ok := obj.(*types.TypeName); ok {
+				names = append(names, t)
+			}
+		}
+		return tv.Type, names, nil
+	} else if t, names, ok := resolveImportedTypeExpr(pkg, expr); ok {
+		return t, names, nil
+	} else {
 		return nil, nil, err
 	}
-	tv := info.Types[expr]
-	if !tv.IsType() {
-		return nil, nil, fmt.Errorf("%q is not a type", text)
-	}
-	var names []*types.TypeName
-	for _, obj := range info.Uses {
-		if t, ok := obj.(*types.TypeName); ok {
-			names = append(names, t)
+}
+
+// resolveImportedTypeExpr resolves qualified types from direct imports of pkg (e.g. "std.Msg", "*std.Coins", "[]std.Coin").
+func resolveImportedTypeExpr(pkg *frontend.TypedPackage, expr ast.Expr) (types.Type, []*types.TypeName, bool) {
+	switch e := expr.(type) {
+	case *ast.StarExpr:
+		elem, names, ok := resolveImportedTypeExpr(pkg, e.X)
+		if !ok {
+			return nil, nil, false
+		}
+		return types.NewPointer(elem), names, true
+	case *ast.ArrayType:
+		if e.Len != nil {
+			return nil, nil, false
+		}
+		elem, names, ok := resolveImportedTypeExpr(pkg, e.Elt)
+		if !ok {
+			return nil, nil, false
+		}
+		return types.NewSlice(elem), names, true
+	case *ast.SelectorExpr:
+		ident, ok := e.X.(*ast.Ident)
+		if !ok {
+			return nil, nil, false
+		}
+		for _, imp := range pkg.Pkg.Imports() {
+			if imp.Name() != ident.Name {
+				continue
+			}
+			obj := imp.Scope().Lookup(e.Sel.Name)
+			if tn, ok := obj.(*types.TypeName); ok {
+				return tn.Type(), []*types.TypeName{tn}, true
+			}
 		}
 	}
-	return tv.Type, names, nil
+	return nil, nil, false
 }
 
 func callName(pkg *frontend.TypedPackage, f *types.Func) string {

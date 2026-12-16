@@ -31,7 +31,8 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 	case ir.OpLen, ir.OpCap:
 		_, slice := fc.underlying(args[0]).(ir.SliceType)
 		_, str := fc.underlying(args[0]).(ir.StringType)
-		if (!slice && !(op == ir.OpLen && str)) || fc.underlying(dst) != (ir.IntType{Bits: 64, Signed: true}) {
+		_, ext := fc.underlying(args[0]).(ir.ExternalType)
+		if (!slice && !(op == ir.OpLen && (str || ext))) || fc.underlying(dst) != (ir.IntType{Bits: 64, Signed: true}) {
 			return fmt.Errorf("invalid %s operand or result type", op)
 		}
 	case ir.OpPanicked:
@@ -85,7 +86,12 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 		if !isInt(args[0]) || !isInt(args[1]) || !sameType(fc.prog, args[0], dst) {
 			return fmt.Errorf("invalid shift types")
 		}
-	case ir.OpAnd, ir.OpOr, ir.OpXor, ir.OpAndNot, ir.OpAdd, ir.OpSub, ir.OpMul, ir.OpQuo, ir.OpRem:
+	case ir.OpAdd:
+		_, isStr := fc.underlying(args[0]).(ir.StringType)
+		if (!isInt(args[0]) && !isStr) || !sameType(fc.prog, args[0], args[1]) || !sameType(fc.prog, args[0], dst) {
+			return fmt.Errorf("op %s requires matching integer or string operand and result types", op)
+		}
+	case ir.OpAnd, ir.OpOr, ir.OpXor, ir.OpAndNot, ir.OpSub, ir.OpMul, ir.OpQuo, ir.OpRem:
 		if !isInt(args[0]) || !sameType(fc.prog, args[0], args[1]) || !sameType(fc.prog, args[0], dst) {
 			return fmt.Errorf("op %s requires matching integer operand and result types", op)
 		}

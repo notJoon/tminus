@@ -41,6 +41,35 @@ impl Executor<'_> {
                         }
                         Ok(Val::Scalar(length))
                     }
+                    (Op::Len, Val::Scalar(x)) if matches!(self.terms.ty(x), Ty::Sort(_)) => {
+                        let sort_name = match self.terms.ty(x) {
+                            Ty::Sort(name) => name.clone(),
+                            _ => unreachable!(),
+                        };
+                        let fn_name = format!("$ext_len_{sort_name}");
+                        let len = self.terms.intern(TermOp::Apply(fn_name), GO_INT, [x]);
+                        let zero = self.terms.int_lit(0.into(), GO_INT);
+                        let max = self.terms.int_lit(i64::MAX.into(), GO_INT);
+                        let non_neg = self.terms.intern(TermOp::Le, Ty::Bool, [zero, len]);
+                        let bounded = self.terms.intern(TermOp::Le, Ty::Bool, [len, max]);
+                        let nil_val = self.terms.intern(
+                            TermOp::Var(format!("$nil_{sort_name}")),
+                            Ty::Sort(sort_name),
+                            [],
+                        );
+                        let is_nil = self.terms.eq(x, nil_val);
+                        let zero_len = self.terms.eq(len, zero);
+                        let nil_zero =
+                            self.terms
+                                .intern(TermOp::Implies, Ty::Bool, [is_nil, zero_len]);
+                        let in_range = self.terms.and(non_neg, bounded);
+                        let term = self.terms.and(in_range, nil_zero);
+                        self.assumptions.push(Assumption {
+                            term,
+                            origin: frame.to_origin(origin),
+                        });
+                        Ok(Val::Scalar(len))
+                    }
                     _ => invalid_ir!("invalid {op:?} operand"),
                 }
             }

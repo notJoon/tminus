@@ -557,7 +557,7 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 			if !fc.harness {
 				return errors.New("only evaluation order choices allowed outside harness")
 			}
-			if base != (ir.ExternalType{Name: "func"}) {
+			if _, ok := base.(ir.ExternalType); !ok {
 				return fmt.Errorf("unsupported choose destination TypeID %d", dstTy)
 			}
 		}

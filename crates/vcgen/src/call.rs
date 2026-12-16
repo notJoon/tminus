@@ -301,21 +301,36 @@ impl<'a> Executor<'a> {
                 )?;
             }
             for p in predicates {
+                let mut binds: Vec<RawBind> = names
+                    .iter()
+                    .map(|(role, sym)| RawBind {
+                        ty: None,
+                        name: sym.clone(),
+                        role: *role,
+                        referenced: p.symbols.contains(sym),
+                    })
+                    .collect();
+                let mut pred_terms = terms.clone();
+                for lit in &p.literals {
+                    binds.push(RawBind {
+                        ty: None,
+                        name: lit.name.clone(),
+                        role: BindRole::Literal,
+                        referenced: true,
+                    });
+                    pred_terms.push(self.terms.intern(
+                        TermOp::StringLiteral(lit.string_hex.clone()),
+                        Ty::Str,
+                        [],
+                    ));
+                }
                 let raw = RawId(self.raws.len() as u32);
                 self.raws.push(RawSmt {
                     text: p.text.clone(),
-                    binds: names
-                        .iter()
-                        .map(|(role, sym)| RawBind {
-                            ty: None,
-                            name: sym.clone(),
-                            role: *role,
-                            referenced: p.symbols.contains(sym),
-                        })
-                        .collect(),
+                    binds,
                     origin: site.clone(),
                 });
-                let term = self.terms.intern(TermOp::Raw(raw), Ty::Bool, terms.clone());
+                let term = self.terms.intern(TermOp::Raw(raw), Ty::Bool, pred_terms);
                 self.applied_contracts.entry(id).or_default().extend(
                     names.iter().zip(&terms).filter_map(|((role, sym), &res)| {
                         (*role == BindRole::Result && p.symbols.contains(sym))

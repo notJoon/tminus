@@ -123,10 +123,16 @@ func (tt *typeTable) typeID(t types.Type) (ir.TypeID, error) {
 			}
 			return id, nil
 		}
+		isImported := t.Obj() != nil && t.Obj().Pkg() != nil && t.Obj().Pkg() != tt.pkg.Pkg
+		externalName := func() string {
+			return t.Obj().Pkg().Path() + "." + t.Obj().Name()
+		}
 		switch t.Underlying().(type) {
 		case *types.Signature, *types.Array, *types.Slice, *types.Basic, *types.Struct, *types.Interface:
 		default:
-			return 0, fmt.Errorf("unsupported named type %s", t)
+			if !isImported {
+				return 0, fmt.Errorf("unsupported named type %s", t)
+			}
 		}
 		tt.named[t] = -1
 		var (
@@ -140,6 +146,10 @@ func (tt *typeTable) typeID(t types.Type) (ir.TypeID, error) {
 			base = tt.intern(ir.ExternalType{Name: "func"})
 		default:
 			base, err = tt.lower(u)
+			if err != nil && isImported {
+				base = tt.intern(ir.ExternalType{Name: externalName()})
+				err = nil
+			}
 		}
 		if err != nil {
 			return 0, err

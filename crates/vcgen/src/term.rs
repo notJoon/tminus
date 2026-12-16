@@ -332,6 +332,23 @@ impl Terms {
     ) -> Result<TermId, VcError> {
         // Ne, Gt and Ge canonicalize to Not(Eq), and Lt or Le with swapped operands.
         let (top, ty) = match op {
+            Op::Add if res_ty == Ty::Str => {
+                if let [x, y] = args.as_slice() {
+                    if let (TermOp::StringLiteral(a), TermOp::StringLiteral(b)) =
+                        (&self.node(*x).op, &self.node(*y).op)
+                    {
+                        let combined = format!("{a}{b}");
+                        return Ok(self.intern(TermOp::StringLiteral(combined), Ty::Str, []));
+                    }
+                    if matches!(&self.node(*x).op, TermOp::StringLiteral(a) if a.is_empty()) {
+                        return Ok(*y);
+                    }
+                    if matches!(&self.node(*y).op, TermOp::StringLiteral(b) if b.is_empty()) {
+                        return Ok(*x);
+                    }
+                }
+                return Ok(self.intern(TermOp::Apply("$str_concat".into()), Ty::Str, args));
+            }
             Op::Add => (TermOp::Add, res_ty),
             Op::Sub => (TermOp::Sub, res_ty),
             Op::Mul => (TermOp::Mul, res_ty),

@@ -65,7 +65,7 @@ func checkNodeOps(pkg *frontend.TypedPackage, node ast.Node) error {
 		}
 	}
 	for _, operand := range operands {
-		if isString(info.TypeOf(operand)) && op != ir.OpEq && op != ir.OpNe {
+		if isString(info.TypeOf(operand)) && op != ir.OpEq && op != ir.OpNe && op != ir.OpAdd {
 			return fmt.Errorf("%s: unsupported string %s: only equality is modeled", pkg.Fset.PositionFor(node.Pos(), false), spelling)
 		}
 	}

@@ -67,9 +67,15 @@ type Origin struct {
 }
 
 // Spec is one verification spec. Its harness is a synthetic func with Assume and Assert.
+type LiteralBind struct {
+	Name      string `json:"name"`
+	StringHex string `json:"string_hex"`
+}
+
 type Predicate struct {
-	Text    string   `json:"text"`
-	Symbols []string `json:"symbols"`
+	Text     string        `json:"text"`
+	Symbols  []string      `json:"symbols"`
+	Literals []LiteralBind `json:"literals,omitempty"`
 }
 
 type Spec struct {

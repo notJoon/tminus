@@ -627,6 +627,7 @@ fn abstract_pointer_error_uses_the_source_call_and_unused_contract_is_an_error()
         vec![vcgen::ir::Predicate {
             text: "true".into(),
             symbols: Default::default(),
+            literals: vec![],
         }],
     );
     let err = vcgen::generate(&p, &p.specs[1]).unwrap_err().to_string();
