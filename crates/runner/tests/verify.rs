@@ -271,10 +271,15 @@ fn spec_report(path: &str) -> (String, Vec<serde_json::Value>) {
 }
 
 #[test]
-fn evaluates_panic_payload_before_panicking() {
+fn evaluates_panic_payload_and_runs_registered_defers() {
     let (_, rows) = spec_report("testdata/structs/panic_payload.spec.json");
     let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
-    for id in ["PanicDivide_correct", "PanicBump_correct"] {
+    for id in [
+        "PanicDivide_correct",
+        "PanicBump_correct",
+        "Unwind",
+        "DeferredResult",
+    ] {
         assert_eq!(row(id)["verdict"], "unsat", "{id}");
     }
     for (id, kind, name, value) in [
@@ -577,6 +582,9 @@ fn slice_witnesses_capture_each_observation() {
     assert_eq!(elements.len(), 33);
     assert_eq!(&elements[1..3], &["39", "-2"]);
     assert_eq!(elements[32], "...");
+
+    let (text, _) = spec_report("testdata/bounds/tail.spec.json");
+    assert!(text.contains("post_tail = [0, 9]"), "{text}");
 }
 
 #[test]
@@ -989,4 +997,124 @@ fn safety_scan_reports_each_reachable_failure_and_keeps_unsupported_rows() {
     assert!(run(&["--only", "WithPremise"]).status.success());
     assert!(!run(&["--only", "Missing"]).status.success());
     fs::remove_file(report).unwrap();
+}
+
+#[test]
+fn go_harness_concrete_playback_reproduces_sat_witnesses() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let report = std::env::temp_dir().join(format!("tminus-playback-{}.json", std::process::id()));
+    let out = Command::new(env!("CARGO_BIN_EXE_tminus"))
+        .current_dir(&root)
+        .args(["test", "testdata/quotient", "--playback", "--json"])
+        .arg(&report)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    let wrong = &row("VerifyWrongQuotient")["playback"];
+    assert_eq!(wrong["status"], "reproduced");
+    assert!(
+        wrong["detail"]
+            .as_str()
+            .unwrap()
+            .contains("tm.Assert: claim is false")
+    );
+    let div = &row("VerifyDivisor")["playback"];
+    assert_eq!(div["status"], "reproduced");
+    assert!(
+        div["detail"]
+            .as_str()
+            .unwrap()
+            .contains("integer divide by zero")
+    );
+    assert!(row("VerifyQuotient").get("playback").is_none());
+    fs::remove_file(report).unwrap();
+}
+
+#[test]
+fn playback_preserves_files_and_replays_only_concrete_inputs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fs::create_dir_all(root.join("target")).unwrap();
+    let dir = root.join(format!("target/playback-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let existing = dir.join("z_tminus_playback_tmp_test.go");
+    fs::write(&existing, "package sample\n// keep me\n").unwrap();
+    fs::write(
+        dir.join("sample.go"),
+        r#"package sample
+import "github.com/notJoon/tminus/tm"
+func helper() { tm.Assume(false) }
+func longLoop() { for i := 0; i < 10000; i++ {} }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("sample_tminus_test.go"),
+        r#"package sample
+import "github.com/notJoon/tminus/tm"
+func VerifyInput(x int) {
+    tm.Expect("sat")
+    tm.Assume(x == 1)
+    x++
+    tm.Assert(x != 2)
+}
+func VerifyLength(s, t string) {
+    tm.Expect("sat")
+    tm.Assert(len(s) != 3 || len(t) != 3 || s == t || s == "aaa" || t == "aaa")
+}
+func VerifyHuge(s string) {
+    tm.Expect("sat")
+    tm.Assert(len(s) != 1000000000)
+}
+func VerifyHelper() {
+    tm.Expect("sat")
+    helper()
+    tm.Assert(true)
+}
+func VerifyLoop() {
+    tm.Expect("sat")
+    longLoop()
+    tm.Assert(true)
+}
+"#,
+    )
+    .unwrap();
+    let runs = ["first.json", "second.json"].map(|name| {
+        let report = dir.join(name);
+        let child = Command::new(env!("CARGO_BIN_EXE_tminus"))
+            .current_dir(&root)
+            .arg("test")
+            .arg(dir.strip_prefix(&root).unwrap())
+            .args(["--playback", "--json"])
+            .arg(&report)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        (child, report)
+    });
+    let reports = runs.map(|(mut child, path)| {
+        let status = child.wait().unwrap();
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        (status, rows)
+    });
+    let preserved = fs::read_to_string(&existing).ok();
+    let files = fs::read_dir(&dir).unwrap().count();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(preserved.as_deref(), Some("package sample\n// keep me\n"));
+    assert_eq!(files, 5);
+    for (status, rows) in reports {
+        assert!(status.success(), "{rows:?}");
+        let playback = |id: &str| &rows.iter().find(|r| r["id"] == id).unwrap()["playback"];
+        for id in ["VerifyInput", "VerifyLength", "VerifyHelper"] {
+            assert_eq!(playback(id)["status"], "reproduced", "{}", playback(id));
+        }
+        assert_eq!(playback("VerifyLoop")["status"], "skipped");
+        assert_eq!(playback("VerifyHuge")["status"], "skipped");
+    }
 }

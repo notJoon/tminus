@@ -457,6 +457,17 @@ func (ss *specSelector) visitLive(n ast.Node) ast.Visitor {
 			return nil
 		}
 	case *ast.CallExpr:
+		if builtinName(info, n.Fun) == "panic" && len(n.Args) == 1 {
+			operands, err := panicOperands(ss.pkg, n.Args[0])
+			if err != nil {
+				ss.err = err
+				return nil
+			}
+			for _, operand := range operands {
+				ss.inspect(operand)
+			}
+			return nil
+		}
 		if t, ok := types.Unalias(info.TypeOf(n.Fun)).(*types.Named); ok && !info.Types[n.Fun].IsType() {
 			if _, ok := t.Underlying().(*types.Signature); ok {
 				ss.err = fmt.Errorf("%s: call through %s is unsupported: function values model equality only", ss.pkg.Fset.PositionFor(n.Pos(), false), t)

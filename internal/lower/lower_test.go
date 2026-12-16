@@ -234,15 +234,13 @@ func TestUnsupportedOperationsHavePosition(t *testing.T) {
 		{"string_runtime_min", `s:=""; _ = min(s, "x")`, "unsupported string min:"},
 		{"string_min", `_ = min("a", "b")`, "unsupported string min:"},
 		{"string_fold", `if ("a"+"b") == "ab" { return 1 }`, "unsupported string +:"},
-		{"string_const_chain", `_ = size`, "unsupported string len:"},
-		{"string_len", `return len("x")`, "unsupported string len:"},
 		{"string_index", `s:="x"; return int(s[0])`, "unsupported string index:"},
 		{"string_range", `for range "a" {}`, "unsupported string range:"},
 		{"string_slice", `s:="x"; _ = s[:]`, "unsupported string slice:"},
 		{"backward", "L: if x>0 {goto L}", "backward goto"},
 		{"enter_block", "goto L; if x>0 {L: x++}", "jumps into block"},
 		{"loop_variable_address", "for i:=0;i<3;i++ { p:=&i; x+=*p }", "address of loop variable i"},
-		{"range", "for range [2]int{} { x++ }", "*ast.RangeStmt"},
+		{"range", "for range map[int]int{} { x++ }", "*ast.RangeStmt"},
 		{"fallthrough", "switch x{case 0:fallthrough;default:}", "fallthrough"},
 		{"break", "switch x{case 0:break}", "break statement"},
 		{"impossible_assertion", "var e error; _ = e.(int)", "int does not implement error"},
@@ -470,6 +468,9 @@ func Strings(p *T) { panic("stop") }
 func Nil(p *T) { panic(nil) }
 func Indirect(p *T) { panic((func() int { return 1 })()) }
 func Unsupported(p *T) { panic(1.5) }
+type Stringer int
+func (p *Stringer) String() string { *p = 2; return "changed" }
+func FormatMethod(p *T) { var x Stringer; panic(fmt.Sprint(&x)) }
 `
 	if err := os.WriteFile(filepath.Join(dir, "f.go"), []byte(src), 0600); err != nil {
 		t.Fatal(err)
@@ -496,6 +497,7 @@ func Unsupported(p *T) { panic(1.5) }
 		{name: "Simple", payload: isDivZero},
 		{name: "Indirect", wantErr: "f.go:12:29: unsupported call target"},
 		{name: "Unsupported", wantErr: "f.go:13:32: unsupported Go type float64"},
+		{name: "FormatMethod", wantErr: "unsupported panic formatting"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := frontend.VerificationSpec{ID: "test", Decls: []frontend.DeclSpec{{Name: "p", Type: "*T"}}, Steps: []frontend.CallStep{{Call: tc.name, Args: []string{"p"}}}, Postconditions: []string{"true"}}
@@ -622,4 +624,229 @@ func TestSelectedInterfaceMethodKeepsGoIndex(t *testing.T) {
 		}
 	}
 	t.Fatal("missing Store")
+}
+
+func TestPanicPayloadStringFormatting(t *testing.T) {
+	src := `package p
+import (
+	"fmt"
+	"strconv"
+)
+func Check(x, d int) int {
+	if x < 0 {
+		panic("negative: " + strconv.Itoa(x))
+	}
+	if x == 0 {
+		panic(fmt.Sprintf("zero div=%d", 10/d))
+	}
+	return x
+}
+`
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/p\ngo 1.24\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "p.go"), []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := frontend.Load(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suite := &frontend.SuiteSpec{
+		Specs: []frontend.VerificationSpec{{
+			ID:             "check_positive",
+			Decls:          []frontend.DeclSpec{{Name: "x", Type: "int"}, {Name: "d", Type: "int"}},
+			Preconditions:  []string{"(> pre_x 0)"},
+			Steps:          []frontend.CallStep{{Call: "Check", Args: []string{"x", "d"}, Returns: []string{"r"}}},
+			Postconditions: []string{"(= post_r pre_x)"},
+		}},
+	}
+	prog, err := lower.Lower(pkg, suite)
+	if err != nil {
+		t.Fatalf("Lower failed: %v", err)
+	}
+	if _, err := ircheck.Check(prog); err != nil {
+		t.Fatalf("ircheck failed: %v", err)
+	}
+	// Verify that 10/d inside panic(fmt.Sprintf(...)) still emitted TrapDivZero!
+	var sawDivZero, sawPanic bool
+	var walk func([]ir.Stmt)
+	walk = func(stmts []ir.Stmt) {
+		for _, s := range stmts {
+			switch s := s.(type) {
+			case ir.Trap:
+				if s.Kind == ir.TrapDivZero {
+					sawDivZero = true
+				}
+				if s.Kind == ir.TrapPanic {
+					sawPanic = true
+				}
+			case ir.If:
+				walk(s.Then)
+				walk(s.Else)
+			}
+		}
+	}
+	for _, fn := range prog.Funcs {
+		if fn.Name == "Check" {
+			walk(fn.Body)
+		}
+	}
+	if !sawDivZero || !sawPanic {
+		t.Fatalf("expected both TrapDivZero (%v) and TrapPanic (%v)", sawDivZero, sawPanic)
+	}
+}
+
+func TestDeferAndMutexLowering(t *testing.T) {
+	src := `package p
+import "sync"
+
+type Counter struct {
+	mtx sync.Mutex
+	val int
+}
+
+func (c *Counter) Add(x int) int {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	c.val += x
+	return c.val
+}
+
+func LifoAndNamedReturn(flag bool) (out int) {
+	out = 1
+	defer func() {
+		out = out*10 + 2
+	}()
+	if flag {
+		defer func() {
+			out = out*10 + 3
+		}()
+	}
+	return
+}
+
+func MutexMethodExpr() { (*sync.Mutex).Lock(nil) }
+func MutexIndex(i int) { var a [2]sync.Mutex; a[i].Lock() }
+
+func DeferInLoop(n int) {
+	for i := 0; i < n; i++ {
+		defer func() {}()
+	}
+}
+`
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/p\ngo 1.24\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "p.go"), []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := frontend.Load(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suite := &frontend.SuiteSpec{
+		Specs: []frontend.VerificationSpec{
+			{
+				ID:             "mutex_add",
+				Decls:          []frontend.DeclSpec{{Name: "c", Type: "*Counter"}, {Name: "x", Type: "int"}},
+				Preconditions:  []string{"(not (= pre_c nil))", "(= pre_c.val 1)", "(= pre_x 2)"},
+				Steps:          []frontend.CallStep{{Receiver: "c", Call: "Counter.Add", Args: []string{"x"}, Returns: []string{"r"}}},
+				Postconditions: []string{"(= post_r 3)"},
+			},
+			{
+				ID:             "lifo_defer",
+				Decls:          []frontend.DeclSpec{{Name: "flag", Type: "bool"}},
+				Steps:          []frontend.CallStep{{Call: "LifoAndNamedReturn", Args: []string{"flag"}, Returns: []string{"r"}}},
+				Postconditions: []string{"(ite pre_flag (= post_r 132) (= post_r 12))"},
+			},
+		},
+	}
+	prog, err := lower.Lower(pkg, suite)
+	if err != nil {
+		t.Fatalf("Lower failed: %v", err)
+	}
+	if _, err := ircheck.Check(prog); err != nil {
+		t.Fatalf("ircheck failed: %v", err)
+	}
+
+	for _, name := range []string{"MutexMethodExpr", "MutexIndex"} {
+		fn := pkg.Pkg.Scope().Lookup(name).(*types.Func)
+		if _, err := lower.LowerFunction(pkg, fn); err == nil || !strings.Contains(err.Error(), "unsupported") {
+			t.Errorf("%s: expected unsupported receiver, got %v", name, err)
+		}
+	}
+
+	// Defer inside loop must still be rejected cleanly.
+	badSuite := &frontend.SuiteSpec{
+		Specs: []frontend.VerificationSpec{{
+			ID:             "loop_defer",
+			Decls:          []frontend.DeclSpec{{Name: "n", Type: "int"}},
+			Steps:          []frontend.CallStep{{Call: "DeferInLoop", Args: []string{"n"}}},
+			Postconditions: []string{"true"},
+		}},
+	}
+	if _, err := lower.Lower(pkg, badSuite); err == nil || !strings.Contains(err.Error(), "unsupported defer inside loop") {
+		t.Fatalf("expected loop defer rejection, got %v", err)
+	}
+}
+
+func TestSliceMakeLiteralAndRangeLowering(t *testing.T) {
+	src := `package p
+
+func SumSlice(a, b int) int {
+	s := []int{a, b}
+	total := 0
+	for _, v := range s {
+		total += v
+	}
+	return total
+}
+
+func InvertWords(x uint64) uint64 {
+	s := make([]uint64, 2)
+	s[0] = x
+	for i := range s {
+		s[i] = ^s[i]
+	}
+	return s[0]
+}
+`
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/p\ngo 1.24\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "p.go"), []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := frontend.Load(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suite := &frontend.SuiteSpec{
+		Specs: []frontend.VerificationSpec{
+			{
+				ID:             "sum_slice",
+				Decls:          []frontend.DeclSpec{{Name: "a", Type: "int"}, {Name: "b", Type: "int"}},
+				Preconditions:  []string{"(= pre_a 10)", "(= pre_b 20)"},
+				Steps:          []frontend.CallStep{{Call: "SumSlice", Args: []string{"a", "b"}, Returns: []string{"r"}}},
+				Postconditions: []string{"(= post_r 30)"},
+			},
+			{
+				ID:             "invert_words",
+				Decls:          []frontend.DeclSpec{{Name: "x", Type: "uint64"}},
+				Steps:          []frontend.CallStep{{Call: "InvertWords", Args: []string{"x"}, Returns: []string{"r"}}},
+				Postconditions: []string{"(= post_r (- 18446744073709551615 pre_x))"},
+			},
+		},
+	}
+	prog, err := lower.Lower(pkg, suite)
+	if err != nil {
+		t.Fatalf("Lower failed: %v", err)
+	}
+	if _, err := ircheck.Check(prog); err != nil {
+		t.Fatalf("ircheck failed: %v", err)
+	}
 }

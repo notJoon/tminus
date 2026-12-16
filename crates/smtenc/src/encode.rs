@@ -4,11 +4,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 use vcgen::ir::{BindRole, TypeId};
-use vcgen::term::{SliceWindow, Term, TermId, TermOp, Ty};
+use vcgen::term::{Term, TermId, TermOp, Ty};
 use vcgen::{AssumptionId, ObligationId, ObligationKind, RawId, VerificationConditions};
 
 use crate::arith::{encode_int_literal, wrap_for_type};
 use crate::{EncodeError, EncoderConfig, SmtQuery};
+
+pub const STRING_LEN: &str = "$str_len";
 
 macro_rules! invalid_vc {
     ($($tt:tt)*) => {
@@ -58,6 +60,11 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
         let names: Vec<_> = enc.literals.iter().map(|(n, _)| n.as_str()).collect();
         writeln!(body, "(assert (distinct {}))", names.join(" ")).unwrap();
     }
+    if enc.functions.contains_key(STRING_LEN) {
+        for (name, hex) in &enc.literals {
+            writeln!(body, "(assert (= ({STRING_LEN} {name}) {}))", hex.len() / 2).unwrap();
+        }
+    }
     body.push_str(&assertions);
 
     Ok(SmtQuery {
@@ -85,6 +92,7 @@ impl NameGen {
                 text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '$' | '_' | '.')))
             {
                 if tok.starts_with("$term_")
+                    || tok.starts_with("$bv_")
                     || tok.starts_with("$lit_")
                     || tok.starts_with("$witness.")
                 {
@@ -129,10 +137,12 @@ pub(crate) struct TermEncoder<'a> {
     pub vc: &'a VerificationConditions,
     pub names: NameGen,
     memo: Vec<Option<String>>,
+    pub(crate) bv_memo: HashMap<(TermId, u16), String>,
+    pub(crate) used_bv: HashSet<TermId>,
     uses: Vec<u32>,
     sorts: BTreeSet<String>,
     decls: Vec<String>,
-    binding_defs: Vec<String>,
+    pub(crate) binding_defs: Vec<String>,
     literals: Vec<(String, String)>,
     functions: HashMap<String, (Vec<String>, String)>,
     pub raw_bindings: BTreeMap<String, RawBinding>,
@@ -152,6 +162,8 @@ impl<'a> TermEncoder<'a> {
             vc,
             names: NameGen::from_vc(vc),
             memo: vec![None; vc.terms.len()],
+            bv_memo: HashMap::new(),
+            used_bv: HashSet::new(),
             uses,
             sorts: BTreeSet::new(),
             decls: Vec::new(),
@@ -259,16 +271,17 @@ impl<'a> TermEncoder<'a> {
             TermOp::Or => nary("or", "false", &self.many(&term.args)),
             TermOp::Not => self.app("not", 1, &term.args)?,
             TermOp::Implies => self.app("=>", 2, &term.args)?,
-            TermOp::Eq => self.app("=", 2, &term.args)?,
+            TermOp::Eq => {
+                if let Some(bv_eq) = self.try_encode_bv_cmp(&term.op, &term.args)? {
+                    bv_eq
+                } else {
+                    self.app("=", 2, &term.args)?
+                }
+            }
             TermOp::Select => self.app("select", 2, &term.args)?,
             TermOp::Ite => self.app("ite", 3, &term.args)?,
             TermOp::Store => self.app("store", 3, &term.args)?,
             TermOp::Lt | TermOp::Le => {
-                let expr = self.app(
-                    if term.op == TermOp::Lt { "<" } else { "<=" },
-                    2,
-                    &term.args,
-                )?;
                 for &arg in &term.args {
                     let ty = &self.term_at(arg)?.ty;
                     if !matches!(ty, Ty::MathInt | Ty::Int { .. }) {
@@ -280,7 +293,15 @@ impl<'a> TermEncoder<'a> {
                         );
                     }
                 }
-                expr
+                if let Some(bv_cmp) = self.try_encode_bv_cmp(&term.op, &term.args)? {
+                    bv_cmp
+                } else {
+                    self.app(
+                        if term.op == TermOp::Lt { "<" } else { "<=" },
+                        2,
+                        &term.args,
+                    )?
+                }
             }
 
             TermOp::Neg => wrap_for_type(self.app("-", 1, &term.args)?, &term.ty)?,
@@ -299,14 +320,17 @@ impl<'a> TermEncoder<'a> {
                 let v = v.to_owned();
                 format!("((as const {}) {v})", self.sort_of(&term.ty)?)
             }
-            TermOp::SliceView(window) => {
-                let [backing, empty] = self.fixed(&term.args)?;
-                match window {
-                    SliceWindow::Nil | SliceWindow::Elements { len: 0, .. } => empty.to_owned(),
-                    SliceWindow::Elements { offset, len } => format!(
-                        "(let ((a {backing}) (z {empty})) (lambda ((i Int)) (ite (and (<= 0 i) (< i {len})) (select a (+ {offset} i)) (select z i))))"
-                    ),
-                }
+            TermOp::SliceView => {
+                let [backing, empty, offset, len, _] = self.fixed(&term.args)?;
+                format!(
+                    "(let ((a {backing}) (z {empty}) (off {offset}) (n {len})) (lambda ((i Int)) (ite (and (<= 0 i) (< i n)) (select a (+ off i)) (select z i))))"
+                )
+            }
+            TermOp::SliceCopy => {
+                let [src, dst, from, to, count] = self.fixed(&term.args)?;
+                format!(
+                    "(let ((a {src}) (b {dst}) (x {from}) (y {to}) (n {count})) (lambda ((i Int)) (ite (and (<= y i) (< i (+ y n))) (select a (+ x (- i y))) (select b i))))"
+                )
             }
 
             TermOp::BitAnd
@@ -314,42 +338,11 @@ impl<'a> TermEncoder<'a> {
             | TermOp::BitXor
             | TermOp::BitAndNot
             | TermOp::Shl
-            | TermOp::Shr => self.encode_bit_op(term)?,
+            | TermOp::Shr => self.encode_bit_op(id, term)?,
             TermOp::BitNot => self.encode_bit_not(term)?,
 
-            TermOp::Apply(name) => {
-                if !is_valid_smt_ident(name) {
-                    return Err(EncodeError::InvalidBindingName(name.clone()));
-                }
-                let domain = term
-                    .args
-                    .iter()
-                    .map(|&a| self.sort_of(&self.term_at(a)?.ty))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let sig = (domain, self.sort_of(&term.ty)?);
-                match self.functions.get(name) {
-                    Some(prev) if prev != &sig => {
-                        return invalid_vc!(
-                            "term {}: conflicting signature for {name}: {prev:?} and {sig:?}",
-                            id.0
-                        );
-                    }
-                    Some(_) => {}
-                    None => {
-                        self.decls.push(format!(
-                            "(declare-fun {name} ({}) {})",
-                            sig.0.join(" "),
-                            sig.1
-                        ));
-                        self.functions.insert(name.clone(), sig);
-                    }
-                }
-                if term.args.is_empty() {
-                    name.clone()
-                } else {
-                    format!("({name} {})", self.many(&term.args).join(" "))
-                }
-            }
+            TermOp::StringLen => self.encode_application(STRING_LEN, id, term)?,
+            TermOp::Apply(name) => self.encode_application(name, id, term)?,
             TermOp::Raw(raw_id) => self.encode_raw(*raw_id, &term.args)?,
         };
 
@@ -367,6 +360,45 @@ impl<'a> TermEncoder<'a> {
         };
         self.memo[id.0 as usize] = Some(expr);
         Ok(())
+    }
+
+    fn encode_application(
+        &mut self,
+        name: &str,
+        id: TermId,
+        term: &Term,
+    ) -> Result<String, EncodeError> {
+        if !is_valid_smt_ident(name) {
+            return Err(EncodeError::InvalidBindingName(name.to_owned()));
+        }
+        let domain = term
+            .args
+            .iter()
+            .map(|&a| self.sort_of(&self.term_at(a)?.ty))
+            .collect::<Result<Vec<_>, _>>()?;
+        let sig = (domain, self.sort_of(&term.ty)?);
+        match self.functions.get(name) {
+            Some(prev) if prev != &sig => {
+                return invalid_vc!(
+                    "term {}: conflicting signature for {name}: {prev:?} and {sig:?}",
+                    id.0
+                );
+            }
+            Some(_) => {}
+            None => {
+                self.decls.push(format!(
+                    "(declare-fun {name} ({}) {})",
+                    sig.0.join(" "),
+                    sig.1
+                ));
+                self.functions.insert(name.to_owned(), sig);
+            }
+        }
+        Ok(if term.args.is_empty() {
+            name.to_owned()
+        } else {
+            format!("({name} {})", self.many(&term.args).join(" "))
+        })
     }
 
     fn encode_var(&mut self, name: &str, ty: &Ty) -> Result<String, EncodeError> {

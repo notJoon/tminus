@@ -5,10 +5,9 @@ mod encode;
 mod witness;
 
 use vcgen::ir::TypeId;
-use vcgen::term::SliceWindow;
 use vcgen::{AssumptionId, ObligationId, RawId};
 
-pub use encode::encode;
+pub use encode::{STRING_LEN, encode};
 pub use witness::violation_goal;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,11 +46,24 @@ pub struct Witness {
 
 #[derive(Debug)]
 pub struct WitnessValue {
-    pub slice: Option<SliceWindow>,
-    pub ty: Option<TypeId>,
     pub name: String,
     pub probe: usize,
-    pub guard: Option<usize>,
+    pub source: WitnessSource,
+}
+
+/// Raw predicate bindings and guarded execution values use different interface tags.
+#[derive(Clone, Copy, Debug)]
+pub enum WitnessSource {
+    Binding(Option<TypeId>),
+    Slice {
+        ty: TypeId,
+        len: usize,
+        non_nil: usize,
+    },
+    Execution {
+        ty: TypeId,
+        guard: usize,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

@@ -62,26 +62,17 @@ pub enum Ty {
     Sort(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SliceWindow {
-    Nil,
-    Elements { offset: u64, len: u64 },
-}
-
-impl SliceWindow {
-    pub(crate) fn offset_and_len(self) -> (u64, u64) {
-        match self {
-            Self::Nil => (0, 0),
-            Self::Elements { offset, len } => (offset, len),
-        }
-    }
-}
+pub(crate) const GO_INT: Ty = Ty::Int {
+    bits: 64,
+    signed: true,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TermOp {
     Int(BigInt),
     Bool(bool),
     StringLiteral(String),
+    StringLen,
     /// Free symbol from Choose or a spec decl.
     Var(String),
     Not,
@@ -109,8 +100,10 @@ pub enum TermOp {
     /// From the child's type to this term's type.
     Convert,
     ConstArray,
-    /// A zero-padded, zero-based snapshot of a concrete slice window.
-    SliceView(SliceWindow),
+    /// Snapshot: backing, zero array, offset, length, non-nil.
+    SliceView,
+    /// Overlapping copy: source, destination, from, to, count.
+    SliceCopy,
     Select,
     Store,
     /// Uninterpreted function application, e.g. `$opaque.*` for `opaque_function` calls.
@@ -232,6 +225,24 @@ impl Terms {
         }
     }
 
+    /// Byte count and the domain constraint needed for symbolic strings.
+    pub fn string_len(&mut self, s: TermId) -> (TermId, Option<TermId>) {
+        if let TermOp::StringLiteral(hex) = &self.node(s).op {
+            return (self.int_lit((hex.len() / 2).into(), GO_INT), None);
+        }
+        let len = self.intern(TermOp::StringLen, GO_INT, [s]);
+        let zero = self.int_lit(0.into(), GO_INT);
+        let max = self.int_lit(i64::MAX.into(), GO_INT);
+        let non_neg = self.intern(TermOp::Le, Ty::Bool, [zero, len]);
+        let bounded = self.intern(TermOp::Le, Ty::Bool, [len, max]);
+        let empty = self.intern(TermOp::StringLiteral(String::new()), Ty::Str, []);
+        let is_empty = self.eq(s, empty);
+        let zero_len = self.eq(len, zero);
+        let consistent = self.eq(is_empty, zero_len);
+        let in_range = self.and(non_neg, bounded);
+        (len, Some(self.and(in_range, consistent)))
+    }
+
     pub fn const_array(&mut self, zero: TermId) -> TermId {
         let ty = Ty::Array {
             index: Box::new(Ty::MathInt),
@@ -270,15 +281,6 @@ impl Terms {
             return Ok(TermId(i as u32));
         }
         Ok(self.intern(op, ty.clone(), args))
-    }
-
-    pub fn slice_bound(&self, id: TermId) -> Result<u64, VcError> {
-        match &self.node(id).op {
-            TermOp::Int(n) => {
-                u64::try_from(n).map_err(|_| VcError::InvalidIr("invalid slice bound".into()))
-            }
-            _ => unsupported!("nonconstant slice bound"),
-        }
     }
 
     /// Folds concrete expressions and contradictory guards before following a branch or loop.

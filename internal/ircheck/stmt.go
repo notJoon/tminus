@@ -271,6 +271,13 @@ func (fc *funcChecker) underlying(id ir.TypeID) ir.Type {
 
 func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 	switch s := stmt.(type) {
+	case ir.Unwind:
+		if err := checkSpan(fc.prog, s.Span); err != nil {
+			return err
+		}
+		before := fc.flow.snapshot()
+		defer fc.flow.restore(before)
+		return fc.block(s.Body)
 	case ir.If:
 		if err := fc.checkBoolCond("if", s.Span, s.Cond); err != nil {
 			return err
@@ -443,26 +450,43 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		}
 		switch s.Callee.Kind {
 		case ir.CalleeBuiltin:
-			if s.Callee.Name != "copy" {
+			switch s.Callee.Name {
+			case "copy":
+				if len(s.Args) != 2 || len(s.Dsts) != 1 {
+					return errors.New("invalid copy arity")
+				}
+				var elem ir.TypeID
+				return fc.checkCallOperands(s, func(i int, ty ir.TypeID) error {
+					sl, ok := fc.underlying(ty).(ir.SliceType)
+					if !ok || i > 0 && !sameType(fc.prog, elem, sl.Elem) {
+						return errors.New("copy requires matching slices")
+					}
+					elem = sl.Elem
+					return nil
+				}, func(_ int, ty ir.TypeID) error {
+					if fc.underlying(ty) != (ir.IntType{Bits: 64, Signed: true}) {
+						return errors.New("copy requires int result")
+					}
+					return nil
+				})
+			case "make":
+				if len(s.Args) < 1 || len(s.Args) > 2 || len(s.Dsts) != 1 {
+					return errors.New("invalid make arity")
+				}
+				return fc.checkCallOperands(s, func(_ int, ty ir.TypeID) error {
+					if _, ok := fc.underlying(ty).(ir.IntType); !ok {
+						return errors.New("make requires integer length")
+					}
+					return nil
+				}, func(_ int, ty ir.TypeID) error {
+					if _, ok := fc.underlying(ty).(ir.SliceType); !ok {
+						return errors.New("make requires slice result")
+					}
+					return nil
+				})
+			default:
 				return fmt.Errorf("unsupported builtin %q", s.Callee.Name)
 			}
-			if len(s.Args) != 2 || len(s.Dsts) != 1 {
-				return errors.New("invalid copy arity")
-			}
-			var elem ir.TypeID
-			return fc.checkCallOperands(s, func(i int, ty ir.TypeID) error {
-				sl, ok := fc.underlying(ty).(ir.SliceType)
-				if !ok || i > 0 && !sameType(fc.prog, elem, sl.Elem) {
-					return errors.New("copy requires matching slices")
-				}
-				elem = sl.Elem
-				return nil
-			}, func(_ int, ty ir.TypeID) error {
-				if fc.underlying(ty) != (ir.IntType{Bits: 64, Signed: true}) {
-					return errors.New("copy requires int result")
-				}
-				return nil
-			})
 		case ir.CalleeExtern:
 			if s.Callee.Name == "" {
 				return errors.New("missing extern name")

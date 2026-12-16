@@ -282,6 +282,7 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 			return fmt.Errorf("func %s: %w", name, err)
 		}
 	}
+	fb.emitDefers(decl.Body)
 	l.prog.Funcs = append(l.prog.Funcs, fb.fn)
 	return nil
 }
@@ -420,6 +421,8 @@ type funcBuilder struct {
 	labels      map[string]ir.LabelID
 	results     []ir.LocalID
 	resultTypes *types.Tuple
+	defers      []ir.Unwind
+	epilogue    *ir.LabelID
 	inLoop      bool
 	breakTo     breakTo
 }

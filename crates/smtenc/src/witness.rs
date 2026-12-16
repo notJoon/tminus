@@ -9,7 +9,7 @@ use vcgen::ir::BindRole;
 use vcgen::term::{TermId, TermOp};
 
 use crate::encode::{TermEncoder, nary};
-use crate::{EncodeError, Witness, WitnessValue};
+use crate::{EncodeError, Witness, WitnessSource, WitnessValue};
 
 /// Deduplicates `(expr, sort)` pairs into 0-based `$witness.N` probe indices.
 #[derive(Default)]
@@ -121,16 +121,25 @@ impl TermEncoder<'_> {
             let mut values = Vec::new();
             for name in names {
                 if let Some(&bind) = self.raw_bindings.get(&name) {
-                    let slice = match self.term_at(bind.term)?.op {
-                        TermOp::SliceView(w) => Some(w),
-                        _ => None,
+                    let term = self.term_at(bind.term)?;
+                    let source = if term.op == TermOp::SliceView
+                        && let Some(ty) = bind.ty
+                    {
+                        let [_, _, _, len, non_nil] = term.args[..] else {
+                            return Err(EncodeError::InvalidVc("slice view arity".into()));
+                        };
+                        WitnessSource::Slice {
+                            ty,
+                            len: probes.term(self, len)?,
+                            non_nil: probes.term(self, non_nil)?,
+                        }
+                    } else {
+                        WitnessSource::Binding(bind.ty)
                     };
                     values.push(WitnessValue {
-                        slice,
-                        ty: bind.ty,
+                        source,
                         name,
                         probe: probes.term(self, bind.term)?,
-                        guard: None,
                     });
                 }
             }
@@ -142,13 +151,11 @@ impl TermEncoder<'_> {
             for i in models {
                 let v = &vc.model_values[i];
                 let probe = probes.term(self, v.term)?;
-                let guard = Some(probes.add(self.encode_term(v.active)?, "Bool"));
+                let guard = probes.add(self.encode_term(v.active)?, "Bool");
                 values.push(WitnessValue {
-                    slice: None,
-                    ty: Some(v.ty),
+                    source: WitnessSource::Execution { ty: v.ty, guard },
                     name: model_names[i].clone(),
                     probe,
-                    guard,
                 });
             }
             witnesses.push(Witness {

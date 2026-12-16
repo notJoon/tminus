@@ -10,7 +10,7 @@ import (
 // evalArity lists every Eval op the checker accepts. Ops missing here are
 // rejected as unsupported.
 var evalArity = map[ir.Op]int{
-	ir.OpLen: 1, ir.OpPanicked: 0, ir.OpSlice: 3, ir.OpAdd: 2, ir.OpSub: 2, ir.OpMul: 2, ir.OpQuo: 2, ir.OpRem: 2, ir.OpNeg: 1,
+	ir.OpLen: 1, ir.OpCap: 1, ir.OpPanicked: 0, ir.OpSlice: 3, ir.OpAdd: 2, ir.OpSub: 2, ir.OpMul: 2, ir.OpQuo: 2, ir.OpRem: 2, ir.OpNeg: 1,
 	ir.OpEq: 2, ir.OpNe: 2, ir.OpLt: 2, ir.OpLe: 2, ir.OpGt: 2, ir.OpGe: 2,
 	ir.OpConvert: 1, ir.OpShl: 2, ir.OpShr: 2, ir.OpAnd: 2, ir.OpOr: 2, ir.OpXor: 2, ir.OpAndNot: 2, ir.OpCom: 1, ir.OpNot: 1,
 }
@@ -28,24 +28,36 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 	isBool := func(t ir.TypeID) bool { _, ok := fc.underlying(t).(ir.BoolType); return ok }
 
 	switch op {
-	case ir.OpLen:
+	case ir.OpLen, ir.OpCap:
 		_, slice := fc.underlying(args[0]).(ir.SliceType)
-		if !slice || fc.underlying(dst) != (ir.IntType{Bits: 64, Signed: true}) {
-			return fmt.Errorf("len requires a slice and int result")
+		_, str := fc.underlying(args[0]).(ir.StringType)
+		if (!slice && !(op == ir.OpLen && str)) || fc.underlying(dst) != (ir.IntType{Bits: 64, Signed: true}) {
+			return fmt.Errorf("invalid %s operand or result type", op)
 		}
 	case ir.OpPanicked:
 		if !fc.harness || !isBool(dst) {
 			return fmt.Errorf("panicked requires a harness and bool result")
 		}
 	case ir.OpSlice:
-		ptr, ok := fc.underlying(args[0]).(ir.PointerType)
-		if !ok {
-			return fmt.Errorf("slice requires array pointer")
-		}
-		array, ok := fc.underlying(ptr.Elem).(ir.ArrayType)
 		sl, slice := fc.underlying(dst).(ir.SliceType)
-		if !ok || !slice || !sameType(fc.prog, array.Elem, sl.Elem) || !isInt(args[1]) || !isInt(args[2]) {
-			return fmt.Errorf("invalid array slice types")
+		if !slice || !isInt(args[1]) || !isInt(args[2]) {
+			return fmt.Errorf("invalid slice types")
+		}
+		var elem ir.TypeID
+		switch base := fc.underlying(args[0]).(type) {
+		case ir.PointerType:
+			array, ok := fc.underlying(base.Elem).(ir.ArrayType)
+			if !ok {
+				return fmt.Errorf("slice requires array pointer or slice")
+			}
+			elem = array.Elem
+		case ir.SliceType:
+			elem = base.Elem
+		default:
+			return fmt.Errorf("slice requires array pointer or slice")
+		}
+		if !sameType(fc.prog, elem, sl.Elem) {
+			return fmt.Errorf("invalid slice element type")
 		}
 	case ir.OpConvert:
 		if iface, ok := fc.underlying(dst).(ir.InterfaceType); ok {

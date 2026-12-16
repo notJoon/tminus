@@ -9,8 +9,9 @@ use crate::ir::{
     self, BindRole, Callee, CalleeKind, ContractId, Func, FuncId, Operand, TrapKind, Type, TypeId,
     ValueId,
 };
-use crate::state::{Frame, SliceHeader, Val};
-use crate::term::{FALSE, TermId, TermOp, Ty, int_range};
+use crate::slice::SliceHeader;
+use crate::state::{Frame, Val};
+use crate::term::{FALSE, GO_INT, TRUE, TermId, TermOp, Ty, int_range};
 use crate::value::{CallMode, Choice, CreationContext};
 use crate::{Assumption, CallAssumption, CallTarget, Origin, RawBind, RawId, RawSmt, VcError, at};
 
@@ -34,6 +35,33 @@ impl<'a> Executor<'a> {
         origin: &'a ir::Origin,
         active: TermId,
     ) -> Result<(), VcError> {
+        if callee.kind == CalleeKind::Builtin && callee.name == "make" {
+            let [result] = dsts else {
+                return invalid_ir!("make arity");
+            };
+            if args.is_empty() || args.len() > 2 {
+                return invalid_ir!("make arity");
+            }
+            let slice_ty_id = func.value_ty(*result)?;
+            let Type::Slice { elem } = self.program.underlying(slice_ty_id)? else {
+                return invalid_ir!("make requires slice result");
+            };
+            if active == FALSE {
+                let nil = self.zero_val(slice_ty_id)?;
+                return self.set_value(frame, *result, nil);
+            }
+            let len = self.slice_bound(frame, &args[0])?;
+            let cap = if args.len() == 2 {
+                self.slice_bound(frame, &args[1])?
+            } else {
+                len
+            };
+            let arr = self.empty_slice_array(*elem)?;
+            let obj_idx = self.storage.alloc(slice_ty_id, Val::Array(arr));
+            let slice = SliceHeader::new(&mut self.terms, vec![(obj_idx, TRUE)], len, cap);
+            return self.set_value(frame, *result, Val::Slice(slice));
+        }
+
         if callee.kind == CalleeKind::Builtin && callee.name == "copy" {
             let ([d, s], [result]) = (args, dsts) else {
                 return invalid_ir!("copy arity");
@@ -43,10 +71,11 @@ impl<'a> Executor<'a> {
             else {
                 return invalid_ir!("copy requires slices");
             };
-            let count = self.copy_arrays(&dst, &src, active)?;
-            let ty = self.program.term_ty(func.value_ty(*result)?)?;
-            let n = self.terms.intern(TermOp::Int(count.into()), ty, []);
-            return self.set_value(frame, *result, Val::Scalar(n));
+            if self.program.term_ty(func.value_ty(*result)?)? != GO_INT {
+                return invalid_ir!("copy requires int result");
+            }
+            let count = dst.copy_from(&mut self.terms, &mut self.storage, &src, active)?;
+            return self.set_value(frame, *result, Val::Scalar(count));
         }
 
         if callee.kind == CalleeKind::Intrinsic {
@@ -157,40 +186,6 @@ impl<'a> Executor<'a> {
         }
         let mut results = results.into_iter();
         self.bind_results(frame, dsts, active, |_, _| Ok(results.next().unwrap()))
-    }
-
-    fn copy_arrays(
-        &mut self,
-        dst: &SliceHeader,
-        src: &SliceHeader,
-        active: TermId,
-    ) -> Result<u64, VcError> {
-        let (from, src_len) = src.window.offset_and_len();
-        let (to, dst_len) = dst.window.offset_and_len();
-        let n = src_len.min(dst_len);
-        // Snapshot every source before writing an overlapping destination.
-        let mut snapshot = None;
-        for &(i, c) in &src.backing {
-            let arr = self.storage.backing_array(i)?;
-            snapshot = Some(snapshot.map_or(arr, |other| self.terms.ite(c, arr, other)));
-        }
-        if let Some(src) = snapshot {
-            let mut elements = Vec::with_capacity(n as usize);
-            for j in 0..n {
-                let (x, y) = (self.terms.math_int(from + j), self.terms.math_int(to + j));
-                elements.push((y, self.terms.select(src, x)?));
-            }
-            for &(i, c) in &dst.backing {
-                let old = self.storage.backing_array(i)?;
-                let mut arr = old;
-                for &(index, value) in &elements {
-                    arr = self.terms.store(arr, index, value)?;
-                }
-                let guard = self.terms.and(c, active);
-                *self.storage.value_mut(i)? = Val::Array(self.terms.ite(guard, arr, old));
-            }
-        }
-        Ok(n)
     }
 
     /// Writes call results to `dsts`, muxing zero values on panicking `allow_panic` harness paths.

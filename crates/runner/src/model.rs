@@ -1,19 +1,48 @@
 //! Render a failing obligation using the Go type of each witness.
-use std::cell::RefCell;
-use std::collections::HashMap;
+use smtenc::{SmtQuery, WitnessSource};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
+use vcgen::ObligationId;
 use vcgen::ir::{Program, Type, TypeId};
-use vcgen::term::SliceWindow;
-use z3::ast::{Array, Dynamic, Int};
+use z3::ast::{Array, Ast, Dynamic, Int};
 
-pub struct Printer<'a> {
+struct Printer<'a> {
     program: &'a Program,
     model: &'a z3::Model,
-    strings: RefCell<HashMap<String, String>>,
+    strings: HashMap<String, String>,
+}
+
+fn quote_bytes(bytes: impl IntoIterator<Item = u8>) -> String {
+    let mut quoted = String::from("\"");
+    for byte in bytes {
+        match byte {
+            b'"' | b'\\' => {
+                quoted.push('\\');
+                quoted.push(byte as char);
+            }
+            32..=126 => quoted.push(byte as char),
+            _ => write!(quoted, "\\x{byte:02x}").unwrap(),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+// Enumerate byte strings of a fixed length, starting with printable ASCII.
+fn string_candidate(length: Option<u64>, mut index: usize) -> Option<String> {
+    let Some(n) = length else {
+        return Some(format!("\"other string {index}\""));
+    };
+    let candidate = quote_bytes((0..n).map(|_| {
+        let byte = b'a'.wrapping_add(index as u8);
+        index >>= 8;
+        byte
+    }));
+    (index == 0).then_some(candidate)
 }
 
 impl<'a> Printer<'a> {
-    pub fn new(program: &'a Program, model: &'a z3::Model, query: &smtenc::SmtQuery) -> Self {
+    fn new(program: &'a Program, model: &'a z3::Model, query: &SmtQuery) -> Self {
         let by_name: HashMap<_, _> = query
             .string_literals
             .iter()
@@ -24,36 +53,16 @@ impl<'a> Printer<'a> {
             if let Some(hex) = by_name.get(decl.name().as_str())
                 && let Some(value) = model.get_const_interp(&decl.apply(&[]))
             {
-                let mut quoted = String::from("\"");
-                for i in (0..hex.len()).step_by(2) {
-                    let byte =
-                        u8::from_str_radix(&hex[i..i + 2], 16).expect("validated string literal");
-                    match byte {
-                        b'"' | b'\\' => {
-                            quoted.push('\\');
-                            quoted.push(byte as char);
-                        }
-                        32..=126 => quoted.push(byte as char),
-                        _ => write!(quoted, "\\x{byte:02x}").unwrap(),
-                    }
-                }
-                quoted.push('"');
-                literals.insert(value.to_string(), quoted);
+                let bytes = (0..hex.len()).step_by(2).map(|i| {
+                    u8::from_str_radix(&hex[i..i + 2], 16).expect("validated string literal")
+                });
+                literals.insert(value.to_string(), quote_bytes(bytes));
             }
         }
         Self {
             program,
             model,
-            strings: RefCell::new(literals),
-        }
-    }
-
-    fn ty(&self, mut id: TypeId) -> &Type {
-        loop {
-            match &self.program.types[id.0 as usize] {
-                Type::Named { underlying, .. } => id = *underlying,
-                ty => return ty,
-            }
+            strings: literals,
         }
     }
 
@@ -63,17 +72,14 @@ impl<'a> Printer<'a> {
             .ok_or_else(|| format!("missing model value at index {index}"))
     }
 
-    pub fn slice(&self, id: TypeId, window: SliceWindow, ast: &Dynamic) -> Result<String, String> {
-        let Type::Slice { elem } = self.ty(id) else {
+    fn slice(&mut self, id: TypeId, len: u64, ast: &Dynamic) -> Result<String, String> {
+        let Type::Slice { elem } = self.program.underlying(id).map_err(|e| e.to_string())? else {
             return Err("expected slice type in model".into());
         };
-        match window {
-            SliceWindow::Nil => Ok("nil".into()),
-            SliceWindow::Elements { len, .. } => self.sequence(*elem, len, ast),
-        }
+        self.sequence(*elem, len, ast)
     }
 
-    fn sequence(&self, elem: TypeId, len: u64, ast: &Dynamic) -> Result<String, String> {
+    fn sequence(&mut self, elem: TypeId, len: u64, ast: &Dynamic) -> Result<String, String> {
         let array = ast.as_array().ok_or("expected array in model")?;
         let mut values = Vec::new();
         for i in 0..len.min(32) {
@@ -85,29 +91,14 @@ impl<'a> Printer<'a> {
         Ok(format!("[{}]", values.join(", ")))
     }
 
-    pub fn value(&self, id: TypeId, ast: &Dynamic, internal_tag: bool) -> Result<String, String> {
-        Ok(match self.ty(id) {
+    fn value(&mut self, id: TypeId, ast: &Dynamic, internal_tag: bool) -> Result<String, String> {
+        let ty = self.program.underlying(id).map_err(|e| e.to_string())?;
+        Ok(match ty {
             Type::Pointer { .. } => match ast.to_string().as_str() {
                 "0" => "nil".into(),
                 n => format!("non-nil(#{n})"),
             },
-            Type::String => {
-                // Only equality is modeled. Assign each other equivalence class a distinct Go string.
-                let key = ast.to_string();
-                let mut strings = self.strings.borrow_mut();
-                if let Some(value) = strings.get(&key) {
-                    return Ok(value.clone());
-                }
-                let mut i = strings.len();
-                loop {
-                    let candidate = format!("\"other string {i}\"");
-                    if !strings.values().any(|s| *s == candidate) {
-                        strings.insert(key, candidate.clone());
-                        break candidate;
-                    }
-                    i += 1;
-                }
-            }
+            Type::String => self.string(ast),
             Type::Array { len, elem } => self.sequence(*elem, *len, ast)?,
             Type::Struct { .. } => self.flat_value(
                 id,
@@ -143,8 +134,41 @@ impl<'a> Printer<'a> {
         })
     }
 
-    fn flat_value(&self, id: TypeId, array: &Array, index: &mut u64) -> Result<String, String> {
-        match self.ty(id) {
+    fn string(&mut self, ast: &Dynamic) -> String {
+        let key = ast.to_string();
+        let strings = &mut self.strings;
+        if let Some(value) = strings.get(&key) {
+            return value.clone();
+        }
+        let f = z3::FuncDecl::new(smtenc::STRING_LEN, &[&ast.get_sort()], &z3::Sort::int());
+        let length = if self.model.has_interp(&f) {
+            let Some(n) = self
+                .model
+                .eval(&f.apply(&[ast]), false)
+                .and_then(|v| v.as_int()?.as_u64())
+            else {
+                return format!("<string {key}>");
+            };
+            // Leave huge witnesses symbolic to bound output and skip native replay.
+            if n > 4096 {
+                return format!("<string {key}, length {n}>");
+            }
+            Some(n)
+        } else {
+            None
+        };
+        let candidate = (0..=strings.len())
+            .map_while(|i| string_candidate(length, i))
+            .find(|s| !strings.values().any(|used| used == s));
+        let Some(candidate) = candidate else {
+            return format!("<string {key}>");
+        };
+        strings.insert(key, candidate.clone());
+        candidate
+    }
+
+    fn flat_value(&mut self, id: TypeId, array: &Array, index: &mut u64) -> Result<String, String> {
+        match self.program.underlying(id).map_err(|e| e.to_string())? {
             Type::Struct { fields } => {
                 let mut values = Vec::new();
                 for field in fields {
@@ -177,6 +201,105 @@ impl<'a> Printer<'a> {
                     self.value(id, &leaf, false)
                 }
             }
+        }
+    }
+}
+
+pub(super) fn extract_witnesses(
+    query: &SmtQuery,
+    model: &z3::Model,
+    program: Option<&Program>,
+) -> Result<BTreeMap<ObligationId, BTreeMap<String, String>>, String> {
+    let mut models = BTreeMap::new();
+    let declarations: BTreeMap<_, _> = model
+        .iter()
+        .filter(|d| d.arity() == 0)
+        .map(|d| (d.name(), d))
+        .collect();
+    let eval = |i: usize| {
+        let name = query
+            .probes
+            .get(i)
+            .ok_or_else(|| format!("spec {}: unknown probe {i}", query.spec))?;
+        declarations
+            .get(name)
+            .and_then(|d| model.get_const_interp(&d.apply(&[])))
+            .ok_or_else(|| format!("spec {}: missing model declaration {name}", query.spec))
+    };
+    let boolean = |i| {
+        eval(i)?.as_bool().and_then(|b| b.as_bool()).ok_or_else(|| {
+            format!(
+                "spec {}: model did not determine an obligation or call guard",
+                query.spec
+            )
+        })
+    };
+    let mut printer = program.map(|p| Printer::new(p, model, query));
+    for w in &query.witnesses {
+        if boolean(w.holds)? {
+            continue;
+        }
+        let mut values = BTreeMap::new();
+        for value in &w.values {
+            if let WitnessSource::Execution { guard, .. } = value.source
+                && !boolean(guard)?
+            {
+                continue;
+            }
+            let ast = eval(value.probe)?;
+            let rendered = match (&mut printer, value.source) {
+                (Some(printer), WitnessSource::Slice { ty, len, non_nil }) => {
+                    if boolean(non_nil)? {
+                        let len = eval(len)?
+                            .as_int()
+                            .and_then(|i| i.as_u64())
+                            .ok_or("invalid model slice length")?;
+                        printer.slice(ty, len, &ast)?
+                    } else {
+                        "nil".into()
+                    }
+                }
+                (Some(printer), WitnessSource::Binding(Some(ty))) => {
+                    printer.value(ty, &ast, false)?
+                }
+                (Some(printer), WitnessSource::Execution { ty, .. }) => {
+                    printer.value(ty, &ast, true)?
+                }
+                _ => ast.to_string(),
+            };
+            values.insert(value.name.clone(), rendered);
+        }
+        if printer.is_some() {
+            join_interface_payloads(&mut values, &w.values);
+        }
+        models.insert(w.obligation, values);
+    }
+    if models.is_empty() {
+        return Err(format!(
+            "spec {}: sat model has no failing obligation",
+            query.spec
+        ));
+    }
+    Ok(models)
+}
+
+fn join_interface_payloads(
+    values: &mut BTreeMap<String, String>,
+    witnesses: &[smtenc::WitnessValue],
+) {
+    for witness in witnesses {
+        let Some((name, call)) = witness.name.split_once(" (type tag)") else {
+            continue;
+        };
+        let key = format!("{name}{call}");
+        let payload_key = format!("{name} (payload){call}");
+        if let Some(mut rendered) = values.remove(&witness.name) {
+            if rendered.ends_with("(…)")
+                && let Some(payload) = values.remove(&payload_key)
+            {
+                rendered = rendered.replace("(…)", &format!("({payload})"));
+            }
+            values.insert(key, rendered);
         }
     }
 }

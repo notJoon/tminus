@@ -51,7 +51,7 @@ impl Program {
     }
 
     /// Unwraps a `Type::Named` wrapper to its concrete or interface representation.
-    pub(crate) fn underlying(&self, id: TypeId) -> Result<&Type, VcError> {
+    pub fn underlying(&self, id: TypeId) -> Result<&Type, VcError> {
         match self.ty(id)? {
             Type::Named { underlying, .. } => self.ty(*underlying),
             ty => Ok(ty),
@@ -319,6 +319,7 @@ stmts! {
     Load => "load" { dst: ValueId, src: Place },
     AddrOf => "addr_of" { dst: ValueId, src: Place },
     New => "new" { dst: ValueId, #[serde(rename = "type")] ty: TypeId },
+    Unwind => "unwind" { #[serde(with = "ne")] body: Block },
     If => "if" {
         cond: Operand,
         #[serde(with = "ne")] then: Block,

@@ -454,3 +454,37 @@ fn check_safety_false_excludes_trap_obligations_from_query() {
     let ids: Vec<_> = q.witnesses.iter().map(|w| w.obligation).collect();
     assert_eq!(ids, vec![ObligationId(1), ObligationId(2)]);
 }
+
+#[test]
+fn nested_symbolic_bit_ops_stay_in_bitvectors() {
+    let u64_ty = Ty::Int {
+        bits: 64,
+        signed: false,
+    };
+    let u8_ty = Ty::Int {
+        bits: 8,
+        signed: false,
+    };
+    let mut t = TestVc::new();
+    let x = t.var("x", u64_ty.clone());
+    let i = t.var("i", u8_ty.clone());
+    let j = t.var("j", u8_ty);
+    let one = t.term(TermOp::Int(1.into()), u64_ty.clone(), []);
+    let mask_i = t.term(TermOp::Shl, u64_ty.clone(), [one, i]);
+    let mask_j = t.term(TermOp::Shl, u64_ty.clone(), [one, j]);
+    let set_i = t.term(TermOp::BitOr, u64_ty.clone(), [x, mask_i]);
+    let lhs = t.term(TermOp::BitAnd, u64_ty.clone(), [set_i, mask_j]);
+    let rhs = t.term(TermOp::BitAnd, u64_ty, [x, mask_j]);
+    t.post_eq(lhs, rhs);
+    let q = t.encode().unwrap();
+    // Witness equality compares both sides directly in BitVec without bv2nat round-trips.
+    let witness_line = q
+        .body
+        .lines()
+        .find(|l| l.contains("$witness.0"))
+        .expect("witness assertion");
+    assert!(
+        !witness_line.contains("bv2nat"),
+        "expected pure BV comparison without bv2nat, got:\n{witness_line}"
+    );
+}

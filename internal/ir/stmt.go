@@ -89,6 +89,12 @@ type If struct {
 	Else Block   `json:"else"`
 }
 
+// Unwind runs one deferred action with any pending panic suspended.
+type Unwind struct {
+	Origin
+	Body Block `json:"body"`
+}
+
 // Loop runs Head, exits when Cond is false, then runs Body and Post.
 // Continue jumps to Post. Fuel comes from the harness.
 type Loop struct {
