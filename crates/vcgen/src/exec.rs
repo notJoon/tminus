@@ -300,12 +300,10 @@ impl<'a> Executor<'a> {
                 let slice = match self.eval_operand(frame, base)? {
                     Val::Slice(parent) => {
                         let (base_off, base_len) = parent.window.offset_and_len();
-                        if start > end || end > base_len {
-                            SliceHeader {
-                                backing: Vec::new(),
-                                window: SliceWindow::Nil,
-                            }
-                        } else if matches!(parent.window, SliceWindow::Nil) && start == 0 && end == 0 {
+                        if start > end
+                            || end > base_len
+                            || (matches!(parent.window, SliceWindow::Nil) && start == 0 && end == 0)
+                        {
                             SliceHeader {
                                 backing: Vec::new(),
                                 window: SliceWindow::Nil,
@@ -377,7 +375,8 @@ impl<'a> Executor<'a> {
                             let zero = self.terms.int_lit(0.into(), result_ty.clone());
                             let max64 = self.terms.int_lit(i64::MAX.into(), result_ty);
                             let non_neg = self.terms.intern(TermOp::Le, Ty::Bool, [zero, len_term]);
-                            let in_range = self.terms.intern(TermOp::Le, Ty::Bool, [len_term, max64]);
+                            let in_range =
+                                self.terms.intern(TermOp::Le, Ty::Bool, [len_term, max64]);
                             let cond = self.terms.and(non_neg, in_range);
                             self.assumptions.push(crate::Assumption {
                                 term: cond,

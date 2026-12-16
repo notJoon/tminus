@@ -1010,10 +1010,20 @@ fn go_harness_concrete_playback_reproduces_sat_witnesses() {
     let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
     let wrong = &row("VerifyWrongQuotient")["playback"];
     assert_eq!(wrong["status"], "reproduced");
-    assert!(wrong["detail"].as_str().unwrap().contains("tm.Assert: claim is false"));
+    assert!(
+        wrong["detail"]
+            .as_str()
+            .unwrap()
+            .contains("tm.Assert: claim is false")
+    );
     let div = &row("VerifyDivisor")["playback"];
     assert_eq!(div["status"], "reproduced");
-    assert!(div["detail"].as_str().unwrap().contains("integer divide by zero"));
+    assert!(
+        div["detail"]
+            .as_str()
+            .unwrap()
+            .contains("integer divide by zero")
+    );
     assert!(row("VerifyQuotient").get("playback").is_none());
     fs::remove_file(report).unwrap();
 }

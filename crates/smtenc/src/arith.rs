@@ -227,7 +227,11 @@ impl TermEncoder<'_> {
         Ok(Some(format!("({sym} {bv_a} {bv_b})")))
     }
 
-    fn encode_bv_shift_count(&mut self, rhs: TermId, target_bits: u16) -> Result<String, EncodeError> {
+    fn encode_bv_shift_count(
+        &mut self,
+        rhs: TermId,
+        target_bits: u16,
+    ) -> Result<String, EncodeError> {
         let rhs_ty = self.term_at(rhs)?.ty.clone();
         match rhs_ty {
             Ty::Int { bits, signed } if bits > 0 => {

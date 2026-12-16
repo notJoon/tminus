@@ -15,7 +15,12 @@ impl Drop for TempFileGuard {
 
 /// Replays the first SAT witness of a Go harness natively via `go test` to
 /// distinguish real Go reproductions from model-only counterexamples.
-pub fn run_playback(pkg_dir: &Path, program: &Program, spec: &Spec, row: &SpecResult) -> PlaybackResult {
+pub fn run_playback(
+    pkg_dir: &Path,
+    program: &Program,
+    spec: &Spec,
+    row: &SpecResult,
+) -> PlaybackResult {
     if row.conditional {
         return PlaybackResult {
             status: "skipped".into(),
@@ -48,7 +53,10 @@ pub fn run_playback(pkg_dir: &Path, program: &Program, spec: &Spec, row: &SpecRe
         None => {
             return PlaybackResult {
                 status: "error".into(),
-                detail: format!("could not determine Go package name in {}", pkg_dir.display()),
+                detail: format!(
+                    "could not determine Go package name in {}",
+                    pkg_dir.display()
+                ),
             };
         }
     };
@@ -165,7 +173,10 @@ fn build_go_args(
                 if raw.starts_with('"') && raw.ends_with('"') {
                     args.push(raw.clone());
                 } else {
-                    return Err(format!("symbolic string witness {raw:?} for {}", local.name));
+                    return Err(format!(
+                        "symbolic string witness {raw:?} for {}",
+                        local.name
+                    ));
                 }
             }
             other => {
