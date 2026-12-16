@@ -468,6 +468,9 @@ func Strings(p *T) { panic("stop") }
 func Nil(p *T) { panic(nil) }
 func Indirect(p *T) { panic((func() int { return 1 })()) }
 func Unsupported(p *T) { panic(1.5) }
+type Stringer int
+func (p *Stringer) String() string { *p = 2; return "changed" }
+func FormatMethod(p *T) { var x Stringer; panic(fmt.Sprint(&x)) }
 `
 	if err := os.WriteFile(filepath.Join(dir, "f.go"), []byte(src), 0600); err != nil {
 		t.Fatal(err)
@@ -494,6 +497,7 @@ func Unsupported(p *T) { panic(1.5) }
 		{name: "Simple", payload: isDivZero},
 		{name: "Indirect", wantErr: "f.go:12:29: unsupported call target"},
 		{name: "Unsupported", wantErr: "f.go:13:32: unsupported Go type float64"},
+		{name: "FormatMethod", wantErr: "unsupported panic formatting"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := frontend.VerificationSpec{ID: "test", Decls: []frontend.DeclSpec{{Name: "p", Type: "*T"}}, Steps: []frontend.CallStep{{Call: tc.name, Args: []string{"p"}}}, Postconditions: []string{"true"}}
@@ -723,6 +727,9 @@ func LifoAndNamedReturn(flag bool) (out int) {
 	return
 }
 
+func MutexMethodExpr() { (*sync.Mutex).Lock(nil) }
+func MutexIndex(i int) { var a [2]sync.Mutex; a[i].Lock() }
+
 func DeferInLoop(n int) {
 	for i := 0; i < n; i++ {
 		defer func() {}()
@@ -763,6 +770,13 @@ func DeferInLoop(n int) {
 	}
 	if _, err := ircheck.Check(prog); err != nil {
 		t.Fatalf("ircheck failed: %v", err)
+	}
+
+	for _, name := range []string{"MutexMethodExpr", "MutexIndex"} {
+		fn := pkg.Pkg.Scope().Lookup(name).(*types.Func)
+		if _, err := lower.LowerFunction(pkg, fn); err == nil || !strings.Contains(err.Error(), "unsupported") {
+			t.Errorf("%s: expected unsupported receiver, got %v", name, err)
+		}
 	}
 
 	// Defer inside loop must still be rejected cleanly.

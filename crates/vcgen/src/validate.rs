@@ -88,6 +88,7 @@ pub fn validate(program: &Program) -> Result<(), VcError> {
             for stmt in block {
                 match stmt {
                     Stmt::If { then, els, .. } => blocks.extend([then, els]),
+                    Stmt::Unwind { body, .. } => blocks.push(body),
                     Stmt::Loop {
                         head, body, post, ..
                     } => blocks.extend([head, body, post]),

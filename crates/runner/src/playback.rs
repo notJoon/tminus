@@ -1,11 +1,19 @@
 use runner::report::{PlaybackResult, SpecResult};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use vcgen::ir::{Program, Spec, Type};
 
 struct TempFileGuard(PathBuf);
+
+impl TempFileGuard {
+    fn create(path: PathBuf) -> io::Result<(fs::File, Self)> {
+        let file = fs::File::create_new(&path)?;
+        Ok((file, Self(path)))
+    }
+}
 
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
@@ -27,12 +35,22 @@ pub fn run_playback(
             detail: "harness depends on abstract/external assumptions".into(),
         };
     }
-    let Some(model) = row.obligations.iter().find_map(|ob| ob.model.as_ref()) else {
+    let Some((ob, model)) = row
+        .obligations
+        .iter()
+        .find_map(|ob| Some((ob, ob.model.as_ref()?)))
+    else {
         return PlaybackResult {
             status: "skipped".into(),
             detail: "no counterexample model available".into(),
         };
     };
+    if ob.kind == "loop_exhaustion" {
+        return PlaybackResult {
+            status: "skipped".into(),
+            detail: "verification loop bound exceeded".into(),
+        };
+    }
     let Some(func) = program.funcs.get(spec.harness.0 as usize) else {
         return PlaybackResult {
             status: "skipped".into(),
@@ -61,29 +79,13 @@ pub fn run_playback(
         }
     };
 
-    let tmp_path = pkg_dir.join("z_tminus_playback_tmp_test.go");
-    let _guard = TempFileGuard(tmp_path.clone());
     let call_expr = format!("{}({})", spec.id, args.join(", "));
-    let src = format!(
-        "package {pkg_name}\n\nimport \"testing\"\n\nfunc TestTminusPlayback(t *testing.T) {{\n\tdefer func() {{\n\t\tif r := recover(); r != nil {{\n\t\t\tt.Fatalf(\"PLAYBACK_PANIC: %v\", r)\n\t\t}}\n\t}}()\n\t{call_expr}\n}}\n"
-    );
-    if let Err(err) = fs::write(&tmp_path, src) {
-        return PlaybackResult {
-            status: "error".into(),
-            detail: format!("write playback test: {err}"),
-        };
-    }
-
-    let output = match Command::new("go")
-        .current_dir(pkg_dir)
-        .args(["test", "-count=1", "-run", "^TestTminusPlayback$", "."])
-        .output()
-    {
+    let output = match run_test(pkg_dir, &pkg_name, &call_expr) {
         Ok(out) => out,
         Err(err) => {
             return PlaybackResult {
                 status: "error".into(),
-                detail: format!("invoke go test: {err}"),
+                detail: format!("run playback test: {err}"),
             };
         }
     };
@@ -97,7 +99,17 @@ pub fn run_playback(
         let msg = line
             .split_once("PLAYBACK_PANIC:")
             .map_or(line.trim(), |(_, rhs)| rhs.trim());
-        if msg.contains("tm.Assume: premise is false") {
+        if let Some(site) = combined
+            .lines()
+            .find_map(|l| l.split_once("PLAYBACK_ASSUME: "))
+            && let Some((file, line)) = site.1.rsplit_once(':')
+            && !(ob.kind == "no_panic"
+                && ob.line == line.parse().ok()
+                && ob
+                    .path
+                    .as_ref()
+                    .is_some_and(|path| Path::new(file).ends_with(path)))
+        {
             return PlaybackResult {
                 status: "spurious".into(),
                 detail: format!("{call_expr} violated tm.Assume ({msg})"),
@@ -123,6 +135,63 @@ pub fn run_playback(
         status: "error".into(),
         detail: format!("{call_expr}: {first_err}"),
     }
+}
+
+fn run_test(pkg_dir: &Path, pkg_name: &str, call: &str) -> io::Result<std::process::Output> {
+    // An overlay keeps concurrent go test commands from seeing each other's generated files.
+    let pkg_dir = pkg_dir.canonicalize()?;
+    let mut index = 0;
+    let (id, mut file, source) = loop {
+        let id = format!("{}_{index}", std::process::id());
+        let path = pkg_dir.join(format!("_tminus_playback_{id}.src"));
+        match TempFileGuard::create(path) {
+            Ok((file, source)) => break (id, file, source),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => index += 1,
+            Err(e) => return Err(e),
+        }
+    };
+    let name = format!("TestTminusPlayback_{id}");
+    write!(
+        file,
+        r#"package {pkg_name}
+
+import (
+    "runtime"
+    "testing"
+)
+
+func {name}(t *testing.T) {{
+    defer func() {{
+        if r := recover(); r != nil {{
+            var pcs [8]uintptr
+            frames := runtime.CallersFrames(pcs[:runtime.Callers(1, pcs[:])])
+            for {{
+                frame, more := frames.Next()
+                if !more {{ break }}
+                if frame.Function == "github.com/notJoon/tminus/tm.Assume" {{
+                    caller, _ := frames.Next()
+                    t.Logf("PLAYBACK_ASSUME: %s:%d", caller.File, caller.Line)
+                    break
+                }}
+            }}
+            t.Fatalf("PLAYBACK_PANIC: %v", r)
+        }}
+    }}()
+    {call}
+}}
+"#
+    )?;
+    drop(file);
+    let (config, overlay) =
+        TempFileGuard::create(pkg_dir.join(format!("_tminus_playback_{id}.json")))?;
+    let test = format!("z_tminus_playback_{id}_test.go");
+    serde_json::to_writer(config, &serde_json::json!({"Replace": {test: source.0}}))?;
+    Command::new("go")
+        .current_dir(pkg_dir)
+        .args(["test", "-overlay"])
+        .arg(&overlay.0)
+        .args(["-count=1", "-run", &format!("^{name}$"), "."])
+        .output()
 }
 
 fn build_go_args(
@@ -152,8 +221,8 @@ fn build_go_args(
             .get(param_id.0 as usize)
             .ok_or_else(|| "parameter local out of range".to_owned())?;
         let raw = model
-            .get(&local.name)
-            .or_else(|| model.get(&format!("input {}", local.name)))
+            .get(&format!("input {}", local.name))
+            .or_else(|| model.get(&local.name))
             .ok_or_else(|| format!("missing witness value for parameter {}", local.name))?;
         let base = resolve_underlying(program, local.ty)
             .ok_or_else(|| format!("parameter {} type out of range", local.name))?;
@@ -220,10 +289,6 @@ fn detect_package_name(pkg_dir: &Path) -> Option<String> {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("go") {
-            continue;
-        }
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name.starts_with("z_tminus_playback") {
             continue;
         }
         let content = fs::read_to_string(&path).ok()?;

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::ir::{self, Func, FuncId, LocalId, Place, Program, Span, Stmt, Type, TypeId, ValueId};
-use crate::term::{FALSE, SliceWindow, TRUE, TermId, Terms};
+use crate::term::{FALSE, TRUE, TermId, Terms};
 use crate::{Origin, VcError, at};
 
 /// Symbolic value. Arrays and structs copy on assignment; pointers and interfaces share by ID.
@@ -23,7 +23,7 @@ pub(crate) enum Val {
 }
 
 impl Val {
-    /// Selects between `y` and `n` under branch condition `c`; rejects distinct slices on symbolic branches.
+    /// Selects between `y` and `n` under branch condition `c`.
     pub fn mux(terms: &mut Terms, c: TermId, y: &Self, n: &Self) -> Result<Self, VcError> {
         Ok(match (y, n) {
             (Self::Iface { tag: a, payload: b }, Self::Iface { tag: x, payload: z }) => {
@@ -43,8 +43,21 @@ impl Val {
             ),
             (Self::Slice(_), Self::Slice(_)) if c == TRUE || y == n => y.clone(),
             (Self::Slice(_), Self::Slice(_)) if c == FALSE => n.clone(),
-            (Self::Slice(_), Self::Slice(_)) => {
-                return unsupported!("cannot merge distinct slices on a symbolic branch");
+            (Self::Slice(y), Self::Slice(n)) => {
+                let mut backing = std::collections::BTreeMap::new();
+                for (header, path) in [(y, c), (n, terms.not(c))] {
+                    for &(id, selected) in &header.backing {
+                        let guard = terms.and(path, selected);
+                        let entry = backing.entry(id).or_insert(FALSE);
+                        *entry = terms.or(*entry, guard);
+                    }
+                }
+                Self::Slice(SliceHeader {
+                    backing: backing.into_iter().collect(),
+                    offset: terms.ite(c, y.offset, n.offset),
+                    len: terms.ite(c, y.len, n.len),
+                    cap: terms.ite(c, y.cap, n.cap),
+                })
             }
             _ => return unsupported!("branch value type"),
         })
@@ -55,7 +68,9 @@ impl Val {
 pub(crate) struct SliceHeader {
     /// Object index and selection condition for each possible backing array.
     pub backing: Vec<(usize, TermId)>,
-    pub window: SliceWindow,
+    pub offset: TermId,
+    pub len: TermId,
+    pub cap: TermId,
 }
 
 /// Per-call locals, temporaries, and path flags.
@@ -190,6 +205,7 @@ fn allocate_locals(
                     });
                 }
             }
+            Stmt::Unwind { body, .. } => allocate_locals(body, locals, func, addresses, storage)?,
             Stmt::If { then, els, .. } => {
                 allocate_locals(then, locals, func, addresses, storage)?;
                 allocate_locals(els, locals, func, addresses, storage)?;

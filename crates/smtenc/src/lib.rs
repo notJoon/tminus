@@ -5,7 +5,6 @@ mod encode;
 mod witness;
 
 use vcgen::ir::TypeId;
-use vcgen::term::SliceWindow;
 use vcgen::{AssumptionId, ObligationId, RawId};
 
 pub use encode::encode;
@@ -46,8 +45,14 @@ pub struct Witness {
 }
 
 #[derive(Debug)]
+pub struct SliceProbes {
+    pub len: usize,
+    pub non_nil: usize,
+}
+
+#[derive(Debug)]
 pub struct WitnessValue {
-    pub slice: Option<SliceWindow>,
+    pub slice: Option<SliceProbes>,
     pub ty: Option<TypeId>,
     pub name: String,
     pub probe: usize,

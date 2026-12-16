@@ -51,6 +51,7 @@ func (v Load) MarshalJSON() ([]byte, error)   { type t Load; return marshalKind(
 func (v AddrOf) MarshalJSON() ([]byte, error) { type t AddrOf; return marshalKind("addr_of", t(v)) }
 func (v New) MarshalJSON() ([]byte, error)    { type t New; return marshalKind("new", t(v)) }
 func (v If) MarshalJSON() ([]byte, error)     { type t If; return marshalKind("if", t(v)) }
+func (v Unwind) MarshalJSON() ([]byte, error) { type t Unwind; return marshalKind("unwind", t(v)) }
 func (v Loop) MarshalJSON() ([]byte, error)   { type t Loop; return marshalKind("loop", t(v)) }
 func (v Trap) MarshalJSON() ([]byte, error)   { type t Trap; return marshalKind("trap", t(v)) }
 func (v Assume) MarshalJSON() ([]byte, error) { type t Assume; return marshalKind("assume", t(v)) }

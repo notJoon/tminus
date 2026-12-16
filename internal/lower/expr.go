@@ -400,42 +400,42 @@ func (fb *funcBuilder) arraySlice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, e
 	}
 	base := fb.l.pkg.Info.TypeOf(e.X)
 	if _, isSlice := base.Underlying().(*types.Slice); isSlice {
-		sl, err := fb.evalExpr(e.X)
+		exprs := []ast.Expr{e.X}
+		if e.Low != nil {
+			exprs = append(exprs, e.Low)
+		}
+		if e.High != nil {
+			exprs = append(exprs, e.High)
+		}
+		args, err := fb.orderedOperands(exprs)
 		if err != nil {
 			return nil, err
 		}
 		idxTy := fb.l.types.int64Type()
 		boolTy := fb.l.types.boolType()
-		length := fb.emitEval(e, ir.OpLen, idxTy, sl)
-		var lo ir.Operand = ir.Const{Type: idxTy, Int: big.NewInt(0)}
-		if e.Low != nil {
-			v, err := fb.evalExpr(e.Low)
-			if err != nil {
-				return nil, err
+		for i := 1; i < len(args); i++ {
+			if fb.operandType(args[i]) != idxTy {
+				args[i] = fb.emitEval(exprs[i], ir.OpConvert, idxTy, args[i])
 			}
-			if fb.operandType(v) != idxTy {
-				v = fb.emitEval(e.Low, ir.OpConvert, idxTy, v)
-			}
-			lo = v
 		}
-		var hi ir.Operand = length
-		if e.High != nil {
-			v, err := fb.evalExpr(e.High)
-			if err != nil {
-				return nil, err
-			}
-			if fb.operandType(v) != idxTy {
-				v = fb.emitEval(e.High, ir.OpConvert, idxTy, v)
-			}
-			hi = v
-		}
+		sl := args[0]
 		zero := ir.Const{Type: idxTy, Int: big.NewInt(0)}
-		loNeg := fb.emitEval(e, ir.OpLt, boolTy, lo, zero)
-		hiLtLo := fb.emitEval(e, ir.OpLt, boolTy, hi, lo)
-		hiGtLen := fb.emitEval(e, ir.OpGt, boolTy, hi, length)
-		fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: loNeg})
-		fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: hiLtLo})
-		fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: hiGtLen})
+		var lo ir.Operand = zero
+		if e.Low != nil {
+			lo = args[1]
+		}
+		var hi ir.Operand
+		if e.High == nil {
+			hi = fb.emitEval(e, ir.OpLen, idxTy, sl)
+		} else {
+			hi = args[len(args)-1]
+		}
+		fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: fb.emitEval(e, ir.OpLt, boolTy, lo, zero)})
+		fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: fb.emitEval(e, ir.OpLt, boolTy, hi, lo)})
+		if e.High != nil {
+			capacity := fb.emitEval(e, ir.OpCap, idxTy, sl)
+			fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: fb.emitEval(e, ir.OpGt, boolTy, hi, capacity)})
+		}
 		return fb.emitEval(e, ir.OpSlice, ty, sl, lo, hi), nil
 	}
 	ptr, indirect := base.Underlying().(*types.Pointer)
@@ -647,28 +647,26 @@ func isSyncMutexOp(f *types.Func) bool {
 	return false
 }
 
-// checkSyncMutexNil preserves nil-receiver panics on x.mtx.Lock() when x is a pointer.
-func (fb *funcBuilder) checkSyncMutexNil(c *ast.CallExpr, sel *ast.SelectorExpr) error {
-	if sel == nil {
-		return nil
+// A value receiver only needs the traps from taking its address. A pointer
+// receiver must also be checked for nil when the mutex method executes.
+func (fb *funcBuilder) evalMutexReceiver(c *ast.CallExpr, sel *ast.SelectorExpr) (ir.Operand, error) {
+	selection := fb.l.pkg.Info.Selections[sel]
+	if selection == nil || selection.Kind() != types.MethodVal {
+		return nil, fmt.Errorf("%s: unsupported mutex method expression", fb.l.pos(c))
 	}
-	info := fb.l.pkg.Info
-	base := ast.Unparen(sel.X)
-	if inner, ok := base.(*ast.SelectorExpr); ok {
-		base = ast.Unparen(inner.X)
-	}
-	if _, ok := info.TypeOf(base).Underlying().(*types.Pointer); ok {
-		ptr, err := fb.evalExpr(base)
+	if addr, _ := recvMode(fb.l.pkg.Info, sel); addr && len(selection.Index()) == 1 {
+		p, err := fb.place(sel.X)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		fb.nilTrap(c, ptr)
+		fb.placeTraps(sel.X, p)
+		return nil, nil
 	}
-	return nil
+	want := selection.Obj().Type().(*types.Signature).Recv().Type()
+	return fb.evalReceiver(c, sel, want)
 }
 
-func isPanicFormatCall(info *types.Info, c *ast.CallExpr) bool {
-	f, _ := calleeFunc(info, c.Fun)
+func isPanicFormatCall(f *types.Func) bool {
 	if f == nil || f.Pkg() == nil {
 		return false
 	}
@@ -689,6 +687,20 @@ func isPanicFormatCall(info *types.Info, c *ast.CallExpr) bool {
 	return false
 }
 
+// shortcut: reject aggregates until recursive fmt method dispatch is modeled.
+func safeFormatArg(t types.Type) bool {
+	for _, name := range []string{"String", "Error", "Format", "GoString"} {
+		if method, _, _ := types.LookupFieldOrMethod(t, false, nil, name); method != nil {
+			return false
+		}
+	}
+	if p, ok := t.Underlying().(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	_, scalar := t.Underlying().(*types.Basic)
+	return scalar
+}
+
 // evalPanicPayload evaluates the argument to panic(...) for side effects and
 // traps while allowing string formatting/concatenation whose result is
 // immediately discarded by TrapPanic.
@@ -707,8 +719,12 @@ func (fb *funcBuilder) evalPanicPayload(expr ast.Expr) error {
 		if info.Types[e.Fun].IsType() && len(e.Args) == 1 && isString(info.TypeOf(e)) {
 			return fb.evalPanicPayload(e.Args[0])
 		}
-		if isPanicFormatCall(info, e) {
+		f, _ := calleeFunc(info, e.Fun)
+		if isPanicFormatCall(f) {
 			for _, arg := range e.Args {
+				if f.Pkg().Path() == "fmt" && !safeFormatArg(info.TypeOf(arg)) {
+					return fmt.Errorf("%s: unsupported panic formatting of %s: may invoke user methods", fb.l.pos(arg), info.TypeOf(arg))
+				}
 				if err := fb.evalPanicPayload(arg); err != nil {
 					return err
 				}
@@ -760,11 +776,11 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		return []ir.Operand{fb.emitEval(c, ir.OpConvert, ty, v)}, nil
 	}
 
-	switch builtinName(info, c.Fun) {
-	case "len":
+	switch builtin := builtinName(info, c.Fun); builtin {
+	case "len", "cap":
 		argTy := info.TypeOf(c.Args[0])
-		if _, ok := argTy.Underlying().(*types.Slice); !ok && !isString(argTy) {
-			return nil, fmt.Errorf("%s: unsupported nonconstant len of %s", fb.l.pos(c), argTy)
+		if _, ok := argTy.Underlying().(*types.Slice); !ok && !(builtin == "len" && isString(argTy)) {
+			return nil, fmt.Errorf("%s: unsupported nonconstant %s of %s", fb.l.pos(c), builtin, argTy)
 		}
 		value, err := fb.evalExpr(c.Args[0])
 		if err != nil {
@@ -774,7 +790,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		if err != nil {
 			return nil, err
 		}
-		return []ir.Operand{fb.emitEval(c, ir.OpLen, ty, value)}, nil
+		return []ir.Operand{fb.emitEval(c, ir.Op(builtin), ty, value)}, nil
 	case "panic":
 		if err := fb.evalPanicPayload(c.Args[0]); err != nil {
 			return nil, err
@@ -795,8 +811,12 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 
 	f, sel := calleeFunc(info, c.Fun)
 	if isSyncMutexOp(f) {
-		if err := fb.checkSyncMutexNil(c, sel); err != nil {
+		ptr, err := fb.evalMutexReceiver(c, sel)
+		if err != nil {
 			return nil, err
+		}
+		if ptr != nil {
+			fb.nilTrap(c, ptr)
 		}
 		return nil, nil
 	}

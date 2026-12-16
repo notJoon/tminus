@@ -7,7 +7,7 @@ use num_bigint::BigInt;
 use crate::exec::Executor;
 use crate::ir::{Operand, Program, Type, TypeId, scalar_ty};
 use crate::state::{Frame, SliceHeader, Val};
-use crate::term::{FALSE, SliceWindow, TermId, TermOp, Ty, int_range};
+use crate::term::{FALSE, GO_INT, TermId, TermOp, Ty, int_range};
 use crate::{Assumption, CallAssumption, CallTarget, ModelValue, Origin, VcError};
 
 /// Abstraction boundary kind for a non-inlined call.
@@ -235,10 +235,15 @@ impl<'a> Executor<'a> {
                     payload: zero,
                 }
             }
-            Type::Slice { .. } => Val::Slice(SliceHeader {
-                backing: vec![],
-                window: SliceWindow::Nil,
-            }),
+            Type::Slice { .. } => {
+                let zero = self.terms.int_lit(0.into(), GO_INT);
+                Val::Slice(SliceHeader {
+                    backing: vec![],
+                    offset: zero,
+                    len: zero,
+                    cap: zero,
+                })
+            }
             Type::Struct { fields } => Val::Struct(
                 fields
                     .iter()
@@ -433,10 +438,14 @@ impl<'a> Executor<'a> {
                         .ok_or_else(|| VcError::InvalidIr("missing slice snapshot".into()))?,
                     Operand::Const { .. } => empty,
                 };
+                let non_nil = slice
+                    .backing
+                    .iter()
+                    .fold(FALSE, |acc, &(_, selected)| self.terms.or(acc, selected));
                 Ok(self.terms.intern(
-                    TermOp::SliceView(slice.window),
+                    TermOp::SliceView,
                     self.terms.ty(empty).clone(),
-                    [backing, empty],
+                    [backing, empty, slice.offset, slice.len, non_nil],
                 ))
             }
             Type::Interface {

@@ -177,10 +177,10 @@ func (ea *effectAnalyzer) checkReceiver(recvSel *ast.SelectorExpr, args []ast.Ex
 }
 
 // checkAssign checks reads used to locate destinations against calls in other operands.
-func (ea *effectAnalyzer) checkAssign(s *ast.AssignStmt) error {
+func (ea *effectAnalyzer) checkAssign(targets, rhs []ast.Expr) error {
 	info := ea.pkg.Info
 	var operands []ast.Expr
-	for _, lhs := range s.Lhs {
+	for _, lhs := range targets {
 		switch x := ast.Unparen(lhs).(type) {
 		case *ast.StarExpr:
 			operands = append(operands, x.X)
@@ -202,7 +202,7 @@ func (ea *effectAnalyzer) checkAssign(s *ast.AssignStmt) error {
 		return nil
 	}
 	left := len(operands)
-	operands = append(operands, s.Rhs...)
+	operands = append(operands, rhs...)
 	for i, read := range operands {
 		if !ea.effects(read).read {
 			continue

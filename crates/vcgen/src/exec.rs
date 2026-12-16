@@ -10,7 +10,7 @@ use crate::ir::{
     Stmt, TrapKind, Type, TypeId, VERSION, ValueId,
 };
 use crate::state::{Frame, SliceHeader, Storage, Val};
-use crate::term::{FALSE, SliceWindow, TRUE, TermId, TermOp, Terms, Ty};
+use crate::term::{FALSE, GO_INT, TRUE, TermId, TermOp, Terms, Ty};
 use crate::value::{CallMode, Choice, CreationContext, IfaceBox};
 use crate::{
     Assumption, CallAssumption, ModelValue, Obligation, ObligationKind, RawBind, RawId, RawSmt,
@@ -206,6 +206,13 @@ impl<'a> Executor<'a> {
             *at_mut(&mut frame.jumped, target.0, "LabelId")? = None;
             return Ok(());
         }
+        if let Stmt::Unwind { body, .. } = stmt {
+            // A new panic stops this action but still allows earlier defers to run.
+            let pending = std::mem::replace(&mut frame.panicked, FALSE);
+            self.exec_block(func, frame, body)?;
+            frame.panicked = self.terms.or(pending, frame.panicked);
+            return Ok(());
+        }
         let active = frame.active(&mut self.terms);
         if active == FALSE && frame.func != self.spec.harness {
             return Ok(());
@@ -295,74 +302,64 @@ impl<'a> Executor<'a> {
                 let [base, lo, hi] = args.as_slice() else {
                     return invalid_ir!("slice arity");
                 };
-                let (off, hi) = (self.eval_scalar(frame, lo)?, self.eval_scalar(frame, hi)?);
-                let (start, end) = (self.terms.slice_bound(off)?, self.terms.slice_bound(hi)?);
-                let slice = match self.eval_operand(frame, base)? {
-                    Val::Slice(parent) => {
-                        let (base_off, base_len) = parent.window.offset_and_len();
-                        if start > end
-                            || end > base_len
-                            || (matches!(parent.window, SliceWindow::Nil) && start == 0 && end == 0)
-                        {
-                            SliceHeader {
-                                backing: Vec::new(),
-                                window: SliceWindow::Nil,
-                            }
-                        } else {
-                            SliceHeader {
-                                backing: parent.backing,
-                                window: SliceWindow::Elements {
-                                    offset: base_off + start,
-                                    len: end - start,
-                                },
-                            }
-                        }
-                    }
+                if active == FALSE {
+                    let nil = self.zero_val(func.value_ty(*dst)?)?;
+                    return self.set_value(frame, *dst, nil);
+                }
+                let lo = self.slice_bound(frame, lo)?;
+                let hi = self.slice_bound(frame, hi)?;
+                let (backing, offset, cap) = match self.eval_operand(frame, base)? {
+                    Val::Slice(parent) => (parent.backing, parent.offset, parent.cap),
                     _ => {
                         let (id, ty) = self.pointer(frame, base)?;
                         let Type::Array { len, .. } = self.program.underlying(ty)? else {
                             return invalid_ir!("array slice base");
                         };
-                        if start > end || end > *len {
+                        if let (TermOp::Int(start), TermOp::Int(end)) =
+                            (&self.terms.node(lo).op, &self.terms.node(hi).op)
+                            && (start < &BigInt::ZERO || start > end || end > &BigInt::from(*len))
+                        {
                             return invalid_ir!("invalid constant array slice bounds");
                         }
-                        SliceHeader {
-                            backing: self.object_candidates(id, ty)?,
-                            window: SliceWindow::Elements {
-                                offset: start,
-                                len: end - start,
-                            },
-                        }
+                        (
+                            self.object_candidates(id, ty)?,
+                            self.terms.int_lit(0.into(), GO_INT),
+                            self.terms.int_lit((*len).into(), GO_INT),
+                        )
                     }
+                };
+                // Bounds are checked by the preceding traps. Preserve the backing beyond hi.
+                let slice = SliceHeader {
+                    backing,
+                    offset: self.terms.fold_op(TermOp::Add, GO_INT, vec![offset, lo]),
+                    len: self.terms.fold_op(TermOp::Sub, GO_INT, vec![hi, lo]),
+                    cap: self.terms.fold_op(TermOp::Sub, GO_INT, vec![cap, lo]),
                 };
                 self.set_value(frame, *dst, Val::Slice(slice))
             }
             Stmt::Eval {
                 dst,
-                op: Op::Len,
+                op: op @ (Op::Len | Op::Cap),
                 args,
                 ty,
                 origin,
             } => {
                 let [arg] = args.as_slice() else {
-                    return invalid_ir!("len expects one argument");
+                    return invalid_ir!("{op:?} expects one argument");
                 };
                 let result_ty = self.program.term_ty(*ty)?;
-                if result_ty
-                    != (Ty::Int {
-                        bits: 64,
-                        signed: true,
-                    })
-                    || *ty != func.value_ty(*dst)?
-                {
-                    return invalid_ir!("len requires int result");
+                if result_ty != GO_INT || *ty != func.value_ty(*dst)? {
+                    return invalid_ir!("{op:?} requires int result");
                 }
                 let term = match self.eval_operand(frame, arg)? {
                     Val::Slice(slice) => {
-                        let (_, len) = slice.window.offset_and_len();
-                        self.terms.int_lit(len.into(), result_ty)
+                        if *op == Op::Cap {
+                            slice.cap
+                        } else {
+                            slice.len
+                        }
                     }
-                    Val::Scalar(s) if *self.terms.ty(s) == Ty::Str => {
+                    Val::Scalar(s) if *op == Op::Len && *self.terms.ty(s) == Ty::Str => {
                         if let TermOp::StringLiteral(hex) = &self.terms.node(s).op {
                             let byte_len = (hex.len() / 2) as u64;
                             self.terms.int_lit(byte_len.into(), result_ty)
@@ -377,7 +374,16 @@ impl<'a> Executor<'a> {
                             let non_neg = self.terms.intern(TermOp::Le, Ty::Bool, [zero, len_term]);
                             let in_range =
                                 self.terms.intern(TermOp::Le, Ty::Bool, [len_term, max64]);
-                            let cond = self.terms.and(non_neg, in_range);
+                            let empty = self.terms.intern(
+                                TermOp::StringLiteral(String::new()),
+                                Ty::Str,
+                                [],
+                            );
+                            let is_empty = self.terms.eq(s, empty);
+                            let zero_len = self.terms.eq(len_term, zero);
+                            let consistent = self.terms.eq(is_empty, zero_len);
+                            let in_range = self.terms.and(non_neg, in_range);
+                            let cond = self.terms.and(in_range, consistent);
                             self.assumptions.push(crate::Assumption {
                                 term: cond,
                                 origin: frame.to_origin(origin),
@@ -385,7 +391,7 @@ impl<'a> Executor<'a> {
                             len_term
                         }
                     }
-                    _ => return invalid_ir!("len expects a slice or string"),
+                    _ => return invalid_ir!("invalid {op:?} operand"),
                 };
                 self.set_value(frame, *dst, Val::Scalar(term))
             }
@@ -729,7 +735,7 @@ impl<'a> Executor<'a> {
                 *slot = Some(self.terms.or(slot.unwrap_or(FALSE), active));
                 Ok(())
             }
-            Stmt::Label { .. } => unreachable!(),
+            Stmt::Label { .. } | Stmt::Unwind { .. } => unreachable!(),
         }
     }
 
@@ -834,6 +840,14 @@ impl<'a> Executor<'a> {
         Ok(value)
     }
 
+    pub(crate) fn slice_bound(&mut self, frame: &Frame, op: &Operand) -> Result<TermId, VcError> {
+        let value = self.eval_scalar(frame, op)?;
+        if !matches!(self.terms.ty(value), Ty::Int { .. }) {
+            return invalid_ir!("slice bound requires an integer");
+        }
+        Ok(value)
+    }
+
     fn slice_index(
         &mut self,
         frame: &Frame,
@@ -847,18 +861,10 @@ impl<'a> Executor<'a> {
         let Val::Slice(header) = self.eval_operand(frame, slice)? else {
             return invalid_ir!("expected slice value");
         };
-        let idx = self.eval_scalar(frame, index)?;
-        if !matches!(self.terms.ty(idx), Ty::Int { .. }) {
-            return invalid_ir!("slice index requires an integer");
-        }
-        let (offset, _) = header.window.offset_and_len();
-        let physical = if offset == 0 {
-            idx
-        } else {
-            let base = self.terms.math_int(offset);
-            self.terms
-                .fold_op(TermOp::Add, Ty::MathInt, vec![base, idx])
-        };
+        let idx = self.slice_bound(frame, index)?;
+        let physical = self
+            .terms
+            .fold_op(TermOp::Add, Ty::MathInt, vec![header.offset, idx]);
         Ok((header, *elem, physical))
     }
 

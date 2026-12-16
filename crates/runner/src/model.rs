@@ -3,13 +3,41 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::Write;
 use vcgen::ir::{Program, Type, TypeId};
-use vcgen::term::SliceWindow;
-use z3::ast::{Array, Dynamic, Int};
+use z3::ast::{Array, Ast, Dynamic, Int};
 
 pub struct Printer<'a> {
     program: &'a Program,
     model: &'a z3::Model,
     strings: RefCell<HashMap<String, String>>,
+}
+
+fn quote_bytes(bytes: impl IntoIterator<Item = u8>) -> String {
+    let mut quoted = String::from("\"");
+    for byte in bytes {
+        match byte {
+            b'"' | b'\\' => {
+                quoted.push('\\');
+                quoted.push(byte as char);
+            }
+            32..=126 => quoted.push(byte as char),
+            _ => write!(quoted, "\\x{byte:02x}").unwrap(),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+// Enumerate byte strings of a fixed length, starting with printable ASCII.
+fn string_candidate(length: Option<u64>, mut index: usize) -> Option<String> {
+    let Some(n) = length else {
+        return Some(format!("\"other string {index}\""));
+    };
+    let candidate = quote_bytes((0..n).map(|_| {
+        let byte = b'a'.wrapping_add(index as u8);
+        index >>= 8;
+        byte
+    }));
+    (index == 0).then_some(candidate)
 }
 
 impl<'a> Printer<'a> {
@@ -24,21 +52,10 @@ impl<'a> Printer<'a> {
             if let Some(hex) = by_name.get(decl.name().as_str())
                 && let Some(value) = model.get_const_interp(&decl.apply(&[]))
             {
-                let mut quoted = String::from("\"");
-                for i in (0..hex.len()).step_by(2) {
-                    let byte =
-                        u8::from_str_radix(&hex[i..i + 2], 16).expect("validated string literal");
-                    match byte {
-                        b'"' | b'\\' => {
-                            quoted.push('\\');
-                            quoted.push(byte as char);
-                        }
-                        32..=126 => quoted.push(byte as char),
-                        _ => write!(quoted, "\\x{byte:02x}").unwrap(),
-                    }
-                }
-                quoted.push('"');
-                literals.insert(value.to_string(), quoted);
+                let bytes = (0..hex.len()).step_by(2).map(|i| {
+                    u8::from_str_radix(&hex[i..i + 2], 16).expect("validated string literal")
+                });
+                literals.insert(value.to_string(), quote_bytes(bytes));
             }
         }
         Self {
@@ -63,14 +80,11 @@ impl<'a> Printer<'a> {
             .ok_or_else(|| format!("missing model value at index {index}"))
     }
 
-    pub fn slice(&self, id: TypeId, window: SliceWindow, ast: &Dynamic) -> Result<String, String> {
+    pub fn slice(&self, id: TypeId, len: u64, ast: &Dynamic) -> Result<String, String> {
         let Type::Slice { elem } = self.ty(id) else {
             return Err("expected slice type in model".into());
         };
-        match window {
-            SliceWindow::Nil => Ok("nil".into()),
-            SliceWindow::Elements { len, .. } => self.sequence(*elem, len, ast),
-        }
+        self.sequence(*elem, len, ast)
     }
 
     fn sequence(&self, elem: TypeId, len: u64, ast: &Dynamic) -> Result<String, String> {
@@ -92,21 +106,38 @@ impl<'a> Printer<'a> {
                 n => format!("non-nil(#{n})"),
             },
             Type::String => {
-                // Only equality is modeled. Assign each other equivalence class a distinct Go string.
                 let key = ast.to_string();
                 let mut strings = self.strings.borrow_mut();
                 if let Some(value) = strings.get(&key) {
                     return Ok(value.clone());
                 }
-                let mut i = strings.len();
-                loop {
-                    let candidate = format!("\"other string {i}\"");
+                let f = z3::FuncDecl::new("$str_len", &[&ast.get_sort()], &z3::Sort::int());
+                let length = if self.model.has_interp(&f) {
+                    let Some(n) = self
+                        .model
+                        .eval(&f.apply(&[ast]), false)
+                        .and_then(|v| v.as_int()?.as_u64())
+                    else {
+                        return Ok(format!("<string {key}>"));
+                    };
+                    // Leave huge witnesses symbolic to bound output and skip native replay.
+                    if n > 4096 {
+                        return Ok(format!("<string {key}, length {n}>"));
+                    }
+                    Some(n)
+                } else {
+                    None
+                };
+                for i in 0..=strings.len() {
+                    let Some(candidate) = string_candidate(length, i) else {
+                        break;
+                    };
                     if !strings.values().any(|s| *s == candidate) {
                         strings.insert(key, candidate.clone());
-                        break candidate;
+                        return Ok(candidate);
                     }
-                    i += 1;
                 }
+                format!("<string {key}>")
             }
             Type::Array { len, elem } => self.sequence(*elem, *len, ast)?,
             Type::Struct { .. } => self.flat_value(

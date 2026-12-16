@@ -1,0 +1,11 @@
+{
+  "package_dir": ".",
+  "specs": [{
+    "id": "Dynamic_tail_wrong",
+    "decls": [{"name": "n", "type": "int"}],
+    "preconditions": ["(= pre_n 3)"],
+    "steps": [{"call": "Tail", "args": ["n"], "returns": ["tail"]}],
+    "postconditions": ["(distinct (select post_tail 1) 9)"],
+    "expect": "sat"
+  }]
+}

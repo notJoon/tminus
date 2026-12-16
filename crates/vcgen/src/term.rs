@@ -62,20 +62,10 @@ pub enum Ty {
     Sort(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SliceWindow {
-    Nil,
-    Elements { offset: u64, len: u64 },
-}
-
-impl SliceWindow {
-    pub(crate) fn offset_and_len(self) -> (u64, u64) {
-        match self {
-            Self::Nil => (0, 0),
-            Self::Elements { offset, len } => (offset, len),
-        }
-    }
-}
+pub(crate) const GO_INT: Ty = Ty::Int {
+    bits: 64,
+    signed: true,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TermOp {
@@ -109,8 +99,10 @@ pub enum TermOp {
     /// From the child's type to this term's type.
     Convert,
     ConstArray,
-    /// A zero-padded, zero-based snapshot of a concrete slice window.
-    SliceView(SliceWindow),
+    /// Snapshot: backing, zero array, offset, length, non-nil.
+    SliceView,
+    /// Overlapping copy: source, destination, from, to, count.
+    SliceCopy,
     Select,
     Store,
     /// Uninterpreted function application, e.g. `$opaque.*` for `opaque_function` calls.
@@ -270,15 +262,6 @@ impl Terms {
             return Ok(TermId(i as u32));
         }
         Ok(self.intern(op, ty.clone(), args))
-    }
-
-    pub fn slice_bound(&self, id: TermId) -> Result<u64, VcError> {
-        match &self.node(id).op {
-            TermOp::Int(n) => {
-                u64::try_from(n).map_err(|_| VcError::InvalidIr("invalid slice bound".into()))
-            }
-            _ => unsupported!("nonconstant slice bound"),
-        }
     }
 
     /// Folds concrete expressions and contradictory guards before following a branch or loop.

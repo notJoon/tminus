@@ -78,6 +78,22 @@
           "expect": "sat"
         }
       ]
+    },
+    {
+      "id": "Unwind",
+      "decls": [{"name": "m", "type": "*Links"}, {"name": "direct", "type": "bool"}],
+      "steps": [{"call": "Unwind", "args": ["m", "direct"], "returns": ["r"]}],
+      "outcome": "panics",
+      "observe": ["m.Inner.X"],
+      "postconditions": ["(and post_panicked (= post_m.Inner.X (ite pre_direct 2 8)))"],
+      "expect": "unsat"
+    },
+    {
+      "id": "DeferredResult",
+      "decls": [{"name": "flag", "type": "bool"}],
+      "steps": [{"call": "DeferredResult", "args": ["flag"], "returns": ["r"]}],
+      "postconditions": ["(= post_r (ite pre_flag 4 9))"],
+      "expect": "unsat"
     }
   ]
 }

@@ -121,9 +121,17 @@ impl TermEncoder<'_> {
             let mut values = Vec::new();
             for name in names {
                 if let Some(&bind) = self.raw_bindings.get(&name) {
-                    let slice = match self.term_at(bind.term)?.op {
-                        TermOp::SliceView(w) => Some(w),
-                        _ => None,
+                    let term = self.term_at(bind.term)?;
+                    let slice = if term.op == TermOp::SliceView {
+                        let [_, _, _, len, non_nil] = term.args[..] else {
+                            return Err(EncodeError::InvalidVc("slice view arity".into()));
+                        };
+                        Some(crate::SliceProbes {
+                            len: probes.term(self, len)?,
+                            non_nil: probes.term(self, non_nil)?,
+                        })
+                    } else {
+                        None
                     };
                     values.push(WitnessValue {
                         slice,

@@ -117,3 +117,23 @@ func PositionalLiteral(m *Links, x Op) Op {
 	v := struct{ Ignored, Kept Op }{m.bump(), x}
 	return v.Kept
 }
+
+func Unwind(m *Links, direct bool) Op {
+	defer func() { m.Inner.X++ }()
+	if direct {
+		m.Inner.X = 1
+		panic("direct")
+	}
+	defer PanicBump(m)
+	Stop(m)
+	return 0
+}
+
+func DeferredResult(flag bool) (r Op) {
+	defer func() { r++ }()
+	if flag {
+		return 3
+	}
+	defer func() { r *= 2 }()
+	return 4
+}

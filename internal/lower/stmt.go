@@ -102,10 +102,7 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 		if err != nil {
 			return err
 		}
-		if len(fb.defers) > 0 {
-			return fb.lowerReturnWithDefers(s, vals)
-		}
-		if len(s.Results) == 0 {
+		if len(fb.defers) == 0 && len(s.Results) == 0 {
 			for _, loc := range fb.results {
 				vals = append(vals, fb.load(s, fb.fn.Locals[loc].Type, ir.Local{Local: loc}))
 			}
@@ -115,6 +112,21 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 			if err != nil {
 				return fmt.Errorf("%s: %w", fb.l.pos(s), err)
 			}
+		}
+		if len(fb.defers) > 0 {
+			if fb.epilogue == nil {
+				label := ir.LabelID(fb.fn.Labels)
+				fb.fn.Labels++
+				fb.epilogue = &label
+			}
+			for i, val := range vals {
+				if i == len(fb.results) {
+					fb.results = append(fb.results, fb.addLocalDecl("", fb.fn.Results[i], nil))
+				}
+				fb.emit(ir.Assign{Origin: fb.at(s), Dst: ir.Local{Local: fb.results[i]}, Src: val})
+			}
+			fb.emit(ir.Jump{Origin: fb.at(s), Target: *fb.epilogue})
+			return nil
 		}
 		fb.emit(ir.Return{Origin: fb.at(s), Vals: vals})
 		return nil
@@ -128,10 +140,20 @@ func (fb *funcBuilder) lowerDefer(s *ast.DeferStmt) error {
 		return fmt.Errorf("%s: unsupported defer inside loop", fb.l.pos(s))
 	}
 	info := fb.l.pkg.Info
+	var emit func() error
 	if f, sel := calleeFunc(info, s.Call.Fun); isSyncMutexOp(f) {
-		return fb.checkSyncMutexNil(s.Call, sel)
-	}
-	if lit, ok := ast.Unparen(s.Call.Fun).(*ast.FuncLit); ok {
+		ptr, err := fb.evalMutexReceiver(s.Call, sel)
+		if err != nil || ptr == nil {
+			return err
+		}
+		ty := fb.operandType(ptr)
+		saved := fb.tempLocal(ty)
+		fb.emit(ir.Assign{Origin: fb.at(s), Dst: saved, Src: ptr})
+		emit = func() error {
+			fb.nilTrap(s.Call, fb.load(s, ty, saved))
+			return nil
+		}
+	} else if lit, ok := ast.Unparen(s.Call.Fun).(*ast.FuncLit); ok {
 		if len(s.Call.Args) > 0 {
 			return fmt.Errorf("%s: unsupported defer func literal with arguments", fb.l.pos(s))
 		}
@@ -150,84 +172,50 @@ func (fb *funcBuilder) lowerDefer(s *ast.DeferStmt) error {
 		if bad != nil {
 			return fmt.Errorf("%s: unsupported %T inside deferred func literal", fb.l.pos(bad), bad)
 		}
-		active := fb.addLocalDecl("", fb.l.types.boolType(), nil)
-		fb.emit(ir.Assign{
-			Origin: fb.at(s),
-			Dst:    ir.Local{Local: active},
-			Src:    ir.Const{Type: fb.l.types.boolType(), Bool: true},
-		})
-		fb.defers = append(fb.defers, deferredEntry{
-			node:   s,
-			active: active,
-			emit:   func() error { return fb.lowerStmt(lit.Body) },
-		})
-		return nil
-	}
-	emitFn, err := fb.prepareDeferredCall(s)
-	if err != nil {
-		return err
-	}
-	active := fb.addLocalDecl("", fb.l.types.boolType(), nil)
-	fb.emit(ir.Assign{
-		Origin: fb.at(s),
-		Dst:    ir.Local{Local: active},
-		Src:    ir.Const{Type: fb.l.types.boolType(), Bool: true},
-	})
-	fb.defers = append(fb.defers, deferredEntry{
-		node:   s,
-		active: active,
-		emit:   emitFn,
-	})
-	return nil
-}
-
-func (fb *funcBuilder) emitDefers(origin ast.Node) error {
-	// Snapshot slice length so deferred bodies cannot re-run themselves.
-	n := len(fb.defers)
-	saved := fb.defers
-	fb.defers = nil
-	defer func() { fb.defers = saved }()
-	for i := n - 1; i >= 0; i-- {
-		d := saved[i]
-		cond := fb.load(origin, fb.l.types.boolType(), ir.Local{Local: d.active})
-		body, err := fb.capture(d.emit)
+		emit = func() error { return fb.lowerStmt(lit.Body) }
+	} else {
+		var err error
+		emit, err = fb.prepareDeferredCall(s)
 		if err != nil {
 			return err
 		}
-		fb.emitIf(d.node, cond, body, nil)
 	}
+	active := fb.tempLocal(fb.l.types.boolType())
+	fb.emit(ir.Assign{
+		Origin: fb.at(s),
+		Dst:    active,
+		Src:    ir.Const{Type: fb.l.types.boolType(), Bool: true},
+	})
+	action, err := fb.capture(func() error {
+		cond := fb.load(s, fb.l.types.boolType(), active)
+		body, err := fb.capture(emit)
+		if err != nil {
+			return err
+		}
+		fb.emitIf(s, cond, body, nil)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	fb.defers = append(fb.defers, ir.Unwind{Origin: fb.at(s), Body: action})
 	return nil
 }
 
-func (fb *funcBuilder) lowerReturnWithDefers(s *ast.ReturnStmt, vals []ir.Operand) error {
-	var retLocals []ir.LocalID
-	if len(s.Results) > 0 {
-		for i, v := range vals {
-			coerced, err := fb.coerceAt(s, v, fb.resultTypes.At(i).Type())
-			if err != nil {
-				return fmt.Errorf("%s: %w", fb.l.pos(s), err)
-			}
-			var loc ir.LocalID
-			if i < len(fb.results) {
-				loc = fb.results[i]
-			} else {
-				loc = fb.addLocalDecl("", fb.fn.Results[i], nil)
-			}
-			fb.emit(ir.Assign{Origin: fb.at(s), Dst: ir.Local{Local: loc}, Src: coerced})
-			retLocals = append(retLocals, loc)
+func (fb *funcBuilder) emitDefers(origin ast.Node) {
+	if fb.epilogue != nil {
+		fb.emit(ir.Label{Origin: fb.at(origin), Target: *fb.epilogue})
+	}
+	for i := len(fb.defers) - 1; i >= 0; i-- {
+		fb.emit(fb.defers[i])
+	}
+	if fb.epilogue != nil {
+		var vals []ir.Operand
+		for _, loc := range fb.results {
+			vals = append(vals, fb.load(origin, fb.fn.Locals[loc].Type, ir.Local{Local: loc}))
 		}
-	} else {
-		retLocals = fb.results
+		fb.emit(ir.Return{Origin: fb.at(origin), Vals: vals})
 	}
-	if err := fb.emitDefers(s); err != nil {
-		return err
-	}
-	var out []ir.Operand
-	for _, loc := range retLocals {
-		out = append(out, fb.load(s, fb.fn.Locals[loc].Type, ir.Local{Local: loc}))
-	}
-	fb.emit(ir.Return{Origin: fb.at(s), Vals: out})
-	return nil
 }
 
 func (fb *funcBuilder) lowerDecl(s *ast.DeclStmt) error {
@@ -277,38 +265,49 @@ func (fb *funcBuilder) lowerAssign(s *ast.AssignStmt) error {
 		}
 		return fb.update(s, s.Lhs[0], op, s.Rhs[0])
 	}
-	if err := fb.order.checkAssign(s); err != nil {
+	places, err := fb.assignmentPlaces(s.Lhs, s.Rhs)
+	if err != nil {
 		return err
-	}
-	// Capture destination addresses before evaluating the right side.
-	places := make([]loweredPlace, len(s.Lhs))
-	for i, lhs := range s.Lhs {
-		if _, ok := ast.Unparen(lhs).(*ast.Ident); ok {
-			continue
-		}
-		p, err := fb.place(lhs)
-		if err != nil {
-			return err
-		}
-		places[i] = p
 	}
 	rhsOps, err := fb.exprList(s.Rhs)
 	if err != nil {
 		return err
 	}
-	if len(rhsOps) != len(s.Lhs) {
+	return fb.commitAssign(s, s.Lhs, places, rhsOps)
+}
+
+// Capture destination addresses before evaluating the right side.
+func (fb *funcBuilder) assignmentPlaces(targets, rhs []ast.Expr) ([]loweredPlace, error) {
+	if err := fb.order.checkAssign(targets, rhs); err != nil {
+		return nil, err
+	}
+	places := make([]loweredPlace, len(targets))
+	for i, lhs := range targets {
+		if _, ok := ast.Unparen(lhs).(*ast.Ident); ok {
+			continue
+		}
+		p, err := fb.place(lhs)
+		if err != nil {
+			return nil, err
+		}
+		places[i] = p
+	}
+	return places, nil
+}
+
+func (fb *funcBuilder) commitAssign(s ast.Node, targets []ast.Expr, places []loweredPlace, rhsOps []ir.Operand) error {
+	if len(rhsOps) != len(targets) {
 		return fmt.Errorf("%s: assignment arity", fb.l.pos(s))
 	}
-
 	stmtSpan := fb.l.spanOf(s)
-	for i, lhs := range s.Lhs {
-		rhsOps[i], err = fb.coerceAt(lhs, rhsOps[i], fb.l.pkg.Info.TypeOf(lhs))
+	for i, lhs := range targets {
+		src, err := fb.coerceAt(lhs, rhsOps[i], fb.l.pkg.Info.TypeOf(lhs))
 		if err != nil {
 			return fmt.Errorf("%s: %w", fb.l.pos(lhs), err)
 		}
 		if p := places[i]; p.Place != nil {
 			fb.placeTraps(lhs, p)
-			fb.emit(ir.Assign{Origin: fb.origin(stmtSpan), Dst: p.Place, Src: rhsOps[i]})
+			fb.emit(ir.Assign{Origin: fb.origin(stmtSpan), Dst: p.Place, Src: src})
 			continue
 		}
 		ident := ast.Unparen(lhs).(*ast.Ident)
@@ -325,7 +324,7 @@ func (fb *funcBuilder) lowerAssign(s *ast.AssignStmt) error {
 		if err != nil {
 			return err
 		}
-		fb.emit(ir.Assign{Origin: fb.origin(stmtSpan), Dst: ir.Local{Local: locID}, Src: rhsOps[i]})
+		fb.emit(ir.Assign{Origin: fb.origin(stmtSpan), Dst: ir.Local{Local: locID}, Src: src})
 	}
 	return nil
 }
@@ -367,6 +366,35 @@ func (fb *funcBuilder) label(id *ast.Ident) ir.LabelID {
 	return target
 }
 
+func rangeReadsElement(s *ast.RangeStmt) bool {
+	id, _ := ast.Unparen(s.Value).(*ast.Ident)
+	return s.Value != nil && (id == nil || id.Name != "_")
+}
+
+// len(array) is constant unless its operand contains a nonconstant call or receive.
+func constantArrayLen(info *types.Info, expr ast.Expr) bool {
+	ok := true
+	ast.Inspect(expr, func(n ast.Node) bool {
+		switch e := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			if info.Types[e].Value != nil {
+				return false
+			}
+			if !info.Types[e.Fun].IsType() {
+				ok = false
+			}
+		case *ast.UnaryExpr:
+			if e.Op == token.ARROW {
+				ok = false
+			}
+		}
+		return ok
+	})
+	return ok
+}
+
 func (fb *funcBuilder) lowerRange(s *ast.RangeStmt) error {
 	if v := fb.order.addressedIn(s.Pos(), s.End()); v != nil {
 		return fmt.Errorf("%s: unsupported address of loop variable %s", fb.l.pos(s), v.Name())
@@ -376,12 +404,9 @@ func (fb *funcBuilder) lowerRange(s *ast.RangeStmt) error {
 	idxTy := fb.l.types.int64Type()
 	boolTy := fb.l.types.boolType()
 
-	// Evaluate range expression once and compute loop upper bound + element reader.
-	var (
-		limitOp ir.Operand
-		readVal func() (ir.Operand, error)
-		keyTy   ir.TypeID = idxTy
-	)
+	if p, ok := xType.(*types.Pointer); ok && !rangeReadsElement(s) {
+		xType = p.Elem().Underlying()
+	}
 	switch t := xType.(type) {
 	case *types.Slice:
 		sv, err := fb.evalExpr(s.X)
@@ -393,35 +418,37 @@ func (fb *funcBuilder) lowerRange(s *ast.RangeStmt) error {
 		lenOp := fb.emitEval(s.X, ir.OpLen, idxTy, fb.load(s.X, fb.operandType(sv), sliceLocal))
 		limLocal := fb.tempLocal(idxTy)
 		fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: limLocal, Src: lenOp})
-		limitOp = fb.load(s.X, idxTy, limLocal)
 		elemTy, err := fb.l.types.lower(t.Elem())
 		if err != nil {
 			return fmt.Errorf("%s: %w", fb.l.pos(s.X), err)
 		}
-		readVal = func() (ir.Operand, error) {
-			return nil, nil // placeholder replaced once idxLocal is allocated
-		}
-		_ = elemTy
-		_ = readVal
-		return fb.lowerRangeLoop(s, idxTy, boolTy, limLocal, func(idx ir.Operand) (ir.Operand, error) {
+		return fb.lowerRangeLoop(s, idxTy, boolTy, limLocal, func(idx ir.Operand) ir.Operand {
 			sl := fb.load(s.X, fb.fn.Locals[sliceLocal.Local].Type, sliceLocal)
-			return fb.load(s.X, elemTy, ir.SliceIndex{Slice: sl, Index: idx}), nil
+			return fb.load(s.X, elemTy, ir.SliceIndex{Slice: sl, Index: idx})
 		})
 	case *types.Array:
+		limLocal := fb.tempLocal(idxTy)
+		fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: limLocal, Src: ir.Const{Type: idxTy, Int: big.NewInt(t.Len())}})
+		if !rangeReadsElement(s) {
+			if !constantArrayLen(info, s.X) {
+				if _, err := fb.evalExpr(s.X); err != nil {
+					return err
+				}
+			}
+			return fb.lowerRangeLoop(s, idxTy, boolTy, limLocal, nil)
+		}
 		av, err := fb.evalExpr(s.X)
 		if err != nil {
 			return err
 		}
 		arrLocal := fb.tempLocal(fb.operandType(av))
 		fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: arrLocal, Src: av})
-		limLocal := fb.tempLocal(idxTy)
-		fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: limLocal, Src: ir.Const{Type: idxTy, Int: big.NewInt(t.Len())}})
 		elemTy, err := fb.l.types.lower(t.Elem())
 		if err != nil {
 			return fmt.Errorf("%s: %w", fb.l.pos(s.X), err)
 		}
-		return fb.lowerRangeLoop(s, idxTy, boolTy, limLocal, func(idx ir.Operand) (ir.Operand, error) {
-			return fb.load(s.X, elemTy, ir.Index{Base: arrLocal, Index: idx}), nil
+		return fb.lowerRangeLoop(s, idxTy, boolTy, limLocal, func(idx ir.Operand) ir.Operand {
+			return fb.load(s.X, elemTy, ir.Index{Base: arrLocal, Index: idx})
 		})
 	case *types.Basic:
 		if t.Info()&types.IsInteger == 0 {
@@ -431,12 +458,11 @@ func (fb *funcBuilder) lowerRange(s *ast.RangeStmt) error {
 		if err != nil {
 			return err
 		}
-		keyTy = fb.operandType(nv)
+		keyTy := fb.operandType(nv)
 		limLocal := fb.tempLocal(keyTy)
 		fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: limLocal, Src: nv})
 		return fb.lowerRangeLoop(s, keyTy, boolTy, limLocal, nil)
 	default:
-		_ = limitOp
 		return fmt.Errorf("%s: unsupported Go statement *ast.RangeStmt over %s", fb.l.pos(s), xType)
 	}
 }
@@ -445,7 +471,7 @@ func (fb *funcBuilder) lowerRangeLoop(
 	s *ast.RangeStmt,
 	idxTy, boolTy ir.TypeID,
 	limLocal ir.Local,
-	readElem func(idx ir.Operand) (ir.Operand, error),
+	readElem func(idx ir.Operand) ir.Operand,
 ) error {
 	idxLocal := fb.tempLocal(idxTy)
 	fb.emit(ir.Assign{Origin: fb.at(s), Dst: idxLocal, Src: ir.Const{Type: idxTy, Int: big.NewInt(0)}})
@@ -461,65 +487,27 @@ func (fb *funcBuilder) lowerRangeLoop(
 		return err
 	}
 
-	assignRangeVar := func(target ast.Expr, src ir.Operand) error {
-		if target == nil {
-			return nil
-		}
-		if id, ok := ast.Unparen(target).(*ast.Ident); ok {
-			if id.Name == "_" {
-				return nil
-			}
-			var (
-				loc ir.LocalID
-				err error
-			)
-			if v, ok := fb.l.pkg.Info.Defs[id].(*types.Var); ok {
-				loc, err = fb.addLocal(v, fb.l.spanOf(id))
-			} else {
-				loc, err = fb.lookupLocal(id)
-			}
-			if err != nil {
-				return err
-			}
-			coerced, err := fb.coerceAt(target, src, fb.l.pkg.Info.TypeOf(target))
-			if err != nil {
-				return err
-			}
-			fb.emit(ir.Assign{Origin: fb.at(target), Dst: ir.Local{Local: loc}, Src: coerced})
-			return nil
-		}
-		p, err := fb.place(target)
-		if err != nil {
-			return err
-		}
-		fb.placeTraps(target, p)
-		coerced, err := fb.coerceAt(target, src, fb.l.pkg.Info.TypeOf(target))
-		if err != nil {
-			return err
-		}
-		fb.emit(ir.Assign{Origin: fb.at(target), Dst: p.Place, Src: coerced})
-		return nil
-	}
-
 	body, err := fb.capture(func() error {
 		inLoop := fb.inLoop
 		fb.inLoop = true
 		defer func() { fb.inLoop = inLoop }()
 		defer fb.setBreak(breakTo{kind: breakLoop})()
 		if s.Key != nil {
-			if err := assignRangeVar(s.Key, fb.load(s.Key, idxTy, idxLocal)); err != nil {
-				return err
+			idx := fb.load(s.Key, idxTy, idxLocal)
+			lhs := []ast.Expr{s.Key}
+			vals := []ir.Operand{idx}
+			if rangeReadsElement(s) {
+				if readElem == nil {
+					return fmt.Errorf("%s: unsupported range value binding", fb.l.pos(s.Value))
+				}
+				lhs = append(lhs, s.Value)
+				vals = append(vals, readElem(idx))
 			}
-		}
-		if s.Value != nil {
-			if readElem == nil {
-				return fmt.Errorf("%s: unsupported range value binding", fb.l.pos(s.Value))
-			}
-			elem, err := readElem(fb.load(s.Value, idxTy, idxLocal))
+			places, err := fb.assignmentPlaces(lhs, nil)
 			if err != nil {
 				return err
 			}
-			if err := assignRangeVar(s.Value, elem); err != nil {
+			if err := fb.commitAssign(s, lhs, places, vals); err != nil {
 				return err
 			}
 		}

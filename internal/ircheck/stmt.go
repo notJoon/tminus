@@ -271,6 +271,13 @@ func (fc *funcChecker) underlying(id ir.TypeID) ir.Type {
 
 func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 	switch s := stmt.(type) {
+	case ir.Unwind:
+		if err := checkSpan(fc.prog, s.Span); err != nil {
+			return err
+		}
+		before := fc.flow.snapshot()
+		defer fc.flow.restore(before)
+		return fc.block(s.Body)
 	case ir.If:
 		if err := fc.checkBoolCond("if", s.Span, s.Cond); err != nil {
 			return err

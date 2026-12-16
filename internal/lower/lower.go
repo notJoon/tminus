@@ -282,11 +282,7 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 			return fmt.Errorf("func %s: %w", name, err)
 		}
 	}
-	if len(fb.defers) > 0 && len(fb.fn.Results) == 0 {
-		if err := fb.emitDefers(decl.Body); err != nil {
-			return fmt.Errorf("func %s: %w", name, err)
-		}
-	}
+	fb.emitDefers(decl.Body)
 	l.prog.Funcs = append(l.prog.Funcs, fb.fn)
 	return nil
 }
@@ -417,12 +413,6 @@ func (b *irBuilder) operandType(v ir.Operand) ir.TypeID {
 	return b.fn.Values[v.(ir.Value).ID]
 }
 
-type deferredEntry struct {
-	node   *ast.DeferStmt
-	active ir.LocalID
-	emit   func() error
-}
-
 // funcBuilder lowers one Go source function body into IR.
 type funcBuilder struct {
 	irBuilder
@@ -431,7 +421,8 @@ type funcBuilder struct {
 	labels      map[string]ir.LabelID
 	results     []ir.LocalID
 	resultTypes *types.Tuple
-	defers      []deferredEntry
+	defers      []ir.Unwind
+	epilogue    *ir.LabelID
 	inLoop      bool
 	breakTo     breakTo
 }

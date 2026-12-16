@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 use vcgen::ir::{BindRole, TypeId};
-use vcgen::term::{SliceWindow, Term, TermId, TermOp, Ty};
+use vcgen::term::{Term, TermId, TermOp, Ty};
 use vcgen::{AssumptionId, ObligationId, ObligationKind, RawId, VerificationConditions};
 
 use crate::arith::{encode_int_literal, wrap_for_type};
@@ -139,8 +139,8 @@ pub(crate) struct TermEncoder<'a> {
     pub(crate) used_bv: HashSet<TermId>,
     uses: Vec<u32>,
     sorts: BTreeSet<String>,
-    pub(crate) decls: Vec<String>,
-    binding_defs: Vec<String>,
+    decls: Vec<String>,
+    pub(crate) binding_defs: Vec<String>,
     literals: Vec<(String, String)>,
     functions: HashMap<String, (Vec<String>, String)>,
     pub raw_bindings: BTreeMap<String, RawBinding>,
@@ -318,14 +318,17 @@ impl<'a> TermEncoder<'a> {
                 let v = v.to_owned();
                 format!("((as const {}) {v})", self.sort_of(&term.ty)?)
             }
-            TermOp::SliceView(window) => {
-                let [backing, empty] = self.fixed(&term.args)?;
-                match window {
-                    SliceWindow::Nil | SliceWindow::Elements { len: 0, .. } => empty.to_owned(),
-                    SliceWindow::Elements { offset, len } => format!(
-                        "(let ((a {backing}) (z {empty})) (lambda ((i Int)) (ite (and (<= 0 i) (< i {len})) (select a (+ {offset} i)) (select z i))))"
-                    ),
-                }
+            TermOp::SliceView => {
+                let [backing, empty, offset, len, _] = self.fixed(&term.args)?;
+                format!(
+                    "(let ((a {backing}) (z {empty}) (off {offset}) (n {len})) (lambda ((i Int)) (ite (and (<= 0 i) (< i n)) (select a (+ off i)) (select z i))))"
+                )
+            }
+            TermOp::SliceCopy => {
+                let [src, dst, from, to, count] = self.fixed(&term.args)?;
+                format!(
+                    "(let ((a {src}) (b {dst}) (x {from}) (y {to}) (n {count})) (lambda ((i Int)) (ite (and (<= y i) (< i (+ y n))) (select a (+ x (- i y))) (select b i))))"
+                )
             }
 
             TermOp::BitAnd

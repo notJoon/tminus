@@ -319,6 +319,7 @@ stmts! {
     Load => "load" { dst: ValueId, src: Place },
     AddrOf => "addr_of" { dst: ValueId, src: Place },
     New => "new" { dst: ValueId, #[serde(rename = "type")] ty: TypeId },
+    Unwind => "unwind" { #[serde(with = "ne")] body: Block },
     If => "if" {
         cond: Operand,
         #[serde(with = "ne")] then: Block,

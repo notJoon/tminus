@@ -334,8 +334,18 @@ fn extract_witnesses(
                 continue;
             }
             let ast = eval(value.probe)?;
-            let rendered = match (&printer, value.ty, value.slice) {
-                (Some(printer), Some(ty), Some(window)) => printer.slice(ty, window, &ast)?,
+            let rendered = match (&printer, value.ty, &value.slice) {
+                (Some(printer), Some(ty), Some(slice)) => {
+                    if boolean(slice.non_nil)? {
+                        let len = eval(slice.len)?
+                            .as_int()
+                            .and_then(|i| i.as_u64())
+                            .ok_or("invalid model slice length")?;
+                        printer.slice(ty, len, &ast)?
+                    } else {
+                        "nil".into()
+                    }
+                }
                 (Some(printer), Some(ty), None) => {
                     printer.value(ty, &ast, value.guard.is_some())?
                 }

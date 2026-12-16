@@ -360,7 +360,7 @@ impl TermEncoder<'_> {
             && self.use_count(id) > 1
         {
             let name = self.names.fresh(format!("$bv_{}_{bits}", id.0));
-            self.decls
+            self.binding_defs
                 .push(format!("(define-fun {name} () (_ BitVec {bits}) {expr})"));
             name
         } else {

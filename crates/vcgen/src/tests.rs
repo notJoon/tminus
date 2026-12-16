@@ -11,7 +11,7 @@ fn quotient_json() -> Value {
 }
 
 #[test]
-fn assigning_a_slice_on_a_symbolic_branch_reports_the_merge_limit() {
+fn assigning_a_slice_on_a_symbolic_branch_merges_the_length() {
     let mut wire = quotient_json();
     let types = wire["types"].as_array_mut().unwrap();
     let (array, pointer, slice) = (types.len(), types.len() + 1, types.len() + 2);
@@ -22,20 +22,25 @@ fn assigning_a_slice_on_a_symbolic_branch_reports_the_merge_limit() {
     ]);
     let harness = wire["specs"][0]["harness"].as_u64().unwrap() as usize;
     wire["funcs"][harness]["locals"] = json!([{"name":"s","type":slice}]);
-    wire["funcs"][harness]["values"] = json!([pointer, slice, 1]);
+    wire["funcs"][harness]["values"] = json!([pointer, slice, 1, slice, 0, 1]);
     wire["funcs"][harness]["body"] = json!([
         {"kind":"new","stmt":0,"dst":0,"type":array},
         {"kind":"eval","stmt":1,"dst":1,"op":"slice","type":slice,"args":[
             {"kind":"value","id":0},{"kind":"const","type":0,"int":"0"},{"kind":"const","type":0,"int":"1"}]},
         {"kind":"choose","stmt":2,"dst":2},
         {"kind":"if","stmt":3,"cond":{"kind":"value","id":2},"else":[],
-         "then":[{"kind":"assign","stmt":4,"dst":{"kind":"local","local":0},"src":{"kind":"value","id":1}}]}
+         "then":[{"kind":"assign","stmt":4,"dst":{"kind":"local","local":0},"src":{"kind":"value","id":1}}]},
+        {"kind":"load","stmt":5,"dst":3,"src":{"kind":"local","local":0}},
+        {"kind":"eval","stmt":6,"dst":4,"op":"len","type":0,"args":[{"kind":"value","id":3}]},
+        {"kind":"eval","stmt":7,"dst":5,"op":"eq","type":1,"args":[
+            {"kind":"value","id":4},{"kind":"const","type":0,"int":"1"}]},
+        {"kind":"assert","stmt":8,"cond":{"kind":"value","id":5}}
     ]);
     let p: Program = serde_json::from_value(wire).unwrap();
-    assert_eq!(
-        generate(&p, &p.specs[0]).unwrap_err(),
-        VcError::Unsupported("cannot merge distinct slices on a symbolic branch".into())
-    );
+    let vc = generate(&p, &p.specs[0]).unwrap();
+    let predicate = &vc.terms[vc.obligations[0].predicate.0 as usize];
+    let length = &vc.terms[predicate.args[0].0 as usize];
+    assert_eq!(length.op, TermOp::Ite);
 }
 
 #[test]

@@ -461,15 +461,6 @@ func (ss *specSelector) visitLive(n ast.Node) ast.Visitor {
 			ss.inspectPanicPayload(n.Args[0])
 			return nil
 		}
-		if f, sel := calleeFunc(info, n.Fun); isSyncMutexOp(f) && sel != nil {
-			// Preserve nil-check base (e.g., bA in bA.mtx.Lock()) without projecting the mutex field.
-			base := ast.Unparen(sel.X)
-			if inner, ok := base.(*ast.SelectorExpr); ok {
-				base = inner.X
-			}
-			ss.inspect(base)
-			return nil
-		}
 		if t, ok := types.Unalias(info.TypeOf(n.Fun)).(*types.Named); ok && !info.Types[n.Fun].IsType() {
 			if _, ok := t.Underlying().(*types.Signature); ok {
 				ss.err = fmt.Errorf("%s: call through %s is unsupported: function values model equality only", ss.pkg.Fset.PositionFor(n.Pos(), false), t)
@@ -513,7 +504,8 @@ func (ss *specSelector) inspectPanicPayload(expr ast.Expr) {
 			ss.inspectPanicPayload(e.Args[0])
 			return
 		}
-		if isPanicFormatCall(info, e) {
+		f, _ := calleeFunc(info, e.Fun)
+		if isPanicFormatCall(f) {
 			for _, arg := range e.Args {
 				ss.inspectPanicPayload(arg)
 			}
