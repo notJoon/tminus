@@ -85,6 +85,7 @@ impl NameGen {
                 text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '$' | '_' | '.')))
             {
                 if tok.starts_with("$term_")
+                    || tok.starts_with("$bv_")
                     || tok.starts_with("$lit_")
                     || tok.starts_with("$witness.")
                 {
@@ -129,9 +130,11 @@ pub(crate) struct TermEncoder<'a> {
     pub vc: &'a VerificationConditions,
     pub names: NameGen,
     memo: Vec<Option<String>>,
+    pub(crate) bv_memo: HashMap<(TermId, u16), String>,
+    pub(crate) used_bv: HashSet<TermId>,
     uses: Vec<u32>,
     sorts: BTreeSet<String>,
-    decls: Vec<String>,
+    pub(crate) decls: Vec<String>,
     binding_defs: Vec<String>,
     literals: Vec<(String, String)>,
     functions: HashMap<String, (Vec<String>, String)>,
@@ -152,6 +155,8 @@ impl<'a> TermEncoder<'a> {
             vc,
             names: NameGen::from_vc(vc),
             memo: vec![None; vc.terms.len()],
+            bv_memo: HashMap::new(),
+            used_bv: HashSet::new(),
             uses,
             sorts: BTreeSet::new(),
             decls: Vec::new(),
@@ -259,16 +264,17 @@ impl<'a> TermEncoder<'a> {
             TermOp::Or => nary("or", "false", &self.many(&term.args)),
             TermOp::Not => self.app("not", 1, &term.args)?,
             TermOp::Implies => self.app("=>", 2, &term.args)?,
-            TermOp::Eq => self.app("=", 2, &term.args)?,
+            TermOp::Eq => {
+                if let Some(bv_eq) = self.try_encode_bv_cmp(&term.op, &term.args)? {
+                    bv_eq
+                } else {
+                    self.app("=", 2, &term.args)?
+                }
+            }
             TermOp::Select => self.app("select", 2, &term.args)?,
             TermOp::Ite => self.app("ite", 3, &term.args)?,
             TermOp::Store => self.app("store", 3, &term.args)?,
             TermOp::Lt | TermOp::Le => {
-                let expr = self.app(
-                    if term.op == TermOp::Lt { "<" } else { "<=" },
-                    2,
-                    &term.args,
-                )?;
                 for &arg in &term.args {
                     let ty = &self.term_at(arg)?.ty;
                     if !matches!(ty, Ty::MathInt | Ty::Int { .. }) {
@@ -280,7 +286,15 @@ impl<'a> TermEncoder<'a> {
                         );
                     }
                 }
-                expr
+                if let Some(bv_cmp) = self.try_encode_bv_cmp(&term.op, &term.args)? {
+                    bv_cmp
+                } else {
+                    self.app(
+                        if term.op == TermOp::Lt { "<" } else { "<=" },
+                        2,
+                        &term.args,
+                    )?
+                }
             }
 
             TermOp::Neg => wrap_for_type(self.app("-", 1, &term.args)?, &term.ty)?,
@@ -314,7 +328,7 @@ impl<'a> TermEncoder<'a> {
             | TermOp::BitXor
             | TermOp::BitAndNot
             | TermOp::Shl
-            | TermOp::Shr => self.encode_bit_op(term)?,
+            | TermOp::Shr => self.encode_bit_op(id, term)?,
             TermOp::BitNot => self.encode_bit_not(term)?,
 
             TermOp::Apply(name) => {

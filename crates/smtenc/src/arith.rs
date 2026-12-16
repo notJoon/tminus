@@ -136,7 +136,7 @@ impl TermEncoder<'_> {
         Ok(format!("(- {} {v})", format_bigint(&mask)))
     }
 
-    pub(crate) fn encode_bit_op(&self, term: &Term) -> Result<String, EncodeError> {
+    pub(crate) fn encode_bit_op(&mut self, id: TermId, term: &Term) -> Result<String, EncodeError> {
         let special = match term.op {
             TermOp::BitOr => self.shifted_digit_or(term)?,
             TermOp::BitAnd => self.constant_mask(term)?,
@@ -146,11 +146,224 @@ impl TermEncoder<'_> {
         if let Some(expr) = special {
             return Ok(expr);
         }
-        let [a, b] = self.fixed(&term.args)?;
         let Ty::Int { bits, signed } = term.ty else {
             return invalid_vc!("bit operation requires integer");
         };
-        word_bit_op(&term.op, a, b, bits, signed)
+        let bv = self.encode_bv(id, bits)?;
+        self.used_bv.insert(id);
+        let natural = format!("(bv2nat {bv})");
+        if signed {
+            wrap_int(&natural, bits, true)
+        } else {
+            Ok(natural)
+        }
+    }
+
+    fn contains_bit_op(&self, id: TermId, depth: usize) -> bool {
+        if self.used_bv.contains(&id) {
+            return true;
+        }
+        if depth > 16 {
+            return false;
+        }
+        let Ok(term) = self.term_at(id) else {
+            return false;
+        };
+        match term.op {
+            TermOp::Ite => {
+                term.args.len() == 3
+                    && (self.contains_bit_op(term.args[1], depth + 1)
+                        || self.contains_bit_op(term.args[2], depth + 1))
+            }
+            TermOp::Convert => {
+                term.args.len() == 1 && self.contains_bit_op(term.args[0], depth + 1)
+            }
+            _ => false,
+        }
+    }
+
+    /// Encodes `Eq`, `Lt`, or `Le` directly in `BitVec` when comparing two
+    /// same-width fixed-width integers and at least one side involves bitwise
+    /// or shift operations, avoiding nested `int2bv(bv2nat(...))` round-trips.
+    pub(crate) fn try_encode_bv_cmp(
+        &mut self,
+        op: &TermOp,
+        args: &[TermId],
+    ) -> Result<Option<String>, EncodeError> {
+        if args.len() != 2 {
+            return Ok(None);
+        }
+        let (a, b) = (args[0], args[1]);
+        let (ty_a, ty_b) = (self.term_at(a)?.ty.clone(), self.term_at(b)?.ty.clone());
+        let (
+            Ty::Int {
+                bits: bits_a,
+                signed: signed_a,
+            },
+            Ty::Int {
+                bits: bits_b,
+                signed: signed_b,
+            },
+        ) = (ty_a, ty_b)
+        else {
+            return Ok(None);
+        };
+        if bits_a != bits_b || bits_a == 0 || signed_a != signed_b {
+            return Ok(None);
+        }
+        if !self.contains_bit_op(a, 0) && !self.contains_bit_op(b, 0) {
+            return Ok(None);
+        }
+        let bv_a = self.encode_bv(a, bits_a)?;
+        let bv_b = self.encode_bv(b, bits_a)?;
+        let sym = match op {
+            TermOp::Eq => "=",
+            TermOp::Lt if signed_a => "bvslt",
+            TermOp::Lt => "bvult",
+            TermOp::Le if signed_a => "bvsle",
+            TermOp::Le => "bvule",
+            _ => return Ok(None),
+        };
+        Ok(Some(format!("({sym} {bv_a} {bv_b})")))
+    }
+
+    fn encode_bv_shift_count(&mut self, rhs: TermId, target_bits: u16) -> Result<String, EncodeError> {
+        let rhs_ty = self.term_at(rhs)?.ty.clone();
+        match rhs_ty {
+            Ty::Int { bits, signed } if bits > 0 => {
+                let r = self.encode_bv(rhs, bits)?;
+                if bits == target_bits {
+                    let lim = format!("(_ bv{target_bits} {target_bits})");
+                    Ok(format!("(ite (bvuge {r} {lim}) {lim} {r})"))
+                } else if bits < target_bits {
+                    let ext = if signed { "sign_extend" } else { "zero_extend" };
+                    let widened = format!("((_ {ext} {}) {r})", target_bits - bits);
+                    let lim = format!("(_ bv{target_bits} {target_bits})");
+                    Ok(format!("(ite (bvuge {widened} {lim}) {lim} {widened})"))
+                } else {
+                    let lim_wide = format!("(_ bv{target_bits} {bits})");
+                    let lim_narrow = format!("(_ bv{target_bits} {target_bits})");
+                    let low = format!("((_ extract {} 0) {r})", target_bits - 1);
+                    Ok(format!("(ite (bvuge {r} {lim_wide}) {lim_narrow} {low})"))
+                }
+            }
+            _ => {
+                let b = self.encoded(rhs).to_owned();
+                Ok(format!(
+                    "((_ int2bv {target_bits}) (ite (>= {b} {target_bits}) {target_bits} {b}))"
+                ))
+            }
+        }
+    }
+
+    /// Encodes a fixed-width integer term directly as a `(_ BitVec bits)` term,
+    /// staying inside bit-vectors across bitwise/shift/branch/arithmetic nodes
+    /// and converting via `int2bv` only at non-BV leaves.
+    pub(crate) fn encode_bv(&mut self, id: TermId, bits: u16) -> Result<String, EncodeError> {
+        if let Some(cached) = self.bv_memo.get(&(id, bits)) {
+            return Ok(cached.clone());
+        }
+        let term = self.term_at(id)?;
+        let same_width = matches!(term.ty, Ty::Int { bits: w, .. } if w == bits);
+        let expr = match &term.op {
+            TermOp::Int(n) => {
+                let (modulus, _) = int_range(bits)?;
+                let mut v = n % &modulus;
+                if v.sign() == Sign::Minus {
+                    v += &modulus;
+                }
+                format!("(_ bv{v} {bits})")
+            }
+            TermOp::BitNot if same_width => {
+                let a = self.encode_bv(term.args[0], bits)?;
+                format!("(bvnot {a})")
+            }
+            TermOp::BitAnd | TermOp::BitOr | TermOp::BitXor | TermOp::BitAndNot if same_width => {
+                let a = self.encode_bv(term.args[0], bits)?;
+                let b = self.encode_bv(term.args[1], bits)?;
+                match term.op {
+                    TermOp::BitAnd => format!("(bvand {a} {b})"),
+                    TermOp::BitOr => format!("(bvor {a} {b})"),
+                    TermOp::BitXor => format!("(bvxor {a} {b})"),
+                    TermOp::BitAndNot => format!("(bvand {a} (bvnot {b}))"),
+                    _ => unreachable!(),
+                }
+            }
+            TermOp::Shl | TermOp::Shr if same_width => {
+                let Ty::Int { signed, .. } = term.ty else {
+                    unreachable!()
+                };
+                let a = self.encode_bv(term.args[0], bits)?;
+                let b = self.encode_bv_shift_count(term.args[1], bits)?;
+                let sym = match term.op {
+                    TermOp::Shl => "bvshl",
+                    TermOp::Shr if signed => "bvashr",
+                    TermOp::Shr => "bvlshr",
+                    _ => unreachable!(),
+                };
+                format!("({sym} {a} {b})")
+            }
+            TermOp::Ite if same_width && term.args.len() == 3 => {
+                let c = self.encoded(term.args[0]).to_owned();
+                let t = self.encode_bv(term.args[1], bits)?;
+                let e = self.encode_bv(term.args[2], bits)?;
+                format!("(ite {c} {t} {e})")
+            }
+            TermOp::Neg if same_width => {
+                let a = self.encode_bv(term.args[0], bits)?;
+                format!("(bvneg {a})")
+            }
+            TermOp::Add | TermOp::Sub | TermOp::Mul if same_width => {
+                let a = self.encode_bv(term.args[0], bits)?;
+                let b = self.encode_bv(term.args[1], bits)?;
+                let sym = match term.op {
+                    TermOp::Add => "bvadd",
+                    TermOp::Sub => "bvsub",
+                    TermOp::Mul => "bvmul",
+                    _ => unreachable!(),
+                };
+                format!("({sym} {a} {b})")
+            }
+            TermOp::Convert if same_width && term.args.len() == 1 => {
+                let arg = term.args[0];
+                match self.term_at(arg)?.ty {
+                    Ty::Int {
+                        bits: src_bits,
+                        signed: src_signed,
+                    } if src_bits > 0 => {
+                        let a = self.encode_bv(arg, src_bits)?;
+                        if src_bits == bits {
+                            a
+                        } else if src_bits < bits {
+                            let ext = if src_signed {
+                                "sign_extend"
+                            } else {
+                                "zero_extend"
+                            };
+                            format!("((_ {ext} {}) {a})", bits - src_bits)
+                        } else {
+                            format!("((_ extract {} 0) {a})", bits - 1)
+                        }
+                    }
+                    _ => format!("((_ int2bv {bits}) {})", self.encoded(id)),
+                }
+            }
+            _ => format!("((_ int2bv {bits}) {})", self.encoded(id)),
+        };
+
+        let result = if !term.args.is_empty()
+            && !matches!(term.op, TermOp::Int(_))
+            && self.use_count(id) > 1
+        {
+            let name = self.names.fresh(format!("$bv_{}_{bits}", id.0));
+            self.decls
+                .push(format!("(define-fun {name} () (_ BitVec {bits}) {expr})"));
+            name
+        } else {
+            expr
+        };
+        self.bv_memo.insert((id, bits), result.clone());
+        Ok(result)
     }
 
     /// Rewrites disjoint `|` (e.g. `(h << k) | (l >> (w - k))` or range-guarded `(h << k) | (x - base)`) as `+`.
