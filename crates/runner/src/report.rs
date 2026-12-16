@@ -41,7 +41,15 @@ pub struct SpecResult {
     pub elapsed_ms: u128,
     pub check_safety: bool,
     pub obligations: Vec<ReportedObligation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback: Option<PlaybackResult>,
     pub error: Option<BuildError>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct PlaybackResult {
+    pub status: String,
+    pub detail: String,
 }
 
 #[derive(Serialize, Deserialize)]

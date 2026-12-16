@@ -1,4 +1,5 @@
 mod drift;
+mod playback;
 
 use clap::Parser;
 use runner::report::{
@@ -42,6 +43,9 @@ struct Cli {
     /// Write the JSON report to this file
     #[arg(global = true, long, value_name = "FILE")]
     json: Option<PathBuf>,
+    /// Replay SAT Go-harness counterexamples natively via `go test`
+    #[arg(global = true, long)]
+    playback: bool,
     /// Spec files or directories of specs
     #[arg(required = true, value_name = "PATH")]
     paths: Vec<PathBuf>,
@@ -170,6 +174,7 @@ impl Report {
             conditional: false,
             obligations: vec![],
             assumptions: vec![],
+            playback: None,
             error: Some(BuildError {
                 stage: "input".into(),
                 message,
@@ -349,6 +354,9 @@ impl Report {
                 }
                 details.push(detail);
             }
+            if let Some(pb) = &row.playback {
+                details.push(format!("playback ({}): {}", pb.status, pb.detail));
+            }
             if !details.is_empty() {
                 writeln!(md, "\n**{}**\n\n{}", row.id, details.join("\n\n")).unwrap();
             }
@@ -486,6 +494,9 @@ fn main() -> ExitCode {
                     }
                 };
                 let mut row = verify_spec(&program, spec, timeout, cli.raw_model, scan);
+                if cli.playback && mode == LowerMode::Harness && row.verdict == "sat" {
+                    row.playback = Some(playback::run_playback(&path, &program, spec, &row));
+                }
                 if let Some(current) = &hash
                     && let Some(previous) = baseline.get(&row.id)
                     && let Some(old) = &previous.ir_hash
@@ -580,6 +591,7 @@ fn verify_spec(
         elapsed_ms: 0,
         check_safety: spec.check_safety,
         obligations: vec![],
+        playback: None,
         error: None,
     };
     match generate(program, spec) {

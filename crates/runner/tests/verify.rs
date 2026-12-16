@@ -990,3 +990,30 @@ fn safety_scan_reports_each_reachable_failure_and_keeps_unsupported_rows() {
     assert!(!run(&["--only", "Missing"]).status.success());
     fs::remove_file(report).unwrap();
 }
+
+#[test]
+fn go_harness_concrete_playback_reproduces_sat_witnesses() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let report = std::env::temp_dir().join(format!("tminus-playback-{}.json", std::process::id()));
+    let out = Command::new(env!("CARGO_BIN_EXE_tminus"))
+        .current_dir(&root)
+        .args(["test", "testdata/quotient", "--playback", "--json"])
+        .arg(&report)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    let wrong = &row("VerifyWrongQuotient")["playback"];
+    assert_eq!(wrong["status"], "reproduced");
+    assert!(wrong["detail"].as_str().unwrap().contains("tm.Assert: claim is false"));
+    let div = &row("VerifyDivisor")["playback"];
+    assert_eq!(div["status"], "reproduced");
+    assert!(div["detail"].as_str().unwrap().contains("integer divide by zero"));
+    assert!(row("VerifyQuotient").get("playback").is_none());
+    fs::remove_file(report).unwrap();
+}
