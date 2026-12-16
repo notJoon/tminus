@@ -234,8 +234,6 @@ func TestUnsupportedOperationsHavePosition(t *testing.T) {
 		{"string_runtime_min", `s:=""; _ = min(s, "x")`, "unsupported string min:"},
 		{"string_min", `_ = min("a", "b")`, "unsupported string min:"},
 		{"string_fold", `if ("a"+"b") == "ab" { return 1 }`, "unsupported string +:"},
-		{"string_const_chain", `_ = size`, "unsupported string len:"},
-		{"string_len", `return len("x")`, "unsupported string len:"},
 		{"string_index", `s:="x"; return int(s[0])`, "unsupported string index:"},
 		{"string_range", `for range "a" {}`, "unsupported string range:"},
 		{"string_slice", `s:="x"; _ = s[:]`, "unsupported string slice:"},

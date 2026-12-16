@@ -30,8 +30,9 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 	switch op {
 	case ir.OpLen:
 		_, slice := fc.underlying(args[0]).(ir.SliceType)
-		if !slice || fc.underlying(dst) != (ir.IntType{Bits: 64, Signed: true}) {
-			return fmt.Errorf("len requires a slice and int result")
+		_, str := fc.underlying(args[0]).(ir.StringType)
+		if (!slice && !str) || fc.underlying(dst) != (ir.IntType{Bits: 64, Signed: true}) {
+			return fmt.Errorf("len requires a slice or string and int result")
 		}
 	case ir.OpPanicked:
 		if !fc.harness || !isBool(dst) {

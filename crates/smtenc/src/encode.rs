@@ -58,6 +58,11 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
         let names: Vec<_> = enc.literals.iter().map(|(n, _)| n.as_str()).collect();
         writeln!(body, "(assert (distinct {}))", names.join(" ")).unwrap();
     }
+    if enc.functions.contains_key("$str_len") {
+        for (name, hex) in &enc.literals {
+            writeln!(body, "(assert (= ($str_len {name}) {}))", hex.len() / 2).unwrap();
+        }
+    }
     body.push_str(&assertions);
 
     Ok(SmtQuery {

@@ -344,13 +344,10 @@ impl<'a> Executor<'a> {
                 op: Op::Len,
                 args,
                 ty,
-                ..
+                origin,
             } => {
                 let [arg] = args.as_slice() else {
-                    return invalid_ir!("len expects one slice");
-                };
-                let Val::Slice(slice) = self.eval_operand(frame, arg)? else {
-                    return invalid_ir!("len expects a slice");
+                    return invalid_ir!("len expects one argument");
                 };
                 let result_ty = self.program.term_ty(*ty)?;
                 if result_ty
@@ -362,8 +359,35 @@ impl<'a> Executor<'a> {
                 {
                     return invalid_ir!("len requires int result");
                 }
-                let (_, len) = slice.window.offset_and_len();
-                let term = self.terms.int_lit(len.into(), result_ty);
+                let term = match self.eval_operand(frame, arg)? {
+                    Val::Slice(slice) => {
+                        let (_, len) = slice.window.offset_and_len();
+                        self.terms.int_lit(len.into(), result_ty)
+                    }
+                    Val::Scalar(s) if *self.terms.ty(s) == Ty::Str => {
+                        if let TermOp::StringLiteral(hex) = &self.terms.node(s).op {
+                            let byte_len = (hex.len() / 2) as u64;
+                            self.terms.int_lit(byte_len.into(), result_ty)
+                        } else {
+                            let len_term = self.terms.intern(
+                                TermOp::Apply("$str_len".into()),
+                                result_ty.clone(),
+                                [s],
+                            );
+                            let zero = self.terms.int_lit(0.into(), result_ty.clone());
+                            let max64 = self.terms.int_lit(i64::MAX.into(), result_ty);
+                            let non_neg = self.terms.intern(TermOp::Le, Ty::Bool, [zero, len_term]);
+                            let in_range = self.terms.intern(TermOp::Le, Ty::Bool, [len_term, max64]);
+                            let cond = self.terms.and(non_neg, in_range);
+                            self.assumptions.push(crate::Assumption {
+                                term: cond,
+                                origin: frame.to_origin(origin),
+                            });
+                            len_term
+                        }
+                    }
+                    _ => return invalid_ir!("len expects a slice or string"),
+                };
                 self.set_value(frame, *dst, Val::Scalar(term))
             }
             Stmt::Eval {

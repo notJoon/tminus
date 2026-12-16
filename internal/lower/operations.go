@@ -51,8 +51,8 @@ func checkNodeOps(pkg *frontend.TypedPackage, node ast.Node) error {
 		} else if builtin := builtinName(info, n.Fun); builtin != "" && len(n.Args) > 0 {
 			spelling = builtin
 			switch builtin {
-			case "new", "panic", "print", "println":
-				// These consume Go values without inspecting their string content.
+			case "new", "panic", "print", "println", "len":
+				// These consume Go values without inspecting string bytes (len is modeled).
 			case "copy":
 				operands = n.Args[1:]
 			case "append":
