@@ -98,41 +98,45 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 	case *ast.DeferStmt:
 		return fb.lowerDefer(s)
 	case *ast.ReturnStmt:
-		vals, err := fb.exprList(s.Results)
-		if err != nil {
-			return err
-		}
-		if len(fb.defers) == 0 && len(s.Results) == 0 {
-			for _, loc := range fb.results {
-				vals = append(vals, fb.load(s, fb.fn.Locals[loc].Type, ir.Local{Local: loc}))
-			}
-		}
-		for i, v := range vals {
-			vals[i], err = fb.coerceAt(s, v, fb.resultTypes.At(i).Type())
-			if err != nil {
-				return fmt.Errorf("%s: %w", fb.l.pos(s), err)
-			}
-		}
-		if len(fb.defers) > 0 {
-			if fb.epilogue == nil {
-				label := ir.LabelID(fb.fn.Labels)
-				fb.fn.Labels++
-				fb.epilogue = &label
-			}
-			for i, val := range vals {
-				if i == len(fb.results) {
-					fb.results = append(fb.results, fb.addLocalDecl("", fb.fn.Results[i], nil))
-				}
-				fb.emit(ir.Assign{Origin: fb.at(s), Dst: ir.Local{Local: fb.results[i]}, Src: val})
-			}
-			fb.emit(ir.Jump{Origin: fb.at(s), Target: *fb.epilogue})
-			return nil
-		}
-		fb.emit(ir.Return{Origin: fb.at(s), Vals: vals})
-		return nil
+		return fb.lowerReturn(s)
 	default:
 		return fmt.Errorf("%s: unsupported Go statement %T", fb.l.pos(stmt), stmt)
 	}
+}
+
+func (fb *funcBuilder) lowerReturn(s *ast.ReturnStmt) error {
+	vals, err := fb.exprList(s.Results)
+	if err != nil {
+		return err
+	}
+	if len(fb.defers) == 0 && len(s.Results) == 0 {
+		for _, loc := range fb.results {
+			vals = append(vals, fb.load(s, fb.fn.Locals[loc].Type, ir.Local{Local: loc}))
+		}
+	}
+	for i, v := range vals {
+		vals[i], err = fb.coerceAt(s, v, fb.resultTypes.At(i).Type())
+		if err != nil {
+			return fmt.Errorf("%s: %w", fb.l.pos(s), err)
+		}
+	}
+	if len(fb.defers) > 0 {
+		if fb.epilogue == nil {
+			label := ir.LabelID(fb.fn.Labels)
+			fb.fn.Labels++
+			fb.epilogue = &label
+		}
+		for i, val := range vals {
+			if i == len(fb.results) {
+				fb.results = append(fb.results, fb.addLocalDecl("", fb.fn.Results[i], nil))
+			}
+			fb.emit(ir.Assign{Origin: fb.at(s), Dst: ir.Local{Local: fb.results[i]}, Src: val})
+		}
+		fb.emit(ir.Jump{Origin: fb.at(s), Target: *fb.epilogue})
+		return nil
+	}
+	fb.emit(ir.Return{Origin: fb.at(s), Vals: vals})
+	return nil
 }
 
 func (fb *funcBuilder) lowerDefer(s *ast.DeferStmt) error {

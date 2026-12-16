@@ -1,20 +1,16 @@
 mod drift;
 mod playback;
+mod verify;
 
 use clap::Parser;
-use runner::report::{
-    BuildError, IrDrift, ReportedAssumption, ReportedObligation, SpecResult, indexed, md_cell,
-};
-use runner::{Verdict, run_with_model};
-use smtenc::{EncoderConfig, encode};
+use runner::report::{BuildError, IrDrift, ReportedObligation, SpecResult, indexed, md_cell};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use std::{env, fs, io};
-use vcgen::ir::{Expect, Program};
-use vcgen::{ObligationId, ObligationKind, generate};
+use verify::VerificationMode;
 
 #[derive(Parser)]
 #[command(
@@ -165,20 +161,12 @@ impl Report {
     fn input_error(&mut self, id: String, message: String) {
         self.rows.push(SpecResult {
             id,
-            ir_hash: None,
-            ir_drift: None,
-            expect: String::new(),
             verdict: "error".into(),
-            elapsed_ms: 0,
-            check_safety: false,
-            conditional: false,
-            obligations: vec![],
-            assumptions: vec![],
-            playback: None,
             error: Some(BuildError {
                 stage: "input".into(),
                 message,
             }),
+            ..Default::default()
         });
     }
 
@@ -475,6 +463,13 @@ fn main() -> ExitCode {
             } else {
                 None
             };
+            let verification = if scan {
+                VerificationMode::Scan
+            } else if cli.playback && mode == LowerMode::Harness {
+                VerificationMode::Playback(&path)
+            } else {
+                VerificationMode::Check
+            };
             for (index, spec) in program.specs.iter().enumerate() {
                 if cli.only.as_ref().is_some_and(|id| *id != spec.id) {
                     continue;
@@ -493,10 +488,7 @@ fn main() -> ExitCode {
                         continue;
                     }
                 };
-                let mut row = verify_spec(&program, spec, timeout, cli.raw_model, scan);
-                if cli.playback && mode == LowerMode::Harness && row.verdict == "sat" {
-                    row.playback = Some(playback::run_playback(&path, &program, spec, &row));
-                }
+                let mut row = verification.verify(&program, spec, timeout, cli.raw_model);
                 if let Some(current) = &hash
                     && let Some(previous) = baseline.get(&row.id)
                     && let Some(old) = &previous.ir_hash
@@ -569,156 +561,6 @@ fn passes(row: &SpecResult) -> bool {
                 .error
                 .as_ref()
                 .is_some_and(|e| matches!(e.stage.as_str(), "vc" | "encode")))
-}
-
-fn verify_spec(
-    program: &Program,
-    spec: &vcgen::ir::Spec,
-    timeout: Duration,
-    raw_model: bool,
-    scan: bool,
-) -> SpecResult {
-    let start = Instant::now();
-    let expect = expect_label(spec.expect);
-    let mut result = SpecResult {
-        id: spec.id.clone(),
-        ir_hash: None,
-        ir_drift: None,
-        assumptions: vec![],
-        conditional: false,
-        expect: expect.into(),
-        verdict: "error".into(),
-        elapsed_ms: 0,
-        check_safety: spec.check_safety,
-        obligations: vec![],
-        playback: None,
-        error: None,
-    };
-    match generate(program, spec) {
-        Err(e) => {
-            result.error = Some(BuildError {
-                stage: "vc".into(),
-                message: e.to_string(),
-            })
-        }
-        Ok(mut vc) => {
-            for site in vc.call_assumptions.drain(..) {
-                result.assumptions.push(ReportedAssumption {
-                    kind: site.kind.into(),
-                    implementor_limit: site.implementor_limit,
-                    target: match site.target {
-                        vcgen::CallTarget::Contract(id) => {
-                            program.contract_targets[id.0 as usize].clone()
-                        }
-                        vcgen::CallTarget::Named(name) => name,
-                    },
-                    predicate: site.predicate,
-                    location: site.origin.location(&program.files),
-                });
-            }
-            result.conditional = !result.assumptions.is_empty();
-            let cfg = EncoderConfig {
-                check_safety: spec.check_safety,
-            };
-            let mut models = std::collections::BTreeMap::new();
-            let mut included = Vec::new();
-            match encode(&vc, cfg) {
-                Err(e) => {
-                    result.error = Some(BuildError {
-                        stage: "encode".into(),
-                        message: e.to_string(),
-                    })
-                }
-                Ok(mut query) => {
-                    let names = (!raw_model).then_some(program);
-                    let outcome = if scan {
-                        runner::run_safety_scan(&mut query, spec.expect, timeout, names)
-                    } else {
-                        run_with_model(&query, spec.expect, timeout, names)
-                    };
-                    result.verdict = verdict_label(&outcome.verdict);
-                    if let Verdict::Error(reason) = outcome.verdict {
-                        result.error = Some(BuildError {
-                            stage: "solver".into(),
-                            message: reason,
-                        });
-                    } else if let Some(message) = outcome.solver_note {
-                        result.error = Some(BuildError {
-                            stage: "solver".into(),
-                            message,
-                        });
-                    } else if let Some(message) = outcome.witness_error {
-                        result.verdict = "error".into();
-                        result.error = Some(BuildError {
-                            stage: "witness".into(),
-                            message,
-                        });
-                    }
-                    models = outcome.models;
-                    included = outcome.obligations;
-                }
-            }
-            for (i, ob) in vc.obligations.iter().enumerate() {
-                let span = ob.origin.span;
-                let model = models.remove(&ObligationId(i as u32));
-                let predicate = match (&ob.kind, &vc.terms[ob.predicate.0 as usize].op) {
-                    (ObligationKind::Postcondition, vcgen::term::TermOp::Raw(id))
-                        if model.is_some() =>
-                    {
-                        Some(vc.raws[id.0 as usize].text.clone())
-                    }
-                    _ => None,
-                };
-                let report = ReportedObligation {
-                    kind: obligation_kind_label(ob.kind).into(),
-                    path: span
-                        .and_then(|s| program.files.get(s.file.0 as usize))
-                        .map(|f| f.path.clone()),
-                    line: span.map(|s| s.line),
-                    col: span.map(|s| s.col),
-                    spec: ob
-                        .origin
-                        .spec
-                        .as_ref()
-                        .map(|s| format!("{}:{}", s.spec, s.field)),
-                    model,
-                    predicate,
-                    included: included.contains(&ObligationId(i as u32)),
-                };
-                result.obligations.push(report);
-            }
-        }
-    }
-    result.elapsed_ms = start.elapsed().as_millis();
-    result
-}
-
-fn obligation_kind_label(kind: ObligationKind) -> &'static str {
-    match kind {
-        ObligationKind::Trap(trap) => trap.as_str(),
-        ObligationKind::LoopExhaustion => "loop_exhaustion",
-        ObligationKind::Postcondition => "postcondition",
-    }
-}
-
-fn expect_label(e: Expect) -> &'static str {
-    match e {
-        Expect::Sat => "sat",
-        Expect::Unsat => "unsat",
-        Expect::Error => "error",
-        Expect::Vacuous => "vacuous",
-    }
-}
-
-fn verdict_label(v: &Verdict) -> String {
-    match v {
-        Verdict::Sat => "sat".into(),
-        Verdict::Unsat => "unsat".into(),
-        Verdict::Vacuous => "vacuous".into(),
-        Verdict::Timeout => "timeout".into(),
-        Verdict::Unknown(r) => format!("unknown({r})"),
-        Verdict::Error(_) => "error".into(),
-    }
 }
 
 #[cfg(test)]

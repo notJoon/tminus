@@ -9,8 +9,9 @@ use crate::ir::{
     self, ContractId, Func, FuncId, LabelId, Op, Operand, Place, Program, Span, Spec, SpecPath,
     Stmt, TrapKind, Type, TypeId, VERSION, ValueId,
 };
-use crate::state::{Frame, SliceHeader, Storage, Val};
-use crate::term::{FALSE, GO_INT, TRUE, TermId, TermOp, Terms, Ty};
+use crate::slice::SliceHeader;
+use crate::state::{Frame, SsaValue, Storage, Val};
+use crate::term::{FALSE, TRUE, TermId, TermOp, Terms, Ty};
 use crate::value::{CallMode, Choice, CreationContext, IfaceBox};
 use crate::{
     Assumption, CallAssumption, ModelValue, Obligation, ObligationKind, RawBind, RawId, RawSmt,
@@ -238,37 +239,7 @@ impl<'a> Executor<'a> {
                     && *decl_init
                     && let Place::Local { local } = dst
                 {
-                    let decl = func.local(*local)?;
-                    let label = format!("pre_{}", decl.name);
-                    match (&val, self.program.underlying(decl.ty)?) {
-                        (Val::Ptr(ptr), Type::Pointer { elem }) => {
-                            let value = self.deref(*ptr, *elem)?;
-                            let label = if matches!(value, Val::Struct(_)) {
-                                label
-                            } else {
-                                format!("*{label}")
-                            };
-                            self.record_value(
-                                crate::WitnessScope::Reachable,
-                                &label,
-                                "",
-                                active,
-                                *elem,
-                                &value,
-                            )?;
-                        }
-                        (Val::Struct(_) | Val::Iface { .. }, _) => {
-                            self.record_value(
-                                crate::WitnessScope::Reachable,
-                                &label,
-                                "",
-                                active,
-                                decl.ty,
-                                &val,
-                            )?;
-                        }
-                        _ => {}
-                    }
+                    self.record_initial_value(func.local(*local)?, &val, active)?;
                 }
                 let old = self.read_place(frame, dst)?;
                 let val = Val::mux(&mut self.terms, active, &val, &old)?;
@@ -295,213 +266,16 @@ impl<'a> Executor<'a> {
 
             Stmt::Eval {
                 dst,
-                op: Op::Slice,
-                args,
-                ..
-            } => {
-                let [base, lo, hi] = args.as_slice() else {
-                    return invalid_ir!("slice arity");
-                };
-                if active == FALSE {
-                    let nil = self.zero_val(func.value_ty(*dst)?)?;
-                    return self.set_value(frame, *dst, nil);
-                }
-                let lo = self.slice_bound(frame, lo)?;
-                let hi = self.slice_bound(frame, hi)?;
-                let (backing, offset, cap) = match self.eval_operand(frame, base)? {
-                    Val::Slice(parent) => (parent.backing, parent.offset, parent.cap),
-                    _ => {
-                        let (id, ty) = self.pointer(frame, base)?;
-                        let Type::Array { len, .. } = self.program.underlying(ty)? else {
-                            return invalid_ir!("array slice base");
-                        };
-                        if let (TermOp::Int(start), TermOp::Int(end)) =
-                            (&self.terms.node(lo).op, &self.terms.node(hi).op)
-                            && (start < &BigInt::ZERO || start > end || end > &BigInt::from(*len))
-                        {
-                            return invalid_ir!("invalid constant array slice bounds");
-                        }
-                        (
-                            self.object_candidates(id, ty)?,
-                            self.terms.int_lit(0.into(), GO_INT),
-                            self.terms.int_lit((*len).into(), GO_INT),
-                        )
-                    }
-                };
-                // Bounds are checked by the preceding traps. Preserve the backing beyond hi.
-                let slice = SliceHeader {
-                    backing,
-                    offset: self.terms.fold_op(TermOp::Add, GO_INT, vec![offset, lo]),
-                    len: self.terms.fold_op(TermOp::Sub, GO_INT, vec![hi, lo]),
-                    cap: self.terms.fold_op(TermOp::Sub, GO_INT, vec![cap, lo]),
-                };
-                self.set_value(frame, *dst, Val::Slice(slice))
-            }
-            Stmt::Eval {
-                dst,
-                op: op @ (Op::Len | Op::Cap),
+                op,
                 args,
                 ty,
                 origin,
             } => {
-                let [arg] = args.as_slice() else {
-                    return invalid_ir!("{op:?} expects one argument");
-                };
-                let result_ty = self.program.term_ty(*ty)?;
-                if result_ty != GO_INT || *ty != func.value_ty(*dst)? {
+                if matches!(op, Op::Len | Op::Cap) && *ty != func.value_ty(*dst)? {
                     return invalid_ir!("{op:?} requires int result");
                 }
-                let term = match self.eval_operand(frame, arg)? {
-                    Val::Slice(slice) => {
-                        if *op == Op::Cap {
-                            slice.cap
-                        } else {
-                            slice.len
-                        }
-                    }
-                    Val::Scalar(s) if *op == Op::Len && *self.terms.ty(s) == Ty::Str => {
-                        if let TermOp::StringLiteral(hex) = &self.terms.node(s).op {
-                            let byte_len = (hex.len() / 2) as u64;
-                            self.terms.int_lit(byte_len.into(), result_ty)
-                        } else {
-                            let len_term = self.terms.intern(
-                                TermOp::Apply("$str_len".into()),
-                                result_ty.clone(),
-                                [s],
-                            );
-                            let zero = self.terms.int_lit(0.into(), result_ty.clone());
-                            let max64 = self.terms.int_lit(i64::MAX.into(), result_ty);
-                            let non_neg = self.terms.intern(TermOp::Le, Ty::Bool, [zero, len_term]);
-                            let in_range =
-                                self.terms.intern(TermOp::Le, Ty::Bool, [len_term, max64]);
-                            let empty = self.terms.intern(
-                                TermOp::StringLiteral(String::new()),
-                                Ty::Str,
-                                [],
-                            );
-                            let is_empty = self.terms.eq(s, empty);
-                            let zero_len = self.terms.eq(len_term, zero);
-                            let consistent = self.terms.eq(is_empty, zero_len);
-                            let in_range = self.terms.and(non_neg, in_range);
-                            let cond = self.terms.and(in_range, consistent);
-                            self.assumptions.push(crate::Assumption {
-                                term: cond,
-                                origin: frame.to_origin(origin),
-                            });
-                            len_term
-                        }
-                    }
-                    _ => return invalid_ir!("invalid {op:?} operand"),
-                };
-                self.set_value(frame, *dst, Val::Scalar(term))
-            }
-            Stmt::Eval {
-                dst,
-                op: Op::Panicked,
-                ..
-            } => {
-                if frame.func != self.spec.harness {
-                    return invalid_ir!("panicked outside harness");
-                }
-                self.set_value(frame, *dst, Val::Scalar(self.explicit_panic))
-            }
-            Stmt::Eval {
-                dst,
-                op: op @ (Op::TypeIs | Op::TypeAssert),
-                args,
-                ty,
-                origin,
-            } => {
-                let [receiver] = args.as_slice() else {
-                    return invalid_ir!("type assertion arity");
-                };
-                let Val::Iface { tag, payload } = self.eval_operand(frame, receiver)? else {
-                    return invalid_ir!("expected interface");
-                };
-                self.record_implementors(*ty, &frame.to_origin(origin))?;
-                let matches = self.tag_matches(tag, *ty)?;
-                let value = if *op == Op::TypeIs {
-                    Val::Scalar(matches)
-                } else {
-                    let zero = self.zero_val(*ty)?;
-                    if matches == FALSE {
-                        zero
-                    } else {
-                        let val = if matches!(zero, Val::Iface { .. }) {
-                            Val::Iface { tag, payload }
-                        } else {
-                            self.unbox(payload, *ty)?
-                        };
-                        Val::mux(&mut self.terms, matches, &val, &zero)?
-                    }
-                };
+                let value = self.eval(frame, *op, args, *ty, origin, active)?;
                 self.set_value(frame, *dst, value)
-            }
-            Stmt::Eval {
-                dst,
-                op: Op::Convert,
-                args,
-                ty,
-                origin,
-            } if matches!(self.program.underlying(*ty)?, Type::Interface { .. }) => {
-                let [arg] = args.as_slice() else {
-                    return invalid_ir!(
-                        "{}: interface convert expects one operand, got {}",
-                        frame.to_origin(origin).location(&self.program.files),
-                        args.len()
-                    );
-                };
-                let value = match self.eval_operand(frame, arg)? {
-                    val @ Val::Iface { .. } => val,
-                    val => {
-                        let source = self.operand_type(frame, arg)?;
-                        self.boxes.push(IfaceBox {
-                            values: HashMap::from([(source, val)]),
-                            creation: None,
-                            witness: None,
-                        });
-                        Val::Iface {
-                            tag: self.terms.math_int(source.0 + 1),
-                            payload: self.terms.math_int(self.boxes.len()),
-                        }
-                    }
-                };
-                self.set_value(frame, *dst, value)
-            }
-            Stmt::Eval {
-                dst, op, args, ty, ..
-            } => {
-                let res_ty = self.program.term_ty(*ty)?;
-                let term_args = args
-                    .iter()
-                    .map(|arg| self.eval_scalar(frame, arg))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let tid = if matches!(op, Op::Eq | Op::Ne)
-                    && term_args.len() == 2
-                    && matches!(self.terms.ty(term_args[0]), Ty::Array { .. })
-                {
-                    let id = self.operand_type(frame, &args[0])?;
-                    let Type::Array { len, .. } = self.program.underlying(id)? else {
-                        return invalid_ir!("array comparison");
-                    };
-                    // SMT arrays are total. Go equality only compares in-bounds elements.
-                    let mut equal = TRUE;
-                    for i in 0..*len {
-                        let idx = self.terms.math_int(i);
-                        let a = self.terms.select(term_args[0], idx)?;
-                        let b = self.terms.select(term_args[1], idx)?;
-                        let same = self.terms.eq(a, b);
-                        equal = self.terms.and(equal, same);
-                    }
-                    if *op == Op::Eq {
-                        equal
-                    } else {
-                        self.terms.not(equal)
-                    }
-                } else {
-                    self.terms.eval_op(*op, res_ty, term_args)?
-                };
-                self.set_value(frame, *dst, Val::Scalar(tid))
             }
 
             Stmt::Call {
@@ -529,25 +303,7 @@ impl<'a> Executor<'a> {
                 };
                 let val = self.choose_val(id, choice, &ctx)?;
                 if let Some(name) = input {
-                    let scope = crate::WitnessScope::Input;
-                    self.record_value(scope, &format!("input {name}"), "", active, id, &val)?;
-                    if let (Val::Ptr(ptr), Type::Pointer { elem }) =
-                        (&val, self.program.underlying(id)?)
-                    {
-                        let data = self.deref(*ptr, *elem)?;
-                        let zero = self.terms.math_int(0);
-                        let nil = self.terms.eq(*ptr, zero);
-                        let nonnil = self.terms.not(nil);
-                        let guard = self.terms.and(active, nonnil);
-                        self.record_value(
-                            scope,
-                            &format!("*input {name}"),
-                            "",
-                            guard,
-                            *elem,
-                            &data,
-                        )?;
-                    }
+                    self.record_input(name, id, &val, active)?;
                 }
                 self.set_value(frame, *dst, val)
             }
@@ -771,7 +527,11 @@ impl<'a> Executor<'a> {
         }
     }
 
-    fn pointer(&mut self, frame: &Frame, ptr: &Operand) -> Result<(TermId, TypeId), VcError> {
+    pub(crate) fn pointer(
+        &mut self,
+        frame: &Frame,
+        ptr: &Operand,
+    ) -> Result<(TermId, TypeId), VcError> {
         let Type::Pointer { elem } = self.program.ty(self.operand_type(frame, ptr)?)? else {
             return invalid_ir!("deref requires pointer");
         };
@@ -782,7 +542,7 @@ impl<'a> Executor<'a> {
     }
 
     /// Resolves a concrete or symbolic pointer ID into matching `(object_index, guard)` pairs.
-    fn object_candidates(
+    pub(crate) fn object_candidates(
         &mut self,
         id: TermId,
         ty: TypeId,
@@ -862,10 +622,7 @@ impl<'a> Executor<'a> {
             return invalid_ir!("expected slice value");
         };
         let idx = self.slice_bound(frame, index)?;
-        let physical = self
-            .terms
-            .fold_op(TermOp::Add, Ty::MathInt, vec![header.offset, idx]);
-        Ok((header, *elem, physical))
+        Ok((header, *elem, idx))
     }
 
     fn read_place(&mut self, frame: &Frame, place: &Place) -> Result<Val, VcError> {
@@ -886,14 +643,12 @@ impl<'a> Executor<'a> {
             }
             Place::SliceIndex { slice, index } => {
                 let (header, elem, idx) = self.slice_index(frame, slice, index)?;
-                let Val::Scalar(mut value) = self.zero_val(elem)? else {
+                let Val::Scalar(zero) = self.zero_val(elem)? else {
                     return unsupported!("non-scalar slice element");
                 };
-                for (id, selected) in header.backing {
-                    let v = self.terms.select(self.storage.backing_array(id)?, idx)?;
-                    value = self.terms.ite(selected, v, value);
-                }
-                Ok(Val::Scalar(value))
+                header
+                    .read(&mut self.terms, &self.storage, idx, zero)
+                    .map(Val::Scalar)
             }
             Place::Index { base, index } => {
                 let Val::Array(arr) = self.read_place(frame, base)? else {
@@ -932,12 +687,7 @@ impl<'a> Executor<'a> {
                 let Val::Scalar(value) = val else {
                     return unsupported!("non-scalar slice element");
                 };
-                for (id, selected) in header.backing {
-                    let old = self.storage.backing_array(id)?;
-                    let updated = self.terms.store(old, idx, value)?;
-                    *self.storage.value_mut(id)? =
-                        Val::Array(self.terms.ite(selected, updated, old));
-                }
+                header.write(&mut self.terms, &mut self.storage, idx, value)?;
             }
             Place::Index { base, index } => {
                 let Val::Array(arr) = self.read_place(frame, base)? else {
@@ -957,14 +707,7 @@ impl<'a> Executor<'a> {
 
     pub(crate) fn eval_operand(&mut self, frame: &Frame, op: &Operand) -> Result<Val, VcError> {
         match op {
-            Operand::Value { id } => frame
-                .values
-                .get(id.0 as usize)
-                .and_then(Option::as_ref)
-                .cloned()
-                .ok_or_else(|| {
-                    VcError::InvalidIr(format!("ValueId {} used before definition", id.0))
-                }),
+            Operand::Value { id } => Ok(frame.value(*id)?.load()),
             Operand::Const { ty, .. }
                 if matches!(
                     self.program.underlying(*ty)?,
@@ -1032,27 +775,19 @@ impl<'a> Executor<'a> {
         dst: ValueId,
         val: Val,
     ) -> Result<(), VcError> {
-        if frame.func == self.spec.harness
-            && let Val::Slice(slice) = &val
-        {
-            let ty = self.operand_type(frame, &Operand::Value { id: dst })?;
-            let Type::Slice { elem } = self.program.underlying(ty)? else {
-                return invalid_ir!("slice has non-slice SSA type");
-            };
-            let mut backing = self.empty_slice_array(*elem)?;
-            for &(index, selected) in &slice.backing {
-                let array = self.storage.backing_array(index)?;
-                backing = self.terms.ite(selected, array, backing);
+        let value = match val {
+            Val::Slice(slice) if frame.func == self.spec.harness => {
+                let ty = self.program.func(frame.func)?.value_ty(dst)?;
+                let Type::Slice { elem } = self.program.underlying(ty)? else {
+                    return invalid_ir!("slice has non-slice SSA type");
+                };
+                let empty = self.empty_slice_array(*elem)?;
+                let backing = slice.snapshot(&mut self.terms, &self.storage, empty)?;
+                SsaValue::CapturedSlice(slice, backing)
             }
-            frame.slice_backings.insert(dst, backing);
-        }
-        let slot = at_mut(&mut frame.values, dst.0, "ValueId")?;
-        if slot.is_some() {
-            return invalid_ir!("ValueId {} defined more than once", dst.0);
-        }
-        *slot = Some(val);
-        frame.defined_values.push(dst);
-        Ok(())
+            value => SsaValue::Live(value),
+        };
+        frame.define(dst, value)
     }
 }
 

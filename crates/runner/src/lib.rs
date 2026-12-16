@@ -217,7 +217,7 @@ fn solve_with_model(
         match solver
             .get_model()
             .ok_or_else(|| format!("spec {}: Z3 returned sat without a model", query.spec))
-            .and_then(|model| extract_witnesses(query, &model, program))
+            .and_then(|model| model::extract_witnesses(query, &model, program))
         {
             Ok(complete) => models = complete,
             Err(reason) => witness_error = Some(reason),
@@ -290,95 +290,6 @@ pub fn run_safety_scan(
 
 fn logic(query: &SmtQuery) -> Option<&str> {
     Some(query.logic.as_str()).filter(|l| !l.is_empty())
-}
-
-fn extract_witnesses(
-    query: &SmtQuery,
-    model: &z3::Model,
-    program: Option<&vcgen::ir::Program>,
-) -> Result<BTreeMap<ObligationId, BTreeMap<String, String>>, String> {
-    let mut models = BTreeMap::new();
-    let declarations: BTreeMap<_, _> = model
-        .iter()
-        .filter(|d| d.arity() == 0)
-        .map(|d| (d.name(), d))
-        .collect();
-    let eval = |i: usize| {
-        let name = query
-            .probes
-            .get(i)
-            .ok_or_else(|| format!("spec {}: unknown probe {i}", query.spec))?;
-        declarations
-            .get(name)
-            .and_then(|d| model.get_const_interp(&d.apply(&[])))
-            .ok_or_else(|| format!("spec {}: missing model declaration {name}", query.spec))
-    };
-    let boolean = |i| {
-        eval(i)?.as_bool().and_then(|b| b.as_bool()).ok_or_else(|| {
-            format!(
-                "spec {}: model did not determine an obligation or call guard",
-                query.spec
-            )
-        })
-    };
-    let printer = program.map(|p| model::Printer::new(p, model, query));
-    for w in &query.witnesses {
-        if boolean(w.holds)? {
-            continue;
-        }
-        let mut values = BTreeMap::new();
-        for value in &w.values {
-            if let Some(g) = value.guard
-                && !boolean(g)?
-            {
-                continue;
-            }
-            let ast = eval(value.probe)?;
-            let rendered = match (&printer, value.ty, &value.slice) {
-                (Some(printer), Some(ty), Some(slice)) => {
-                    if boolean(slice.non_nil)? {
-                        let len = eval(slice.len)?
-                            .as_int()
-                            .and_then(|i| i.as_u64())
-                            .ok_or("invalid model slice length")?;
-                        printer.slice(ty, len, &ast)?
-                    } else {
-                        "nil".into()
-                    }
-                }
-                (Some(printer), Some(ty), None) => {
-                    printer.value(ty, &ast, value.guard.is_some())?
-                }
-                _ => ast.to_string(),
-            };
-            values.insert(value.name.clone(), rendered);
-        }
-        if printer.is_some() {
-            for witness in &w.values {
-                let Some((name, call)) = witness.name.split_once(" (type tag)") else {
-                    continue;
-                };
-                let key = format!("{name}{call}");
-                let payload_key = format!("{name} (payload){call}");
-                if let Some(mut rendered) = values.remove(&witness.name) {
-                    if rendered.ends_with("(…)")
-                        && let Some(payload) = values.remove(&payload_key)
-                    {
-                        rendered = rendered.replace("(…)", &format!("({payload})"));
-                    }
-                    values.insert(key, rendered);
-                }
-            }
-        }
-        models.insert(w.obligation, values);
-    }
-    if models.is_empty() {
-        return Err(format!(
-            "spec {}: sat model has no failing obligation",
-            query.spec
-        ));
-    }
-    Ok(models)
 }
 
 #[cfg(test)]

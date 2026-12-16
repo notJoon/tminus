@@ -1,10 +1,11 @@
-use runner::report::{PlaybackResult, SpecResult};
+use runner::report::PlaybackResult;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use vcgen::ir::{Program, Spec, Type};
+use vcgen::ir::{LocalDecl, Program, Spec, TrapKind, Type};
+use vcgen::{Obligation, ObligationKind};
 
 struct TempFileGuard(PathBuf);
 
@@ -21,54 +22,42 @@ impl Drop for TempFileGuard {
     }
 }
 
-/// Replays the first SAT witness of a Go harness natively via `go test` to
-/// distinguish real Go reproductions from model-only counterexamples.
-pub fn run_playback(
-    pkg_dir: &Path,
-    program: &Program,
-    spec: &Spec,
-    row: &SpecResult,
-) -> PlaybackResult {
-    if row.conditional {
-        return PlaybackResult {
-            status: "skipped".into(),
-            detail: "harness depends on abstract/external assumptions".into(),
-        };
-    }
-    let Some((ob, model)) = row
-        .obligations
-        .iter()
-        .find_map(|ob| Some((ob, ob.model.as_ref()?)))
-    else {
-        return PlaybackResult {
-            status: "skipped".into(),
-            detail: "no counterexample model available".into(),
-        };
-    };
-    if ob.kind == "loop_exhaustion" {
-        return PlaybackResult {
-            status: "skipped".into(),
-            detail: "verification loop bound exceeded".into(),
-        };
-    }
-    let Some(func) = program.funcs.get(spec.harness.0 as usize) else {
-        return PlaybackResult {
-            status: "skipped".into(),
-            detail: "missing harness function in IR".into(),
-        };
-    };
-    let args = match build_go_args(program, func, model) {
-        Ok(args) => args,
-        Err(reason) => {
-            return PlaybackResult {
-                status: "skipped".into(),
-                detail: reason,
-            };
+/// Everything native replay needs after the solver and IR have been released.
+pub struct Replay {
+    call: String,
+    panic_site: Option<(PathBuf, u32)>,
+}
+
+impl Replay {
+    pub fn prepare(
+        program: &Program,
+        spec: &Spec,
+        ob: &Obligation,
+        model: &BTreeMap<String, String>,
+    ) -> Result<Self, String> {
+        if ob.kind == ObligationKind::LoopExhaustion {
+            return Err("verification loop bound exceeded".into());
         }
-    };
-    let pkg_name = match detect_package_name(pkg_dir) {
-        Some(name) => name,
-        None => {
+        let func = program
+            .funcs
+            .get(spec.harness.0 as usize)
+            .ok_or("missing harness function in IR")?;
+        let args = build_go_args(program, func, model)?;
+        let panic_site = match (ob.kind, ob.origin.span) {
+            (ObligationKind::Trap(TrapKind::Panic), Some(span)) => program
+                .files
+                .get(span.file.0 as usize)
+                .map(|file| (PathBuf::from(&file.path), span.line)),
+            _ => None,
+        };
+        Ok(Self {
+            call: format!("{}({})", spec.id, args.join(", ")),
+            panic_site,
+        })
+    }
+
+    fn run(&self, pkg_dir: &Path) -> PlaybackResult {
+        let Some(pkg_name) = detect_package_name(pkg_dir) else {
             return PlaybackResult {
                 status: "error".into(),
                 detail: format!(
@@ -76,64 +65,71 @@ pub fn run_playback(
                     pkg_dir.display()
                 ),
             };
-        }
-    };
-
-    let call_expr = format!("{}({})", spec.id, args.join(", "));
-    let output = match run_test(pkg_dir, &pkg_name, &call_expr) {
-        Ok(out) => out,
-        Err(err) => {
-            return PlaybackResult {
+        };
+        match run_test(pkg_dir, &pkg_name, &self.call) {
+            Ok(output) => {
+                let combined = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                self.classify(output.status.success(), &combined)
+            }
+            Err(err) => PlaybackResult {
                 status: "error".into(),
                 detail: format!("run playback test: {err}"),
+            },
+        }
+    }
+
+    fn classify(&self, success: bool, output: &str) -> PlaybackResult {
+        let call = &self.call;
+        let marker = |prefix: &str| {
+            output
+                .lines()
+                .find_map(|line| line.split_once(prefix).map(|(_, msg)| msg.trim()))
+        };
+        if let Some(msg) = marker("PLAYBACK_PANIC:") {
+            if let Some((file, line)) = marker("PLAYBACK_ASSUME: ").and_then(|s| s.rsplit_once(':'))
+                && !self.panic_site.as_ref().is_some_and(|(path, expected)| {
+                    Path::new(file).ends_with(path) && line.parse::<u32>().ok() == Some(*expected)
+                })
+            {
+                return PlaybackResult {
+                    status: "spurious".into(),
+                    detail: format!("{call} violated tm.Assume ({msg})"),
+                };
+            }
+            return PlaybackResult {
+                status: "reproduced".into(),
+                detail: format!("{call} -> {msg}"),
             };
         }
-    };
-
-    let combined = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    if let Some(line) = combined.lines().find(|l| l.contains("PLAYBACK_PANIC:")) {
-        let msg = line
-            .split_once("PLAYBACK_PANIC:")
-            .map_or(line.trim(), |(_, rhs)| rhs.trim());
-        if let Some(site) = combined
-            .lines()
-            .find_map(|l| l.split_once("PLAYBACK_ASSUME: "))
-            && let Some((file, line)) = site.1.rsplit_once(':')
-            && !(ob.kind == "no_panic"
-                && ob.line == line.parse().ok()
-                && ob
-                    .path
-                    .as_ref()
-                    .is_some_and(|path| Path::new(file).ends_with(path)))
-        {
+        if success {
             return PlaybackResult {
                 status: "spurious".into(),
-                detail: format!("{call_expr} violated tm.Assume ({msg})"),
+                detail: format!("{call} passed natively without panicking"),
             };
         }
-        return PlaybackResult {
-            status: "reproduced".into(),
-            detail: format!("{call_expr} -> {msg}"),
-        };
+        let first_err = output
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("go test failed");
+        PlaybackResult {
+            status: "error".into(),
+            detail: format!("{call}: {first_err}"),
+        }
     }
-    if output.status.success() {
-        return PlaybackResult {
-            status: "spurious".into(),
-            detail: format!("{call_expr} passed natively without panicking"),
-        };
-    }
-    let first_err = combined
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("go test failed")
-        .trim();
-    PlaybackResult {
-        status: "error".into(),
-        detail: format!("{call_expr}: {first_err}"),
+}
+
+pub fn run_playback(pkg_dir: &Path, plan: Result<Replay, String>) -> PlaybackResult {
+    match plan {
+        Ok(replay) => replay.run(pkg_dir),
+        Err(detail) => PlaybackResult {
+            status: "skipped".into(),
+            detail,
+        },
     }
 }
 
@@ -151,8 +147,22 @@ fn run_test(pkg_dir: &Path, pkg_name: &str, call: &str) -> io::Result<std::proce
         }
     };
     let name = format!("TestTminusPlayback_{id}");
-    write!(
-        file,
+    file.write_all(test_source(pkg_name, &name, call).as_bytes())?;
+    drop(file);
+    let (config, overlay) =
+        TempFileGuard::create(pkg_dir.join(format!("_tminus_playback_{id}.json")))?;
+    let test = format!("z_tminus_playback_{id}_test.go");
+    serde_json::to_writer(config, &serde_json::json!({"Replace": {test: source.0}}))?;
+    Command::new("go")
+        .current_dir(pkg_dir)
+        .args(["test", "-overlay"])
+        .arg(&overlay.0)
+        .args(["-count=1", "-run", &format!("^{name}$"), "."])
+        .output()
+}
+
+fn test_source(pkg_name: &str, name: &str, call: &str) -> String {
+    format!(
         r#"package {pkg_name}
 
 import (
@@ -180,18 +190,7 @@ func {name}(t *testing.T) {{
     {call}
 }}
 "#
-    )?;
-    drop(file);
-    let (config, overlay) =
-        TempFileGuard::create(pkg_dir.join(format!("_tminus_playback_{id}.json")))?;
-    let test = format!("z_tminus_playback_{id}_test.go");
-    serde_json::to_writer(config, &serde_json::json!({"Replace": {test: source.0}}))?;
-    Command::new("go")
-        .current_dir(pkg_dir)
-        .args(["test", "-overlay"])
-        .arg(&overlay.0)
-        .args(["-count=1", "-run", &format!("^{name}$"), "."])
-        .output()
+    )
 }
 
 fn build_go_args(
@@ -199,74 +198,50 @@ fn build_go_args(
     func: &vcgen::ir::Func,
     model: &BTreeMap<String, String>,
 ) -> Result<Vec<String>, String> {
-    let param_locals: Vec<vcgen::ir::LocalId> = if !func.params.is_empty() {
-        func.params.clone()
-    } else {
-        func.locals
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, local)| {
-                if !local.name.is_empty() && model.contains_key(&format!("input {}", local.name)) {
-                    Some(vcgen::ir::LocalId(idx as u32))
-                } else {
-                    None
-                }
-            })
-            .collect()
-    };
-    let mut args = Vec::with_capacity(param_locals.len());
-    for param_id in param_locals {
-        let local = func
-            .locals
-            .get(param_id.0 as usize)
-            .ok_or_else(|| "parameter local out of range".to_owned())?;
+    let argument = |local: &LocalDecl| {
         let raw = model
             .get(&format!("input {}", local.name))
             .or_else(|| model.get(&local.name))
             .ok_or_else(|| format!("missing witness value for parameter {}", local.name))?;
-        let base = resolve_underlying(program, local.ty)
-            .ok_or_else(|| format!("parameter {} type out of range", local.name))?;
-        match base {
-            Type::Int { .. } => {
-                let cleaned = normalize_int_literal(raw)?;
-                args.push(cleaned);
-            }
-            Type::Bool => {
-                if raw == "true" || raw == "false" {
-                    args.push(raw.clone());
-                } else {
-                    return Err(format!("non-boolean witness {raw:?} for {}", local.name));
-                }
-            }
-            Type::String => {
-                if raw.starts_with('"') && raw.ends_with('"') {
-                    args.push(raw.clone());
-                } else {
-                    return Err(format!(
-                        "symbolic string witness {raw:?} for {}",
-                        local.name
-                    ));
-                }
-            }
-            other => {
-                return Err(format!(
-                    "unsupported playback parameter {} ({other:?})",
-                    local.name
-                ));
-            }
+        let ty = program
+            .underlying(local.ty)
+            .map_err(|_| format!("parameter {} type out of range", local.name))?;
+        match ty {
+            Type::Int { .. } => normalize_int_literal(raw),
+            Type::Bool if raw == "true" || raw == "false" => Ok(raw.clone()),
+            Type::Bool => Err(format!("non-boolean witness {raw:?} for {}", local.name)),
+            Type::String if raw.starts_with('"') && raw.ends_with('"') => Ok(raw.clone()),
+            Type::String => Err(format!(
+                "symbolic string witness {raw:?} for {}",
+                local.name
+            )),
+            other => Err(format!(
+                "unsupported playback parameter {} ({other:?})",
+                local.name
+            )),
         }
+    };
+    if func.params.is_empty() {
+        // Go harness parameters are lowered to input choices in local declaration order.
+        return func
+            .locals
+            .iter()
+            .filter(|local| {
+                !local.name.is_empty() && model.contains_key(&format!("input {}", local.name))
+            })
+            .map(argument)
+            .collect();
     }
-    Ok(args)
-}
-
-fn resolve_underlying(program: &Program, mut id: vcgen::ir::TypeId) -> Option<&Type> {
-    for _ in 0..32 {
-        match program.types.get(id.0 as usize)? {
-            Type::Named { underlying, .. } => id = *underlying,
-            other => return Some(other),
-        }
-    }
-    None
+    func.params
+        .iter()
+        .map(|id| {
+            let local = func
+                .locals
+                .get(id.0 as usize)
+                .ok_or("parameter local out of range")?;
+            argument(local)
+        })
+        .collect()
 }
 
 fn normalize_int_literal(raw: &str) -> Result<String, String> {
@@ -303,4 +278,32 @@ fn detect_package_name(pkg_dir: &Path) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assumption_site_distinguishes_a_helper_panic_from_a_harness_premise() {
+        let replay = Replay {
+            call: "Verify()".into(),
+            panic_site: Some(("sample.go".into(), 7)),
+        };
+        let log = |site: &str| {
+            format!("PLAYBACK_ASSUME: {site}\nPLAYBACK_PANIC: tm.Assume: premise is false")
+        };
+        assert_eq!(
+            replay.classify(false, &log("/tmp/sample.go:7")).status,
+            "reproduced"
+        );
+        assert_eq!(
+            replay.classify(false, &log("/tmp/sample.go:8")).status,
+            "spurious"
+        );
+        assert_eq!(
+            replay.classify(false, &log("/tmp/other.go:7")).status,
+            "spurious"
+        );
+    }
 }

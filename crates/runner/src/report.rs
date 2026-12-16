@@ -25,7 +25,7 @@ pub fn md_cell(text: &str) -> String {
         .replace('\n', "<br>")
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct SpecResult {
     #[serde(default)]
     pub assumptions: Vec<ReportedAssumption>,

@@ -10,6 +10,8 @@ use vcgen::{AssumptionId, ObligationId, ObligationKind, RawId, VerificationCondi
 use crate::arith::{encode_int_literal, wrap_for_type};
 use crate::{EncodeError, EncoderConfig, SmtQuery};
 
+pub const STRING_LEN: &str = "$str_len";
+
 macro_rules! invalid_vc {
     ($($tt:tt)*) => {
         Err($crate::EncodeError::InvalidVc(format!($($tt)*)))
@@ -58,9 +60,9 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
         let names: Vec<_> = enc.literals.iter().map(|(n, _)| n.as_str()).collect();
         writeln!(body, "(assert (distinct {}))", names.join(" ")).unwrap();
     }
-    if enc.functions.contains_key("$str_len") {
+    if enc.functions.contains_key(STRING_LEN) {
         for (name, hex) in &enc.literals {
-            writeln!(body, "(assert (= ($str_len {name}) {}))", hex.len() / 2).unwrap();
+            writeln!(body, "(assert (= ({STRING_LEN} {name}) {}))", hex.len() / 2).unwrap();
         }
     }
     body.push_str(&assertions);
@@ -339,39 +341,8 @@ impl<'a> TermEncoder<'a> {
             | TermOp::Shr => self.encode_bit_op(id, term)?,
             TermOp::BitNot => self.encode_bit_not(term)?,
 
-            TermOp::Apply(name) => {
-                if !is_valid_smt_ident(name) {
-                    return Err(EncodeError::InvalidBindingName(name.clone()));
-                }
-                let domain = term
-                    .args
-                    .iter()
-                    .map(|&a| self.sort_of(&self.term_at(a)?.ty))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let sig = (domain, self.sort_of(&term.ty)?);
-                match self.functions.get(name) {
-                    Some(prev) if prev != &sig => {
-                        return invalid_vc!(
-                            "term {}: conflicting signature for {name}: {prev:?} and {sig:?}",
-                            id.0
-                        );
-                    }
-                    Some(_) => {}
-                    None => {
-                        self.decls.push(format!(
-                            "(declare-fun {name} ({}) {})",
-                            sig.0.join(" "),
-                            sig.1
-                        ));
-                        self.functions.insert(name.clone(), sig);
-                    }
-                }
-                if term.args.is_empty() {
-                    name.clone()
-                } else {
-                    format!("({name} {})", self.many(&term.args).join(" "))
-                }
-            }
+            TermOp::StringLen => self.encode_application(STRING_LEN, id, term)?,
+            TermOp::Apply(name) => self.encode_application(name, id, term)?,
             TermOp::Raw(raw_id) => self.encode_raw(*raw_id, &term.args)?,
         };
 
@@ -389,6 +360,45 @@ impl<'a> TermEncoder<'a> {
         };
         self.memo[id.0 as usize] = Some(expr);
         Ok(())
+    }
+
+    fn encode_application(
+        &mut self,
+        name: &str,
+        id: TermId,
+        term: &Term,
+    ) -> Result<String, EncodeError> {
+        if !is_valid_smt_ident(name) {
+            return Err(EncodeError::InvalidBindingName(name.to_owned()));
+        }
+        let domain = term
+            .args
+            .iter()
+            .map(|&a| self.sort_of(&self.term_at(a)?.ty))
+            .collect::<Result<Vec<_>, _>>()?;
+        let sig = (domain, self.sort_of(&term.ty)?);
+        match self.functions.get(name) {
+            Some(prev) if prev != &sig => {
+                return invalid_vc!(
+                    "term {}: conflicting signature for {name}: {prev:?} and {sig:?}",
+                    id.0
+                );
+            }
+            Some(_) => {}
+            None => {
+                self.decls.push(format!(
+                    "(declare-fun {name} ({}) {})",
+                    sig.0.join(" "),
+                    sig.1
+                ));
+                self.functions.insert(name.to_owned(), sig);
+            }
+        }
+        Ok(if term.args.is_empty() {
+            name.to_owned()
+        } else {
+            format!("({name} {})", self.many(&term.args).join(" "))
+        })
     }
 
     fn encode_var(&mut self, name: &str, ty: &Ty) -> Result<String, EncodeError> {

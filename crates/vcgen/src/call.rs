@@ -9,7 +9,8 @@ use crate::ir::{
     self, BindRole, Callee, CalleeKind, ContractId, Func, FuncId, Operand, TrapKind, Type, TypeId,
     ValueId,
 };
-use crate::state::{Frame, SliceHeader, Val};
+use crate::slice::SliceHeader;
+use crate::state::{Frame, Val};
 use crate::term::{FALSE, GO_INT, TRUE, TermId, TermOp, Ty, int_range};
 use crate::value::{CallMode, Choice, CreationContext};
 use crate::{Assumption, CallAssumption, CallTarget, Origin, RawBind, RawId, RawSmt, VcError, at};
@@ -57,12 +58,7 @@ impl<'a> Executor<'a> {
             };
             let arr = self.empty_slice_array(*elem)?;
             let obj_idx = self.storage.alloc(slice_ty_id, Val::Array(arr));
-            let slice = SliceHeader {
-                backing: vec![(obj_idx, TRUE)],
-                offset: self.terms.int_lit(0.into(), GO_INT),
-                len,
-                cap,
-            };
+            let slice = SliceHeader::new(&mut self.terms, vec![(obj_idx, TRUE)], len, cap);
             return self.set_value(frame, *result, Val::Slice(slice));
         }
 
@@ -78,7 +74,7 @@ impl<'a> Executor<'a> {
             if self.program.term_ty(func.value_ty(*result)?)? != GO_INT {
                 return invalid_ir!("copy requires int result");
             }
-            let count = self.copy_arrays(&dst, &src, active)?;
+            let count = dst.copy_from(&mut self.terms, &mut self.storage, &src, active)?;
             return self.set_value(frame, *result, Val::Scalar(count));
         }
 
@@ -190,35 +186,6 @@ impl<'a> Executor<'a> {
         }
         let mut results = results.into_iter();
         self.bind_results(frame, dsts, active, |_, _| Ok(results.next().unwrap()))
-    }
-
-    fn copy_arrays(
-        &mut self,
-        dst: &SliceHeader,
-        src: &SliceHeader,
-        active: TermId,
-    ) -> Result<TermId, VcError> {
-        let shorter = self.terms.lt(src.len, dst.len);
-        let n = self.terms.ite(shorter, src.len, dst.len);
-        // Snapshot every source before writing an overlapping destination.
-        let mut snapshot = None;
-        for &(i, c) in &src.backing {
-            let arr = self.storage.backing_array(i)?;
-            snapshot = Some(snapshot.map_or(arr, |other| self.terms.ite(c, arr, other)));
-        }
-        if let Some(source) = snapshot {
-            for &(i, c) in &dst.backing {
-                let old = self.storage.backing_array(i)?;
-                let arr = self.terms.intern(
-                    TermOp::SliceCopy,
-                    self.terms.ty(old).clone(),
-                    [source, old, src.offset, dst.offset, n],
-                );
-                let guard = self.terms.and(c, active);
-                *self.storage.value_mut(i)? = Val::Array(self.terms.ite(guard, arr, old));
-            }
-        }
-        Ok(n)
     }
 
     /// Writes call results to `dsts`, muxing zero values on panicking `allow_panic` harness paths.

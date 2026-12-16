@@ -51,7 +51,7 @@ impl Program {
     }
 
     /// Unwraps a `Type::Named` wrapper to its concrete or interface representation.
-    pub(crate) fn underlying(&self, id: TypeId) -> Result<&Type, VcError> {
+    pub fn underlying(&self, id: TypeId) -> Result<&Type, VcError> {
         match self.ty(id)? {
             Type::Named { underlying, .. } => self.ty(*underlying),
             ty => Ok(ty),

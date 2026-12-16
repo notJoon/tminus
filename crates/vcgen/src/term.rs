@@ -72,6 +72,7 @@ pub enum TermOp {
     Int(BigInt),
     Bool(bool),
     StringLiteral(String),
+    StringLen,
     /// Free symbol from Choose or a spec decl.
     Var(String),
     Not,
@@ -222,6 +223,24 @@ impl Terms {
         } else {
             self.intern(TermOp::Ite, self.ty(y).clone(), [c, y, n])
         }
+    }
+
+    /// Byte count and the domain constraint needed for symbolic strings.
+    pub fn string_len(&mut self, s: TermId) -> (TermId, Option<TermId>) {
+        if let TermOp::StringLiteral(hex) = &self.node(s).op {
+            return (self.int_lit((hex.len() / 2).into(), GO_INT), None);
+        }
+        let len = self.intern(TermOp::StringLen, GO_INT, [s]);
+        let zero = self.int_lit(0.into(), GO_INT);
+        let max = self.int_lit(i64::MAX.into(), GO_INT);
+        let non_neg = self.intern(TermOp::Le, Ty::Bool, [zero, len]);
+        let bounded = self.intern(TermOp::Le, Ty::Bool, [len, max]);
+        let empty = self.intern(TermOp::StringLiteral(String::new()), Ty::Str, []);
+        let is_empty = self.eq(s, empty);
+        let zero_len = self.eq(len, zero);
+        let consistent = self.eq(is_empty, zero_len);
+        let in_range = self.and(non_neg, bounded);
+        (len, Some(self.and(in_range, consistent)))
     }
 
     pub fn const_array(&mut self, zero: TermId) -> TermId {

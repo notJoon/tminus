@@ -5,9 +5,10 @@ use std::collections::HashMap;
 use num_bigint::BigInt;
 
 use crate::exec::Executor;
-use crate::ir::{Operand, Program, Type, TypeId, scalar_ty};
-use crate::state::{Frame, SliceHeader, Val};
-use crate::term::{FALSE, GO_INT, TermId, TermOp, Ty, int_range};
+use crate::ir::{LocalDecl, Operand, Program, Type, TypeId, scalar_ty};
+use crate::slice::SliceHeader;
+use crate::state::{Frame, SsaValue, Val};
+use crate::term::{FALSE, TermId, TermOp, Ty, int_range};
 use crate::{Assumption, CallAssumption, CallTarget, ModelValue, Origin, VcError};
 
 /// Abstraction boundary kind for a non-inlined call.
@@ -235,15 +236,7 @@ impl<'a> Executor<'a> {
                     payload: zero,
                 }
             }
-            Type::Slice { .. } => {
-                let zero = self.terms.int_lit(0.into(), GO_INT);
-                Val::Slice(SliceHeader {
-                    backing: vec![],
-                    offset: zero,
-                    len: zero,
-                    cap: zero,
-                })
-            }
+            Type::Slice { .. } => Val::Slice(SliceHeader::nil(&mut self.terms)),
             Type::Struct { fields } => Val::Struct(
                 fields
                     .iter()
@@ -417,6 +410,51 @@ impl<'a> Executor<'a> {
         Ok(self.terms.const_array(zero))
     }
 
+    pub(crate) fn record_initial_value(
+        &mut self,
+        decl: &LocalDecl,
+        val: &Val,
+        active: TermId,
+    ) -> Result<(), VcError> {
+        let label = format!("pre_{}", decl.name);
+        let scope = crate::WitnessScope::Reachable;
+        match (val, self.program.underlying(decl.ty)?) {
+            (Val::Ptr(ptr), Type::Pointer { elem }) => {
+                let value = self.deref(*ptr, *elem)?;
+                let label = if matches!(value, Val::Struct(_)) {
+                    label
+                } else {
+                    format!("*{label}")
+                };
+                self.record_value(scope, &label, "", active, *elem, &value)
+            }
+            (Val::Struct(_) | Val::Iface { .. }, _) => {
+                self.record_value(scope, &label, "", active, decl.ty, val)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn record_input(
+        &mut self,
+        name: &str,
+        ty: TypeId,
+        val: &Val,
+        active: TermId,
+    ) -> Result<(), VcError> {
+        let scope = crate::WitnessScope::Input;
+        self.record_value(scope, &format!("input {name}"), "", active, ty, val)?;
+        if let (Val::Ptr(ptr), Type::Pointer { elem }) = (val, self.program.underlying(ty)?) {
+            let data = self.deref(*ptr, *elem)?;
+            let zero = self.terms.math_int(0);
+            let nil = self.terms.eq(*ptr, zero);
+            let nonnil = self.terms.not(nil);
+            let guard = self.terms.and(active, nonnil);
+            self.record_value(scope, &format!("*input {name}"), "", guard, *elem, &data)?;
+        }
+        Ok(())
+    }
+
     /// Projects an operand into the `TermId` bound inside a `Raw` or contract predicate.
     pub(crate) fn binding(
         &mut self,
@@ -427,26 +465,18 @@ impl<'a> Executor<'a> {
         let ty = self.operand_type(frame, op)?;
         match self.program.underlying(ty)? {
             Type::Slice { elem } if frame.func == self.spec.harness => {
-                let Val::Slice(slice) = self.eval_operand(frame, op)? else {
-                    return invalid_ir!("expected slice binding");
-                };
                 let empty = self.empty_slice_array(*elem)?;
-                let backing = match op {
-                    Operand::Value { id } => *frame
-                        .slice_backings
-                        .get(id)
-                        .ok_or_else(|| VcError::InvalidIr("missing slice snapshot".into()))?,
-                    Operand::Const { .. } => empty,
-                };
-                let non_nil = slice
-                    .backing
-                    .iter()
-                    .fold(FALSE, |acc, &(_, selected)| self.terms.or(acc, selected));
-                Ok(self.terms.intern(
-                    TermOp::SliceView,
-                    self.terms.ty(empty).clone(),
-                    [backing, empty, slice.offset, slice.len, non_nil],
-                ))
+                match op {
+                    Operand::Value { id } => {
+                        let SsaValue::CapturedSlice(slice, backing) = frame.value(*id)? else {
+                            return invalid_ir!("missing slice snapshot");
+                        };
+                        Ok(slice.view(&mut self.terms, *backing, empty))
+                    }
+                    Operand::Const { .. } => {
+                        Ok(SliceHeader::nil(&mut self.terms).view(&mut self.terms, empty, empty))
+                    }
+                }
             }
             Type::Interface {
                 open, implementors, ..

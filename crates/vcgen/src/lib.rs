@@ -24,7 +24,9 @@ pub mod ir;
 pub mod term;
 
 mod call;
+mod eval;
 mod exec;
+mod slice;
 mod state;
 mod validate;
 mod value;

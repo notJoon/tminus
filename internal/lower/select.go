@@ -458,7 +458,14 @@ func (ss *specSelector) visitLive(n ast.Node) ast.Visitor {
 		}
 	case *ast.CallExpr:
 		if builtinName(info, n.Fun) == "panic" && len(n.Args) == 1 {
-			ss.inspectPanicPayload(n.Args[0])
+			operands, err := panicOperands(ss.pkg, n.Args[0])
+			if err != nil {
+				ss.err = err
+				return nil
+			}
+			for _, operand := range operands {
+				ss.inspect(operand)
+			}
 			return nil
 		}
 		if t, ok := types.Unalias(info.TypeOf(n.Fun)).(*types.Named); ok && !info.Types[n.Fun].IsType() {
@@ -487,32 +494,6 @@ func (ss *specSelector) visitLive(n ast.Node) ast.Visitor {
 		}
 	}
 	return syntaxVisitor(ss.visitLive)
-}
-
-func (ss *specSelector) inspectPanicPayload(expr ast.Expr) {
-	expr = ast.Unparen(expr)
-	info := ss.pkg.Info
-	switch e := expr.(type) {
-	case *ast.BinaryExpr:
-		if e.Op == token.ADD && isString(info.TypeOf(e)) {
-			ss.inspectPanicPayload(e.X)
-			ss.inspectPanicPayload(e.Y)
-			return
-		}
-	case *ast.CallExpr:
-		if info.Types[e.Fun].IsType() && len(e.Args) == 1 && isString(info.TypeOf(e)) {
-			ss.inspectPanicPayload(e.Args[0])
-			return
-		}
-		f, _ := calleeFunc(info, e.Fun)
-		if isPanicFormatCall(f) {
-			for _, arg := range e.Args {
-				ss.inspectPanicPayload(arg)
-			}
-			return
-		}
-	}
-	ss.inspect(expr)
 }
 
 func (ss *specSelector) visit(obj types.Object) {
