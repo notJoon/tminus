@@ -234,6 +234,11 @@ func (fb *funcBuilder) lowerBuiltin(c *ast.CallExpr, builtin string) ([]ir.Opera
 		if err != nil {
 			return nil, err
 		}
+		if builtin == "cap" {
+			if _, err := fb.requireSlice(c.Args[0], value); err != nil {
+				return nil, err
+			}
+		}
 		ty, err := fb.l.types.lower(info.TypeOf(c))
 		if err != nil {
 			return nil, err
@@ -257,6 +262,11 @@ func (fb *funcBuilder) lowerBuiltin(c *ast.CallExpr, builtin string) ([]ir.Opera
 		args, err := fb.orderedOperands(c.Args)
 		if err != nil {
 			return nil, err
+		}
+		for i, arg := range args {
+			if _, err := fb.requireSlice(c.Args[i], arg); err != nil {
+				return nil, err
+			}
 		}
 		dst := fb.allocValue(fb.l.types.int64Type())
 		fb.emit(ir.Call{Origin: fb.at(c), Callee: ir.Callee{Kind: ir.CalleeBuiltin, Name: "copy"}, Args: args, Dsts: []ir.ValueID{dst}})

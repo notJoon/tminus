@@ -20,6 +20,26 @@ impl Executor<'_> {
         active: TermId,
     ) -> Result<Val, VcError> {
         match op {
+            Op::Add if matches!(self.program.underlying(ty)?, Type::String) => {
+                let [a, b] = args else {
+                    return invalid_ir!("string addition expects two operands");
+                };
+                let x = self.eval_scalar(frame, a)?;
+                let y = self.eval_scalar(frame, b)?;
+                let (value, assumption) = self.terms.string_concat(x, y);
+                if active != FALSE
+                    && let Some(name) = assumption
+                {
+                    self.record_call_assumption(
+                        &frame.to_origin(origin),
+                        "uninterpreted",
+                        (name, None),
+                        None,
+                        None,
+                    );
+                }
+                Ok(Val::Scalar(value))
+            }
             Op::Slice => self.eval_slice(frame, args, ty, active),
             Op::Len | Op::Cap => {
                 let [arg] = args else {
@@ -31,8 +51,8 @@ impl Executor<'_> {
                 match (op, self.eval_operand(frame, arg)?) {
                     (Op::Len, Val::Slice(s)) => Ok(Val::Scalar(s.len)),
                     (Op::Cap, Val::Slice(s)) => Ok(Val::Scalar(s.cap)),
-                    (Op::Len, Val::Scalar(s)) if *self.terms.ty(s) == Ty::Str => {
-                        let (length, constraint) = self.terms.string_len(s);
+                    (Op::Len, Val::Scalar(s)) => {
+                        let (length, constraint) = self.terms.scalar_len(s)?;
                         if let Some(term) = constraint {
                             self.assumptions.push(Assumption {
                                 term,

@@ -18,7 +18,7 @@ func configuredWorld(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (map
 	worlds := map[types.Type][]types.Type{}
 	var names []*types.TypeName
 	for _, key := range slices.Sorted(maps.Keys(suite.Implementors)) {
-		t, _, err := declType(pkg, key)
+		t, _, err := pkg.ResolveType(key)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -32,7 +32,7 @@ func configuredWorld(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (map
 		}
 		worlds[t] = nil
 		for _, text := range suite.Implementors[key] {
-			impl, refs, err := declType(pkg, text)
+			impl, refs, err := pkg.ResolveType(text)
 			if err != nil {
 				return nil, nil, err
 			}

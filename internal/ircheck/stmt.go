@@ -530,38 +530,7 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		if err != nil {
 			return err
 		}
-		if s.Input != "" && !fc.harness {
-			return errors.New("named input outside harness")
-		}
-		switch base := fc.underlying(dstTy); base.(type) {
-		case ir.BoolType:
-		case ir.PointerType:
-			if s.Input == "" {
-				return errors.New("pointer choice requires a named harness input")
-			}
-		case ir.InterfaceType:
-			if s.Input != "" {
-				return errors.New("unsupported named harness input")
-			}
-			if !fc.harness {
-				return errors.New("only evaluation order choices allowed outside harness")
-			}
-		case ir.IntType, ir.StringType, ir.ArrayType, ir.StructType:
-			if !fc.harness {
-				return errors.New("only evaluation order choices allowed outside harness")
-			}
-		default:
-			if s.Input != "" {
-				return errors.New("unsupported named harness input")
-			}
-			if !fc.harness {
-				return errors.New("only evaluation order choices allowed outside harness")
-			}
-			if base != (ir.ExternalType{Name: "func"}) {
-				return fmt.Errorf("unsupported choose destination TypeID %d", dstTy)
-			}
-		}
-		return nil
+		return fc.checkChoice(dstTy, s.Input != "")
 	case ir.Raw:
 		if err := checkSpan(fc.prog, s.Span); err != nil {
 			return err

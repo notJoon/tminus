@@ -228,12 +228,10 @@ func TestUnsupportedOperationsHavePosition(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"string_less", `s:=""; _ = s < "x"`, "unsupported string <:"},
 		{"string_greater", `s:=""; _ = s > "x"`, "unsupported string >:"},
-		{"string_concat", `s:=""; s += "x"`, "unsupported string +=:"},
 		{"string_copy", `_ = copy([]byte{}, "x")`, "unsupported string copy:"},
 		{"string_convert", `_ = string(65)`, "unsupported string conversion:"},
 		{"string_runtime_min", `s:=""; _ = min(s, "x")`, "unsupported string min:"},
 		{"string_min", `_ = min("a", "b")`, "unsupported string min:"},
-		{"string_fold", `if ("a"+"b") == "ab" { return 1 }`, "unsupported string +:"},
 		{"string_index", `s:="x"; return int(s[0])`, "unsupported string index:"},
 		{"string_range", `for range "a" {}`, "unsupported string range:"},
 		{"string_slice", `s:="x"; _ = s[:]`, "unsupported string slice:"},
@@ -848,5 +846,82 @@ func InvertWords(x uint64) uint64 {
 	}
 	if _, err := ircheck.Check(prog); err != nil {
 		t.Fatalf("ircheck failed: %v", err)
+	}
+}
+
+func TestImportedTypes(t *testing.T) {
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"go.mod": "module fixture\ngo 1.27\n",
+		"dep/types.go": `package ext
+type Float float64
+type Array [1]complex128
+type Values []struct{ X int }
+type private int
+type Public = private
+type Generic[T any] [1]T`,
+		"other/types.go": "package ext\ntype Values int",
+		"f.go": `package fixture
+import alias "fixture/dep"
+func Equal(x alias.Float) bool { return x == x }
+func Compare(x alias.Array) bool { return x != x }
+func Make() alias.Values { return make(alias.Values, 1) }
+func Dynamic(n int) alias.Values { return make(alias.Values, n) }
+func Reslice(x alias.Values) alias.Values { return x[:] }
+func Index(x alias.Values) int { return x[0].X }
+func Capacity(x alias.Values) int { return cap(x) }
+func Copy(x alias.Values) int { return copy(x, x) }
+func Range(x alias.Values) { for _, v := range x { _ = v } }
+func Length(x alias.Values) int { return len(x) }`,
+		"a.go": "package fixture\nimport \"fixture/dep\"\ntype A = ext.Values",
+		"b.go": "package fixture\nimport \"fixture/other\"\ntype B = ext.Values",
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(src), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pkg, err := frontend.Load(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		typ   string
+		valid bool
+	}{
+		{"alias.Values", true}, {"*alias.Values", true}, {"alias.Generic[int]", true},
+		{"alias.private", false}, {"alias.Generic", false}, {"ext.Values", false},
+		{"[]alias.Generic", false}, {"alias.Generic[int, int]", false},
+	} {
+		t.Run(tc.typ, func(t *testing.T) {
+			spec := frontend.VerificationSpec{ID: "decl", Decls: []frontend.DeclSpec{{Name: "x", Type: tc.typ}}, Postconditions: []string{"true"}}
+			prog, err := lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+			if err == nil {
+				_, err = ircheck.Check(prog)
+			}
+			if (err == nil) != tc.valid {
+				t.Fatalf("valid = %t, got %v", tc.valid, err)
+			}
+		})
+	}
+	for _, tc := range []struct{ fn, want string }{
+		{"Equal", "unsupported Go type float64"}, {"Compare", "unsupported Go type complex128"},
+		{"Dynamic", "f.go:6:43: unsupported make type"}, {"Make", "f.go:5:35: unsupported make type"},
+		{"Reslice", "unsupported opaque slice"}, {"Index", "unsupported opaque slice"},
+		{"Capacity", "unsupported opaque slice"}, {"Copy", "unsupported opaque slice"},
+		{"Range", "unsupported opaque slice"},
+	} {
+		t.Run(tc.fn, func(t *testing.T) {
+			_, err := lower.LowerFunction(pkg, pkg.Pkg.Scope().Lookup(tc.fn).(*types.Func))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+	if _, err := lower.LowerFunction(pkg, pkg.Pkg.Scope().Lookup("Length").(*types.Func)); err != nil {
+		t.Fatal(err)
 	}
 }

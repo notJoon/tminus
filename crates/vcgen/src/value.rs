@@ -250,20 +250,7 @@ impl<'a> Executor<'a> {
                 };
                 Val::Array(self.terms.intern(TermOp::ConstArray, ty, [zero]))
             }
-            Type::Bool => Val::Scalar(FALSE),
-            Type::String => Val::Scalar(self.terms.intern(
-                TermOp::StringLiteral(String::new()),
-                Ty::Str,
-                [],
-            )),
-            source => {
-                let ty = scalar_ty(source, ty_id)?;
-                let op = match &ty {
-                    Ty::Sort(name) => TermOp::Var(format!("$nil_{name}")),
-                    _ => TermOp::Int(BigInt::ZERO),
-                };
-                Val::Scalar(self.terms.intern(op, ty, []))
-            }
+            source => Val::Scalar(self.terms.scalar_zero(scalar_ty(source, ty_id)?)?),
         })
     }
 
@@ -545,6 +532,11 @@ impl<'a> Executor<'a> {
             (Type::External { name }, _) if name == "func" => {
                 return unsupported!(
                     "whole struct snapshot with function field: observe the field directly"
+                );
+            }
+            (Type::External { .. }, _) => {
+                return unsupported!(
+                    "whole struct snapshot with external field: observe the field directly"
                 );
             }
             (Type::String, _) if pointees.is_none() => {

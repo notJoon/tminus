@@ -102,6 +102,7 @@ pub(crate) fn scalar_ty(source: &Type, id: TypeId) -> Result<Ty, VcError> {
             signed: *signed,
         }),
         Type::External { name } if name == "func" => Ok(Ty::Sort(format!("Func_{}", id.0))),
+        Type::External { .. } => Ok(Ty::Sort(format!("Ext_{}", id.0))),
         Type::String => Ok(Ty::Str),
         Type::Bool => Ok(Ty::Bool),
         other => unsupported!("type {other:?}"),
@@ -136,10 +137,18 @@ pub struct Origin {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct LiteralBind {
+    pub name: String,
+    pub string_hex: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct Predicate {
     pub text: String,
     #[serde(with = "ne")]
     pub symbols: BTreeSet<String>,
+    #[serde(default)]
+    pub literals: Vec<LiteralBind>,
 }
 
 #[derive(Debug, Deserialize)]

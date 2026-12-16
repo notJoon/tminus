@@ -1,0 +1,42 @@
+{
+  "suite_name": "String concatenation and contracts",
+  "package_dir": ".",
+  "specs": [
+    {
+      "decls": [{"name": "s", "type": "string"}],
+      "steps": [{"call": "AppendB", "args": ["s"], "returns": ["v"]}],
+      "cases": [{
+        "id": "Symbolic_concat",
+        "preconditions": ["(= pre_s \"a\")"],
+        "postconditions": ["(= post_v \"ab\")"],
+        "expect": "sat"
+      }]
+    },
+    {
+      "steps": [{"call": "AppendB", "args": ["\"a\""], "returns": ["v"]}],
+      "cases": [{
+        "id": "Literal_concat",
+        "postconditions": ["(= post_v \"ab\")"],
+        "expect": "unsat"
+      }]
+    },
+    {
+      "steps": [{"call": "Zero", "returns": ["v"]}],
+      "cases": [{
+        "id": "Bound_literal",
+        "opaque": ["Zero"],
+        "contracts": {"Zero": ["(let (($str_61 \"b\")) (= result0 \"a\"))"]},
+        "postconditions": ["(= post_v \"a\")"],
+        "expect": "unsat"
+      }]
+    },
+    {
+      "steps": [{"call": "Double", "returns": ["v"]}],
+      "cases": [{
+        "id": "Bounded_concat",
+        "postconditions": ["(= post_v post_v)"],
+        "expect": "unsat"
+      }]
+    }
+  ]
+}

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"go/ast"
 	"go/constant"
-	"go/parser"
 	"go/token"
 	"go/types"
 	"maps"
@@ -33,6 +32,7 @@ type specSelection struct {
 	postSymbols map[string]bool
 	paths       map[string]resolvedPath
 	symbols     map[string]bool
+	reserved    map[string]bool // All predicate symbols, including contract-local binders.
 }
 
 // Selection lists source declarations and their required initializers in execution order.
@@ -193,37 +193,6 @@ func (s *selector) indexPackage() {
 	}
 }
 
-func (s *selector) resolveSpecContracts(spec *frontend.VerificationSpec, selected *specSelection) error {
-	for _, name := range slices.Sorted(maps.Keys(spec.Contracts)) {
-		f := s.contracts[name]
-		if f == nil {
-			if s.externs == nil {
-				s.externs = map[string]*types.Func{}
-				for _, obj := range s.pkg.Info.Uses {
-					if fn, ok := obj.(*types.Func); ok && fn.Pkg() != s.pkg.Pkg {
-						s.externs[callName(s.pkg, fn)] = fn.Origin()
-					}
-				}
-			}
-			f = resolveContract(s.pkg, name, s.externs)
-			if f == nil {
-				return fmt.Errorf("spec %s: unknown contract function %q", spec.ID, name)
-			}
-			s.contracts[name] = f
-		}
-		predicates := make([]*frontend.Predicate, 0, len(spec.Contracts[name]))
-		for _, text := range spec.Contracts[name] {
-			p, err := spec.Predicate(text)
-			if err != nil {
-				return fmt.Errorf("spec %s: %w", spec.ID, err)
-			}
-			predicates = append(predicates, p)
-		}
-		selected.contracts[f] = predicates
-	}
-	return nil
-}
-
 func (s *selector) resolveOpaques(spec *frontend.VerificationSpec) (map[types.Object]bool, error) {
 	opaque := map[types.Object]bool{}
 	for _, group := range []struct {
@@ -276,11 +245,8 @@ type specSelector struct {
 }
 
 func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*types.TypeName, root *types.Func) error {
-	selected, err := selectPredicates(spec)
+	selected, err := s.selectPredicates(spec)
 	if err != nil {
-		return err
-	}
-	if err := s.resolveSpecContracts(spec, &selected); err != nil {
 		return err
 	}
 	opaque, err := s.resolveOpaques(spec)
@@ -313,7 +279,7 @@ func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*
 		}
 	}
 	for i, d := range spec.Decls {
-		t, names, err := declType(s.pkg, d.Type)
+		t, names, err := s.pkg.ResolveType(d.Type)
 		if err != nil {
 			return fmt.Errorf("spec %s decls[%d]: %w", spec.ID, i, err)
 		}
@@ -599,41 +565,34 @@ func resolveCall(pkg *frontend.TypedPackage, call string) *types.Func {
 	return nil
 }
 
-func resolveContract(pkg *frontend.TypedPackage, name string, externs map[string]*types.Func) *types.Func {
-	if f := resolveCall(pkg, name); f != nil && callName(pkg, f) == name {
-		return f.Origin()
+func (s *selector) resolveContract(name string) *types.Func {
+	if f := s.contracts[name]; f != nil {
+		return f
 	}
-	for _, imp := range pkg.Pkg.Imports() {
+	if f := resolveCall(s.pkg, name); f != nil && callName(s.pkg, f) == name {
+		return f
+	}
+	for _, imp := range s.pkg.Pkg.Imports() {
 		if member, ok := strings.CutPrefix(name, imp.Path()+"."); ok {
 			if f, _ := imp.Scope().Lookup(member).(*types.Func); f != nil && f.Exported() {
 				return f.Origin()
 			}
 		}
 	}
-	return externs[name]
-}
-
-// declType resolves a spec decl type in package scope and returns the type names it uses.
-func declType(pkg *frontend.TypedPackage, text string) (types.Type, []*types.TypeName, error) {
-	expr, err := parser.ParseExprFrom(pkg.Fset, "decl", text, 0)
-	if err != nil {
-		return nil, nil, err
-	}
-	info := types.Info{Uses: make(map[*ast.Ident]types.Object), Types: make(map[ast.Expr]types.TypeAndValue)}
-	if err := types.CheckExpr(pkg.Fset, pkg.Pkg, token.NoPos, expr, &info); err != nil {
-		return nil, nil, err
-	}
-	tv := info.Types[expr]
-	if !tv.IsType() {
-		return nil, nil, fmt.Errorf("%q is not a type", text)
-	}
-	var names []*types.TypeName
-	for _, obj := range info.Uses {
-		if t, ok := obj.(*types.TypeName); ok {
-			names = append(names, t)
+	if s.externs == nil {
+		s.externs = map[string]*types.Func{}
+		for _, obj := range s.pkg.Info.Uses {
+			fn, ok := obj.(*types.Func)
+			if !ok {
+				continue
+			}
+			recv := fn.Signature().Recv()
+			if fn.Pkg() != s.pkg.Pkg || recv != nil && types.IsInterface(recv.Type()) {
+				s.externs[callName(s.pkg, fn)] = fn.Origin()
+			}
 		}
 	}
-	return tv.Type, names, nil
+	return s.externs[name]
 }
 
 func callName(pkg *frontend.TypedPackage, f *types.Func) string {

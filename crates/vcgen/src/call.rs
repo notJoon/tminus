@@ -13,7 +13,7 @@ use crate::slice::SliceHeader;
 use crate::state::{Frame, Val};
 use crate::term::{FALSE, GO_INT, TRUE, TermId, TermOp, Ty, int_range};
 use crate::value::{CallMode, Choice, CreationContext};
-use crate::{Assumption, CallAssumption, CallTarget, Origin, RawBind, RawId, RawSmt, VcError, at};
+use crate::{Assumption, CallAssumption, CallTarget, Origin, RawBind, VcError, at};
 
 // Dispatch bodies are shared, but inline-depth accounting follows source call sites.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -276,83 +276,95 @@ impl<'a> Executor<'a> {
             CallMode::Summary { exceeded_limit } if exceeded_limit > 0 => Some(exceeded_limit),
             _ => None,
         };
-        self.record_call_assumption(&loc, kind, (name, contract), None, limit, &site);
-        if let Some(id) = contract
-            && let Some(predicates) = self.spec.contracts.get(&id)
-        {
-            let mut names = Vec::new();
-            let mut terms = Vec::new();
-            let symbols: HashSet<_> = predicates.iter().flat_map(|p| p.symbols.iter()).collect();
-            let mut bind = |role, sym: String, operand: &Operand| -> Result<(), VcError> {
-                if symbols.contains(&sym) {
-                    terms.push(self.binding(frame, operand, &sym)?);
-                    names.push((role, sym));
-                }
-                Ok(())
-            };
-            for (i, arg) in args.iter().enumerate() {
-                bind(BindRole::Argument, format!("arg{i}"), arg)?;
-            }
-            for (i, &dst) in dsts.iter().enumerate() {
-                bind(
-                    BindRole::Result,
-                    format!("result{i}"),
-                    &Operand::Value { id: dst },
-                )?;
-            }
-            for p in predicates {
-                let raw = RawId(self.raws.len() as u32);
-                self.raws.push(RawSmt {
-                    text: p.text.clone(),
-                    binds: names
-                        .iter()
-                        .map(|(role, sym)| RawBind {
-                            ty: None,
-                            name: sym.clone(),
-                            role: *role,
-                            referenced: p.symbols.contains(sym),
-                        })
-                        .collect(),
-                    origin: site.clone(),
-                });
-                let term = self.terms.intern(TermOp::Raw(raw), Ty::Bool, terms.clone());
-                self.applied_contracts.entry(id).or_default().extend(
-                    names.iter().zip(&terms).filter_map(|((role, sym), &res)| {
-                        (*role == BindRole::Result && p.symbols.contains(sym))
-                            .then_some((res, term))
-                    }),
-                );
-                let term = self.terms.implies(active, term);
-                self.assumptions.push(Assumption {
-                    term,
-                    origin: site.clone(),
-                });
-                self.record_call_assumption(
-                    &loc,
-                    "contract",
-                    (name, Some(id)),
-                    Some(&p.text),
-                    None,
-                    &site,
-                );
-            }
+        self.record_call_assumption(&site, kind, (name, contract), None, limit);
+        if let Some(id) = contract {
+            self.apply_contract(frame, args, dsts, (name, id), &site, active)?;
         }
         Ok(())
     }
 
-    fn record_call_assumption(
+    fn apply_contract(
         &mut self,
-        loc: &str,
+        frame: &Frame,
+        args: &[Operand],
+        dsts: &[ValueId],
+        (name, id): (&'a str, ContractId),
+        site: &Origin,
+        active: TermId,
+    ) -> Result<(), VcError> {
+        let Some(predicates) = self.spec.contracts.get(&id) else {
+            return Ok(());
+        };
+        // Project each referenced operand once, even when several predicates use it.
+        let symbols: HashSet<_> = predicates.iter().flat_map(|p| p.symbols.iter()).collect();
+        let mut operands = Vec::new();
+        let mut bind = |role, sym: String, operand: &Operand| -> Result<(), VcError> {
+            if symbols.contains(&sym) {
+                let term = self.binding(frame, operand, &sym)?;
+                operands.push((role, sym, term));
+            }
+            Ok(())
+        };
+        for (i, arg) in args.iter().enumerate() {
+            bind(BindRole::Argument, format!("arg{i}"), arg)?;
+        }
+        for (i, &dst) in dsts.iter().enumerate() {
+            bind(
+                BindRole::Result,
+                format!("result{i}"),
+                &Operand::Value { id: dst },
+            )?;
+        }
+        for p in predicates {
+            let mut bindings = Vec::with_capacity(operands.len() + p.literals.len());
+            let mut results = Vec::new();
+            for (role, sym, term) in &operands {
+                let referenced = p.symbols.contains(sym);
+                if referenced && *role == BindRole::Result {
+                    results.push(*term);
+                }
+                let bind = RawBind {
+                    ty: None,
+                    name: sym.clone(),
+                    role: *role,
+                    referenced,
+                };
+                bindings.push((bind, *term));
+            }
+            for lit in &p.literals {
+                let term = self.terms.string_literal(&lit.string_hex)?;
+                let bind = RawBind {
+                    ty: None,
+                    name: lit.name.clone(),
+                    role: BindRole::Literal,
+                    referenced: true,
+                };
+                bindings.push((bind, term));
+            }
+            let term = self.raw_term(site.clone(), &p.text, Ty::Bool, bindings);
+            self.applied_contracts
+                .entry(id)
+                .or_default()
+                .extend(results.into_iter().map(|result| (result, term)));
+            self.assumptions.push(Assumption {
+                term: self.terms.implies(active, term),
+                origin: site.clone(),
+            });
+            self.record_call_assumption(site, "contract", (name, Some(id)), Some(&p.text), None);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn record_call_assumption(
+        &mut self,
+        site: &Origin,
         kind: &'static str,
         (name, contract): (&'a str, Option<ContractId>),
         predicate: Option<&'a str>,
         implementor_limit: Option<usize>,
-        site: &Origin,
     ) {
-        if self
-            .seen_assumptions
-            .insert((loc.to_owned(), kind, name, predicate))
-        {
+        let loc = site.location(&self.program.files);
+        if self.seen_assumptions.insert((loc, kind, name, predicate)) {
             self.call_assumptions.push(CallAssumption {
                 kind,
                 target: match contract {

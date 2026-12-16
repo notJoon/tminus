@@ -123,25 +123,10 @@ func (tt *typeTable) typeID(t types.Type) (ir.TypeID, error) {
 			}
 			return id, nil
 		}
-		switch t.Underlying().(type) {
-		case *types.Signature, *types.Array, *types.Slice, *types.Basic, *types.Struct, *types.Interface:
-		default:
-			return 0, fmt.Errorf("unsupported named type %s", t)
-		}
 		tt.named[t] = -1
-		var (
-			base ir.TypeID
-			err  error
-		)
-		switch u := t.Underlying().(type) {
-		case *types.Interface:
-			base, err = tt.lowerInterface(t, u)
-		case *types.Signature:
-			base = tt.intern(ir.ExternalType{Name: "func"})
-		default:
-			base, err = tt.lower(u)
-		}
+		base, err := tt.namedBase(t)
 		if err != nil {
+			delete(tt.named, t)
 			return 0, err
 		}
 		named := ir.NamedType{Name: t.Obj().Name(), Underlying: base}
@@ -225,6 +210,34 @@ func (tt *typeTable) typeID(t types.Type) (ir.TypeID, error) {
 		}
 	}
 	return 0, fmt.Errorf("unsupported Go type %s", t)
+}
+
+// namedBase decides which named types may fall back to an opaque representation.
+func (tt *typeTable) namedBase(t *types.Named) (ir.TypeID, error) {
+	imported := t.Obj().Pkg() != nil && t.Obj().Pkg() != tt.pkg.Pkg
+	switch u := t.Underlying().(type) {
+	case *types.Interface:
+		return tt.lowerInterface(t, u)
+	case *types.Signature:
+		return tt.intern(ir.ExternalType{Name: "func"}), nil
+	case *types.Basic, *types.Struct, *types.Array:
+		// Opaque equality would be unsound for values containing NaN.
+		return tt.lower(u)
+	case *types.Slice:
+		if id, err := tt.lower(u); err == nil || !imported {
+			return id, err
+		}
+	case *types.Map, *types.Chan:
+		// These only have an opaque representation.
+	default:
+		if imported {
+			return tt.lower(u)
+		}
+	}
+	if !imported {
+		return 0, fmt.Errorf("unsupported named type %s", t)
+	}
+	return tt.intern(ir.ExternalType{Name: t.String()}), nil
 }
 
 func identicalKey[T interface {

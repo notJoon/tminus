@@ -224,8 +224,8 @@ func (fb *funcBuilder) emitDefers(origin ast.Node) {
 
 func (fb *funcBuilder) lowerDecl(s *ast.DeclStmt) error {
 	decl, ok := s.Decl.(*ast.GenDecl)
-	if ok && decl.Tok == token.CONST {
-		return nil // go/types supplies the folded value at each use.
+	if ok && (decl.Tok == token.CONST || decl.Tok == token.TYPE) {
+		return nil // go/types supplies folded constants and resolves local types at each use.
 	}
 	if !ok || decl.Tok != token.VAR {
 		return fmt.Errorf("%s: unsupported local declaration", fb.l.pos(s))
@@ -422,13 +422,16 @@ func (fb *funcBuilder) lowerRange(s *ast.RangeStmt) error {
 		lenOp := fb.emitEval(s.X, ir.OpLen, idxTy, fb.load(s.X, fb.operandType(sv), sliceLocal))
 		limLocal := fb.tempLocal(idxTy)
 		fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: limLocal, Src: lenOp})
-		elemTy, err := fb.l.types.lower(t.Elem())
+		if !rangeReadsElement(s) {
+			return fb.lowerRangeLoop(s, idxTy, boolTy, limLocal, nil)
+		}
+		slice, err := fb.requireSlice(s.X, sv)
 		if err != nil {
-			return fmt.Errorf("%s: %w", fb.l.pos(s.X), err)
+			return err
 		}
 		return fb.lowerRangeLoop(s, idxTy, boolTy, limLocal, func(idx ir.Operand) ir.Operand {
 			sl := fb.load(s.X, fb.fn.Locals[sliceLocal.Local].Type, sliceLocal)
-			return fb.load(s.X, elemTy, ir.SliceIndex{Slice: sl, Index: idx})
+			return fb.load(s.X, slice.Elem, ir.SliceIndex{Slice: sl, Index: idx})
 		})
 	case *types.Array:
 		limLocal := fb.tempLocal(idxTy)

@@ -35,3 +35,13 @@ func Copied(src [2]Name) Name {
 	return dst[1]
 }
 func Bytes(s string) bool { return s == "\xff\"" && s != "\xfe\"" }
+
+func AppendB(s string) string { return s + "b" }
+
+func Double() string {
+	s := "a"
+	for range 34 {
+		s += s
+	}
+	return s
+}

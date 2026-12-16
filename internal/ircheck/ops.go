@@ -29,9 +29,14 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 
 	switch op {
 	case ir.OpLen, ir.OpCap:
-		_, slice := fc.underlying(args[0]).(ir.SliceType)
-		_, str := fc.underlying(args[0]).(ir.StringType)
-		if (!slice && !(op == ir.OpLen && str)) || fc.underlying(dst) != (ir.IntType{Bits: 64, Signed: true}) {
+		valid := false
+		switch fc.underlying(args[0]).(type) {
+		case ir.SliceType:
+			valid = true
+		case ir.StringType, ir.ExternalType:
+			valid = op == ir.OpLen
+		}
+		if !valid || fc.underlying(dst) != (ir.IntType{Bits: 64, Signed: true}) {
 			return fmt.Errorf("invalid %s operand or result type", op)
 		}
 	case ir.OpPanicked:
@@ -86,8 +91,14 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 			return fmt.Errorf("invalid shift types")
 		}
 	case ir.OpAnd, ir.OpOr, ir.OpXor, ir.OpAndNot, ir.OpAdd, ir.OpSub, ir.OpMul, ir.OpQuo, ir.OpRem:
-		if !isInt(args[0]) || !sameType(fc.prog, args[0], args[1]) || !sameType(fc.prog, args[0], dst) {
-			return fmt.Errorf("op %s requires matching integer operand and result types", op)
+		_, str := fc.underlying(args[0]).(ir.StringType)
+		valid := isInt(args[0]) || op == ir.OpAdd && str
+		if !valid || !sameType(fc.prog, args[0], args[1]) || !sameType(fc.prog, args[0], dst) {
+			want := "integer"
+			if op == ir.OpAdd {
+				want = "integer or string"
+			}
+			return fmt.Errorf("op %s requires matching %s operand and result types", op, want)
 		}
 	case ir.OpNeg, ir.OpCom:
 		if !isInt(args[0]) || !sameType(fc.prog, args[0], dst) {
@@ -107,6 +118,37 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 		}
 	}
 	return nil
+}
+
+func (fc *funcChecker) checkChoice(dst ir.TypeID, named bool) error {
+	if named && !fc.harness {
+		return fmt.Errorf("named input outside harness")
+	}
+	base := fc.underlying(dst)
+	switch base.(type) {
+	case ir.BoolType:
+		return nil
+	case ir.PointerType:
+		if !named {
+			return fmt.Errorf("pointer choice requires a named harness input")
+		}
+		return nil
+	}
+	if !fc.harness {
+		return fmt.Errorf("only evaluation order choices allowed outside harness")
+	}
+	switch base.(type) {
+	case ir.IntType, ir.StringType, ir.ArrayType, ir.StructType:
+		return nil
+	case ir.InterfaceType, ir.ExternalType:
+		if !named {
+			return nil
+		}
+	}
+	if named {
+		return fmt.Errorf("unsupported named harness input")
+	}
+	return fmt.Errorf("unsupported choose destination TypeID %d", dst)
 }
 
 func inRange[I ~int](id I, n int) bool {
