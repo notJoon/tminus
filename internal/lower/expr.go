@@ -474,6 +474,54 @@ func (fb *funcBuilder) address(e ast.Expr, ty ir.TypeID) (ir.Operand, error) {
 	return nil, fmt.Errorf("%s: unsupported addressable expression %T", fb.l.pos(e), e)
 }
 
+func isSyncMutexOp(f *types.Func) bool {
+	if f == nil || f.Pkg() == nil || f.Pkg().Path() != "sync" {
+		return false
+	}
+	sig, ok := f.Type().(*types.Signature)
+	if !ok || sig.Recv() == nil {
+		return false
+	}
+	recv := sig.Recv().Type()
+	if ptr, ok := recv.(*types.Pointer); ok {
+		recv = ptr.Elem()
+	}
+	named, ok := recv.(*types.Named)
+	if !ok {
+		return false
+	}
+	switch named.Obj().Name() {
+	case "Mutex":
+		return f.Name() == "Lock" || f.Name() == "Unlock"
+	case "RWMutex":
+		switch f.Name() {
+		case "Lock", "Unlock", "RLock", "RUnlock":
+			return true
+		}
+	}
+	return false
+}
+
+// checkSyncMutexNil preserves nil-receiver panics on x.mtx.Lock() when x is a pointer.
+func (fb *funcBuilder) checkSyncMutexNil(c *ast.CallExpr, sel *ast.SelectorExpr) error {
+	if sel == nil {
+		return nil
+	}
+	info := fb.l.pkg.Info
+	base := ast.Unparen(sel.X)
+	if inner, ok := base.(*ast.SelectorExpr); ok {
+		base = ast.Unparen(inner.X)
+	}
+	if _, ok := info.TypeOf(base).Underlying().(*types.Pointer); ok {
+		ptr, err := fb.evalExpr(base)
+		if err != nil {
+			return err
+		}
+		fb.nilTrap(c, ptr)
+	}
+	return nil
+}
+
 func isPanicFormatCall(info *types.Info, c *ast.CallExpr) bool {
 	f, _ := calleeFunc(info, c.Fun)
 	if f == nil || f.Pkg() == nil {
@@ -598,6 +646,12 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	}
 
 	f, sel := calleeFunc(info, c.Fun)
+	if isSyncMutexOp(f) {
+		if err := fb.checkSyncMutexNil(c, sel); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
 	if f == nil {
 		return nil, fmt.Errorf("%s: unsupported call target", fb.l.pos(c))
 	}
@@ -696,6 +750,108 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	}
 	fb.emit(ir.Call{Origin: fb.at(c), Callee: callee, Args: args, Dsts: dsts})
 	return results, nil
+}
+
+// prepareDeferredCall evaluates the deferred call's receiver and arguments
+// immediately at the defer site, saves them in temp locals, and returns a
+// closure that emits the call in the function's LIFO return epilogue.
+func (fb *funcBuilder) prepareDeferredCall(s *ast.DeferStmt) (func() error, error) {
+	c := s.Call
+	info := fb.l.pkg.Info
+	f, sel := calleeFunc(info, c.Fun)
+	if f == nil {
+		return nil, fmt.Errorf("%s: unsupported deferred call target", fb.l.pos(c))
+	}
+	if intrinsic(f) != "" || fb.l.isHarnessRoot(f) {
+		return nil, fmt.Errorf("%s: unsupported deferred call to %s", fb.l.pos(c), f.FullName())
+	}
+	var recvSel *ast.SelectorExpr
+	if sel != nil && info.Selections[sel] != nil {
+		if info.Selections[sel].Kind() != types.MethodVal {
+			return nil, fmt.Errorf("%s: unsupported method selection", fb.l.pos(sel))
+		}
+		recvSel = sel
+	}
+	sig := f.Type().(*types.Signature)
+	if sig.Variadic() && (f.Pkg() == fb.l.pkg.Pkg || recvSel != nil && types.IsInterface(info.TypeOf(recvSel.X))) {
+		return nil, fmt.Errorf("%s: variadic call to %s requires packing arguments into a callee slice (#8)", fb.l.pos(c), f.FullName())
+	}
+	var callee ir.Callee
+	switch {
+	case recvSel != nil && types.IsInterface(info.TypeOf(recvSel.X)):
+		var err error
+		callee, err = fb.l.dispatch(c, info.Selections[recvSel])
+		if err != nil {
+			return nil, err
+		}
+	case fb.l.funcIDs[f.Origin()] != 0:
+		callee = ir.Callee{Kind: ir.CalleeFunc, Func: fb.l.funcIDs[f.Origin()]}
+	case f.Pkg() != nil && f.Pkg().Path() != fb.l.pkg.Pkg.Path():
+		callee = ir.Callee{Kind: ir.CalleeExtern, Name: callName(fb.l.pkg, f)}
+	default:
+		return nil, fmt.Errorf("%s: unsupported deferred call to %s", fb.l.pos(c), f.FullName())
+	}
+	if callee.Kind == ir.CalleeIface || callee.Kind == ir.CalleeExtern {
+		if fb.l.rootMode == rootHarness {
+			return nil, fmt.Errorf("%s: Go harness requires a modeled body for %s", fb.l.pos(c), f.FullName())
+		}
+		callee.Contract = fb.l.contractIDs[f.Origin()]
+	}
+	args := []ir.Operand{}
+	if recvSel != nil {
+		v, err := fb.evalReceiver(c, recvSel, sig.Recv().Type())
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, v)
+	}
+	vs, err := fb.exprList(c.Args)
+	if err != nil {
+		return nil, err
+	}
+	last := sig.Params().Len() - 1
+	for i, v := range vs {
+		t := sig.Params().At(min(i, last)).Type()
+		if sig.Variadic() && i >= last && !c.Ellipsis.IsValid() {
+			t = t.(*types.Slice).Elem()
+		}
+		vs[i], err = fb.coerceAt(c, v, t)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
+		}
+	}
+	args = append(args, vs...)
+
+	// Snapshot evaluated arguments into fresh locals at the defer site.
+	savedLocals := make([]ir.LocalID, len(args))
+	for i, a := range args {
+		loc := fb.addLocalDecl("", fb.operandType(a), nil)
+		fb.emit(ir.Assign{Origin: fb.at(s), Dst: ir.Local{Local: loc}, Src: a})
+		savedLocals[i] = loc
+	}
+	resTypes := make([]ir.TypeID, sig.Results().Len())
+	for i := range resTypes {
+		ty, err := fb.l.types.lower(sig.Results().At(i).Type())
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
+		}
+		resTypes[i] = ty
+	}
+	return func() error {
+		callArgs := make([]ir.Operand, len(savedLocals))
+		for i, loc := range savedLocals {
+			callArgs[i] = fb.load(c, fb.fn.Locals[loc].Type, ir.Local{Local: loc})
+		}
+		if callee.Kind == ir.CalleeIface {
+			fb.nilTrap(c, callArgs[0])
+		}
+		dsts := make([]ir.ValueID, len(resTypes))
+		for i, ty := range resTypes {
+			dsts[i] = fb.allocValue(ty)
+		}
+		fb.emit(ir.Call{Origin: fb.at(c), Callee: callee, Args: callArgs, Dsts: dsts})
+		return nil
+	}, nil
 }
 
 func (fb *funcBuilder) evalReceiver(c *ast.CallExpr, recvSel *ast.SelectorExpr, want types.Type) (ir.Operand, error) {

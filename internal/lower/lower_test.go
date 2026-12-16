@@ -695,3 +695,88 @@ func Check(x, d int) int {
 		t.Fatalf("expected both TrapDivZero (%v) and TrapPanic (%v)", sawDivZero, sawPanic)
 	}
 }
+
+func TestDeferAndMutexLowering(t *testing.T) {
+	src := `package p
+import "sync"
+
+type Counter struct {
+	mtx sync.Mutex
+	val int
+}
+
+func (c *Counter) Add(x int) int {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	c.val += x
+	return c.val
+}
+
+func LifoAndNamedReturn(flag bool) (out int) {
+	out = 1
+	defer func() {
+		out = out*10 + 2
+	}()
+	if flag {
+		defer func() {
+			out = out*10 + 3
+		}()
+	}
+	return
+}
+
+func DeferInLoop(n int) {
+	for i := 0; i < n; i++ {
+		defer func() {}()
+	}
+}
+`
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/p\ngo 1.24\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "p.go"), []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := frontend.Load(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suite := &frontend.SuiteSpec{
+		Specs: []frontend.VerificationSpec{
+			{
+				ID:             "mutex_add",
+				Decls:          []frontend.DeclSpec{{Name: "c", Type: "*Counter"}, {Name: "x", Type: "int"}},
+				Preconditions:  []string{"(not (= pre_c nil))", "(= pre_c.val 1)", "(= pre_x 2)"},
+				Steps:          []frontend.CallStep{{Receiver: "c", Call: "Counter.Add", Args: []string{"x"}, Returns: []string{"r"}}},
+				Postconditions: []string{"(= post_r 3)"},
+			},
+			{
+				ID:             "lifo_defer",
+				Decls:          []frontend.DeclSpec{{Name: "flag", Type: "bool"}},
+				Steps:          []frontend.CallStep{{Call: "LifoAndNamedReturn", Args: []string{"flag"}, Returns: []string{"r"}}},
+				Postconditions: []string{"(ite pre_flag (= post_r 132) (= post_r 12))"},
+			},
+		},
+	}
+	prog, err := lower.Lower(pkg, suite)
+	if err != nil {
+		t.Fatalf("Lower failed: %v", err)
+	}
+	if _, err := ircheck.Check(prog); err != nil {
+		t.Fatalf("ircheck failed: %v", err)
+	}
+
+	// Defer inside loop must still be rejected cleanly.
+	badSuite := &frontend.SuiteSpec{
+		Specs: []frontend.VerificationSpec{{
+			ID:             "loop_defer",
+			Decls:          []frontend.DeclSpec{{Name: "n", Type: "int"}},
+			Steps:          []frontend.CallStep{{Call: "DeferInLoop", Args: []string{"n"}}},
+			Postconditions: []string{"true"},
+		}},
+	}
+	if _, err := lower.Lower(pkg, badSuite); err == nil || !strings.Contains(err.Error(), "unsupported defer inside loop") {
+		t.Fatalf("expected loop defer rejection, got %v", err)
+	}
+}

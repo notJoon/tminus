@@ -93,10 +93,15 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 			return err
 		}
 		return fmt.Errorf("%s: unsupported expression statement", fb.l.pos(s))
+	case *ast.DeferStmt:
+		return fb.lowerDefer(s)
 	case *ast.ReturnStmt:
 		vals, err := fb.exprList(s.Results)
 		if err != nil {
 			return err
+		}
+		if len(fb.defers) > 0 {
+			return fb.lowerReturnWithDefers(s, vals)
 		}
 		if len(s.Results) == 0 {
 			for _, loc := range fb.results {
@@ -114,6 +119,113 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 	default:
 		return fmt.Errorf("%s: unsupported Go statement %T", fb.l.pos(stmt), stmt)
 	}
+}
+
+func (fb *funcBuilder) lowerDefer(s *ast.DeferStmt) error {
+	if fb.inLoop {
+		return fmt.Errorf("%s: unsupported defer inside loop", fb.l.pos(s))
+	}
+	info := fb.l.pkg.Info
+	if f, sel := calleeFunc(info, s.Call.Fun); isSyncMutexOp(f) {
+		return fb.checkSyncMutexNil(s.Call, sel)
+	}
+	if lit, ok := ast.Unparen(s.Call.Fun).(*ast.FuncLit); ok {
+		if len(s.Call.Args) > 0 {
+			return fmt.Errorf("%s: unsupported defer func literal with arguments", fb.l.pos(s))
+		}
+		var bad ast.Node
+		ast.Inspect(lit.Body, func(n ast.Node) bool {
+			if bad != nil {
+				return false
+			}
+			switch n.(type) {
+			case *ast.ReturnStmt, *ast.DeferStmt:
+				bad = n
+				return false
+			}
+			return true
+		})
+		if bad != nil {
+			return fmt.Errorf("%s: unsupported %T inside deferred func literal", fb.l.pos(bad), bad)
+		}
+		active := fb.addLocalDecl("", fb.l.types.boolType(), nil)
+		fb.emit(ir.Assign{
+			Origin: fb.at(s),
+			Dst:    ir.Local{Local: active},
+			Src:    ir.Const{Type: fb.l.types.boolType(), Bool: true},
+		})
+		fb.defers = append(fb.defers, deferredEntry{
+			node:   s,
+			active: active,
+			emit:   func() error { return fb.lowerStmt(lit.Body) },
+		})
+		return nil
+	}
+	emitFn, err := fb.prepareDeferredCall(s)
+	if err != nil {
+		return err
+	}
+	active := fb.addLocalDecl("", fb.l.types.boolType(), nil)
+	fb.emit(ir.Assign{
+		Origin: fb.at(s),
+		Dst:    ir.Local{Local: active},
+		Src:    ir.Const{Type: fb.l.types.boolType(), Bool: true},
+	})
+	fb.defers = append(fb.defers, deferredEntry{
+		node:   s,
+		active: active,
+		emit:   emitFn,
+	})
+	return nil
+}
+
+func (fb *funcBuilder) emitDefers(origin ast.Node) error {
+	// Snapshot slice length so deferred bodies cannot re-run themselves.
+	n := len(fb.defers)
+	saved := fb.defers
+	fb.defers = nil
+	defer func() { fb.defers = saved }()
+	for i := n - 1; i >= 0; i-- {
+		d := saved[i]
+		cond := fb.load(origin, fb.l.types.boolType(), ir.Local{Local: d.active})
+		body, err := fb.capture(d.emit)
+		if err != nil {
+			return err
+		}
+		fb.emitIf(d.node, cond, body, nil)
+	}
+	return nil
+}
+
+func (fb *funcBuilder) lowerReturnWithDefers(s *ast.ReturnStmt, vals []ir.Operand) error {
+	var retLocals []ir.LocalID
+	if len(s.Results) > 0 {
+		for i, v := range vals {
+			coerced, err := fb.coerceAt(s, v, fb.resultTypes.At(i).Type())
+			if err != nil {
+				return fmt.Errorf("%s: %w", fb.l.pos(s), err)
+			}
+			var loc ir.LocalID
+			if i < len(fb.results) {
+				loc = fb.results[i]
+			} else {
+				loc = fb.addLocalDecl("", fb.fn.Results[i], nil)
+			}
+			fb.emit(ir.Assign{Origin: fb.at(s), Dst: ir.Local{Local: loc}, Src: coerced})
+			retLocals = append(retLocals, loc)
+		}
+	} else {
+		retLocals = fb.results
+	}
+	if err := fb.emitDefers(s); err != nil {
+		return err
+	}
+	var out []ir.Operand
+	for _, loc := range retLocals {
+		out = append(out, fb.load(s, fb.fn.Locals[loc].Type, ir.Local{Local: loc}))
+	}
+	fb.emit(ir.Return{Origin: fb.at(s), Vals: out})
+	return nil
 }
 
 func (fb *funcBuilder) lowerDecl(s *ast.DeclStmt) error {
