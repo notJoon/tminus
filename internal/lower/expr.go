@@ -474,6 +474,59 @@ func (fb *funcBuilder) address(e ast.Expr, ty ir.TypeID) (ir.Operand, error) {
 	return nil, fmt.Errorf("%s: unsupported addressable expression %T", fb.l.pos(e), e)
 }
 
+func isPanicFormatCall(info *types.Info, c *ast.CallExpr) bool {
+	f, _ := calleeFunc(info, c.Fun)
+	if f == nil || f.Pkg() == nil {
+		return false
+	}
+	switch f.Pkg().Path() {
+	case "fmt":
+		switch f.Name() {
+		case "Sprintf", "Sprint", "Errorf":
+			return true
+		}
+	case "errors":
+		return f.Name() == "New"
+	case "strconv":
+		switch f.Name() {
+		case "Itoa", "FormatInt", "FormatUint", "FormatBool":
+			return true
+		}
+	}
+	return false
+}
+
+// evalPanicPayload evaluates the argument to panic(...) for side effects and
+// traps while allowing string formatting/concatenation whose result is
+// immediately discarded by TrapPanic.
+func (fb *funcBuilder) evalPanicPayload(expr ast.Expr) error {
+	expr = ast.Unparen(expr)
+	info := fb.l.pkg.Info
+	switch e := expr.(type) {
+	case *ast.BinaryExpr:
+		if e.Op == token.ADD && isString(info.TypeOf(e)) {
+			if err := fb.evalPanicPayload(e.X); err != nil {
+				return err
+			}
+			return fb.evalPanicPayload(e.Y)
+		}
+	case *ast.CallExpr:
+		if info.Types[e.Fun].IsType() && len(e.Args) == 1 && isString(info.TypeOf(e)) {
+			return fb.evalPanicPayload(e.Args[0])
+		}
+		if isPanicFormatCall(info, e) {
+			for _, arg := range e.Args {
+				if err := fb.evalPanicPayload(arg); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	_, err := fb.evalExpr(expr)
+	return err
+}
+
 func calleeFunc(info *types.Info, fun ast.Expr) (*types.Func, *ast.SelectorExpr) {
 	switch x := ast.Unparen(fun).(type) {
 	case *ast.Ident:
@@ -529,7 +582,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		}
 		return []ir.Operand{fb.emitEval(c, ir.OpLen, ty, value)}, nil
 	case "panic":
-		if _, err := fb.evalExpr(c.Args[0]); err != nil {
+		if err := fb.evalPanicPayload(c.Args[0]); err != nil {
 			return nil, err
 		}
 		fb.emit(ir.Trap{Origin: fb.at(c), Kind: ir.TrapPanic, Cond: ir.Const{Type: fb.l.types.boolType(), Bool: true}})

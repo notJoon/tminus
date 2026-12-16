@@ -623,3 +623,75 @@ func TestSelectedInterfaceMethodKeepsGoIndex(t *testing.T) {
 	}
 	t.Fatal("missing Store")
 }
+
+func TestPanicPayloadStringFormatting(t *testing.T) {
+	src := `package p
+import (
+	"fmt"
+	"strconv"
+)
+func Check(x, d int) int {
+	if x < 0 {
+		panic("negative: " + strconv.Itoa(x))
+	}
+	if x == 0 {
+		panic(fmt.Sprintf("zero div=%d", 10/d))
+	}
+	return x
+}
+`
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/p\ngo 1.24\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "p.go"), []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := frontend.Load(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suite := &frontend.SuiteSpec{
+		Specs: []frontend.VerificationSpec{{
+			ID:             "check_positive",
+			Decls:          []frontend.DeclSpec{{Name: "x", Type: "int"}, {Name: "d", Type: "int"}},
+			Preconditions:  []string{"(> pre_x 0)"},
+			Steps:          []frontend.CallStep{{Call: "Check", Args: []string{"x", "d"}, Returns: []string{"r"}}},
+			Postconditions: []string{"(= post_r pre_x)"},
+		}},
+	}
+	prog, err := lower.Lower(pkg, suite)
+	if err != nil {
+		t.Fatalf("Lower failed: %v", err)
+	}
+	if _, err := ircheck.Check(prog); err != nil {
+		t.Fatalf("ircheck failed: %v", err)
+	}
+	// Verify that 10/d inside panic(fmt.Sprintf(...)) still emitted TrapDivZero!
+	var sawDivZero, sawPanic bool
+	var walk func([]ir.Stmt)
+	walk = func(stmts []ir.Stmt) {
+		for _, s := range stmts {
+			switch s := s.(type) {
+			case ir.Trap:
+				if s.Kind == ir.TrapDivZero {
+					sawDivZero = true
+				}
+				if s.Kind == ir.TrapPanic {
+					sawPanic = true
+				}
+			case ir.If:
+				walk(s.Then)
+				walk(s.Else)
+			}
+		}
+	}
+	for _, fn := range prog.Funcs {
+		if fn.Name == "Check" {
+			walk(fn.Body)
+		}
+	}
+	if !sawDivZero || !sawPanic {
+		t.Fatalf("expected both TrapDivZero (%v) and TrapPanic (%v)", sawDivZero, sawPanic)
+	}
+}
