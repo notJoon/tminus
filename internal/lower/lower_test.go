@@ -242,7 +242,7 @@ func TestUnsupportedOperationsHavePosition(t *testing.T) {
 		{"backward", "L: if x>0 {goto L}", "backward goto"},
 		{"enter_block", "goto L; if x>0 {L: x++}", "jumps into block"},
 		{"loop_variable_address", "for i:=0;i<3;i++ { p:=&i; x+=*p }", "address of loop variable i"},
-		{"range", "for range [2]int{} { x++ }", "*ast.RangeStmt"},
+		{"range", "for range map[int]int{} { x++ }", "*ast.RangeStmt"},
 		{"fallthrough", "switch x{case 0:fallthrough;default:}", "fallthrough"},
 		{"break", "switch x{case 0:break}", "break statement"},
 		{"impossible_assertion", "var e error; _ = e.(int)", "int does not implement error"},
@@ -778,5 +778,63 @@ func DeferInLoop(n int) {
 	}
 	if _, err := lower.Lower(pkg, badSuite); err == nil || !strings.Contains(err.Error(), "unsupported defer inside loop") {
 		t.Fatalf("expected loop defer rejection, got %v", err)
+	}
+}
+
+func TestSliceMakeLiteralAndRangeLowering(t *testing.T) {
+	src := `package p
+
+func SumSlice(a, b int) int {
+	s := []int{a, b}
+	total := 0
+	for _, v := range s {
+		total += v
+	}
+	return total
+}
+
+func InvertWords(x uint64) uint64 {
+	s := make([]uint64, 2)
+	s[0] = x
+	for i := range s {
+		s[i] = ^s[i]
+	}
+	return s[0]
+}
+`
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/p\ngo 1.24\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "p.go"), []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := frontend.Load(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suite := &frontend.SuiteSpec{
+		Specs: []frontend.VerificationSpec{
+			{
+				ID:             "sum_slice",
+				Decls:          []frontend.DeclSpec{{Name: "a", Type: "int"}, {Name: "b", Type: "int"}},
+				Preconditions:  []string{"(= pre_a 10)", "(= pre_b 20)"},
+				Steps:          []frontend.CallStep{{Call: "SumSlice", Args: []string{"a", "b"}, Returns: []string{"r"}}},
+				Postconditions: []string{"(= post_r 30)"},
+			},
+			{
+				ID:             "invert_words",
+				Decls:          []frontend.DeclSpec{{Name: "x", Type: "uint64"}},
+				Steps:          []frontend.CallStep{{Call: "InvertWords", Args: []string{"x"}, Returns: []string{"r"}}},
+				Postconditions: []string{"(= post_r (- 18446744073709551615 pre_x))"},
+			},
+		},
+	}
+	prog, err := lower.Lower(pkg, suite)
+	if err != nil {
+		t.Fatalf("Lower failed: %v", err)
+	}
+	if _, err := ircheck.Check(prog); err != nil {
+		t.Fatalf("ircheck failed: %v", err)
 	}
 }

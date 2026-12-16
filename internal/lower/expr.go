@@ -51,13 +51,15 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 		}
 		return vals[0], nil
 	case *ast.CompositeLit:
-		switch fb.l.types.base(tyID).(type) {
+		switch base := fb.l.types.base(tyID).(type) {
 		case ir.StructType:
 			return fb.structLiteral(e, tyID, tv.Type.Underlying().(*types.Struct))
 		case ir.ArrayType:
 			if len(e.Elts) == 0 {
 				return fb.load(e, tyID, fb.tempLocal(tyID)), nil
 			}
+		case ir.SliceType:
+			return fb.sliceLiteral(e, tyID, base.Elem)
 		}
 		return nil, fmt.Errorf("%s: unsupported composite literal", fb.l.pos(e))
 	case *ast.SliceExpr:
@@ -117,6 +119,86 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 	default:
 		return nil, fmt.Errorf("%s: unsupported Go expression %T", fb.l.pos(expr), expr)
 	}
+}
+
+func (fb *funcBuilder) sliceLiteral(e *ast.CompositeLit, sliceTy, elemTy ir.TypeID) (ir.Operand, error) {
+	for _, elt := range e.Elts {
+		if _, keyed := elt.(*ast.KeyValueExpr); keyed {
+			return nil, fmt.Errorf("%s: unsupported keyed slice literal", fb.l.pos(elt))
+		}
+	}
+	values, err := fb.orderedOperands(e.Elts)
+	if err != nil {
+		return nil, err
+	}
+	n := int64(len(values))
+	arrTy := fb.l.types.intern(ir.ArrayType{Len: n, Elem: elemTy})
+	ptrTy := fb.l.types.intern(ir.PointerType{Elem: arrTy})
+	arrPtr := fb.allocValue(ptrTy)
+	fb.emit(ir.New{Origin: fb.at(e), Dst: arrPtr, Type: arrTy})
+	idxTy := fb.l.types.int64Type()
+	sliceElemGoType := fb.l.pkg.Info.TypeOf(e).Underlying().(*types.Slice).Elem()
+	for i, v := range values {
+		coerced, err := fb.coerceAt(e.Elts[i], v, sliceElemGoType)
+		if err != nil {
+			return nil, err
+		}
+		idx := ir.Const{Type: idxTy, Int: big.NewInt(int64(i))}
+		p := ir.Index{Base: ir.Deref{Ptr: ir.Value{ID: arrPtr}}, Index: idx}
+		fb.emit(ir.Assign{Origin: fb.at(e.Elts[i]), Dst: p, Src: coerced})
+	}
+	lo := ir.Const{Type: idxTy, Int: big.NewInt(0)}
+	hi := ir.Const{Type: idxTy, Int: big.NewInt(n)}
+	return fb.emitEval(e, ir.OpSlice, sliceTy, ir.Value{ID: arrPtr}, lo, hi), nil
+}
+
+func (fb *funcBuilder) lowerMake(c *ast.CallExpr) ([]ir.Operand, error) {
+	info := fb.l.pkg.Info
+	goTy := info.TypeOf(c)
+	if _, ok := goTy.Underlying().(*types.Slice); !ok {
+		return nil, fmt.Errorf("%s: unsupported make type %s", fb.l.pos(c), goTy)
+	}
+	if len(c.Args) < 2 || len(c.Args) > 3 {
+		return nil, fmt.Errorf("%s: unsupported make arity", fb.l.pos(c))
+	}
+	constNonNeg := func(e ast.Expr) (int64, error) {
+		v := info.Types[e].Value
+		if v == nil {
+			return 0, fmt.Errorf("%s: nonconstant make length", fb.l.pos(e))
+		}
+		n, ok := constant.Int64Val(constant.ToInt(v))
+		if !ok || n < 0 {
+			return 0, fmt.Errorf("%s: invalid make length %s", fb.l.pos(e), v)
+		}
+		return n, nil
+	}
+	length, err := constNonNeg(c.Args[1])
+	if err != nil {
+		return nil, err
+	}
+	capacity := length
+	if len(c.Args) == 3 {
+		capacity, err = constNonNeg(c.Args[2])
+		if err != nil {
+			return nil, err
+		}
+		if capacity < length {
+			return nil, fmt.Errorf("%s: make capacity %d smaller than length %d", fb.l.pos(c), capacity, length)
+		}
+	}
+	sliceTy, err := fb.l.types.lower(goTy)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
+	}
+	elemTy := fb.l.types.base(sliceTy).(ir.SliceType).Elem
+	arrTy := fb.l.types.intern(ir.ArrayType{Len: capacity, Elem: elemTy})
+	ptrTy := fb.l.types.intern(ir.PointerType{Elem: arrTy})
+	arrPtr := fb.allocValue(ptrTy)
+	fb.emit(ir.New{Origin: fb.at(c), Dst: arrPtr, Type: arrTy})
+	idxTy := fb.l.types.int64Type()
+	lo := ir.Const{Type: idxTy, Int: big.NewInt(0)}
+	hi := ir.Const{Type: idxTy, Int: big.NewInt(length)}
+	return []ir.Operand{fb.emitEval(c, ir.OpSlice, sliceTy, ir.Value{ID: arrPtr}, lo, hi)}, nil
 }
 
 func (fb *funcBuilder) structLiteral(e *ast.CompositeLit, ty ir.TypeID, st *types.Struct) (ir.Operand, error) {
@@ -635,6 +717,8 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		}
 		fb.emit(ir.Trap{Origin: fb.at(c), Kind: ir.TrapPanic, Cond: ir.Const{Type: fb.l.types.boolType(), Bool: true}})
 		return nil, nil
+	case "make":
+		return fb.lowerMake(c)
 	case "copy":
 		args, err := fb.orderedOperands(c.Args)
 		if err != nil {

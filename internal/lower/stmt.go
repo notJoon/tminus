@@ -52,6 +52,8 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 		return fb.lowerSwitch(s)
 	case *ast.ForStmt:
 		return fb.lowerFor(s)
+	case *ast.RangeStmt:
+		return fb.lowerRange(s)
 	case *ast.LabeledStmt:
 		fb.emit(ir.Label{Origin: fb.at(s.Label), Target: fb.label(s.Label)})
 		return fb.lowerStmt(s.Stmt)
@@ -363,6 +365,182 @@ func (fb *funcBuilder) label(id *ast.Ident) ir.LabelID {
 	fb.labels[id.Name] = target
 	fb.fn.Labels++
 	return target
+}
+
+func (fb *funcBuilder) lowerRange(s *ast.RangeStmt) error {
+	if v := fb.order.addressedIn(s.Pos(), s.End()); v != nil {
+		return fmt.Errorf("%s: unsupported address of loop variable %s", fb.l.pos(s), v.Name())
+	}
+	info := fb.l.pkg.Info
+	xType := info.TypeOf(s.X).Underlying()
+	idxTy := fb.l.types.int64Type()
+	boolTy := fb.l.types.boolType()
+
+	// Evaluate range expression once and compute loop upper bound + element reader.
+	var (
+		limitOp ir.Operand
+		readVal func() (ir.Operand, error)
+		keyTy   ir.TypeID = idxTy
+	)
+	switch t := xType.(type) {
+	case *types.Slice:
+		sv, err := fb.evalExpr(s.X)
+		if err != nil {
+			return err
+		}
+		sliceLocal := fb.tempLocal(fb.operandType(sv))
+		fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: sliceLocal, Src: sv})
+		lenOp := fb.emitEval(s.X, ir.OpLen, idxTy, fb.load(s.X, fb.operandType(sv), sliceLocal))
+		limLocal := fb.tempLocal(idxTy)
+		fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: limLocal, Src: lenOp})
+		limitOp = fb.load(s.X, idxTy, limLocal)
+		elemTy, err := fb.l.types.lower(t.Elem())
+		if err != nil {
+			return fmt.Errorf("%s: %w", fb.l.pos(s.X), err)
+		}
+		readVal = func() (ir.Operand, error) {
+			return nil, nil // placeholder replaced once idxLocal is allocated
+		}
+		_ = elemTy
+		_ = readVal
+		return fb.lowerRangeLoop(s, idxTy, boolTy, limLocal, func(idx ir.Operand) (ir.Operand, error) {
+			sl := fb.load(s.X, fb.fn.Locals[sliceLocal.Local].Type, sliceLocal)
+			return fb.load(s.X, elemTy, ir.SliceIndex{Slice: sl, Index: idx}), nil
+		})
+	case *types.Array:
+		av, err := fb.evalExpr(s.X)
+		if err != nil {
+			return err
+		}
+		arrLocal := fb.tempLocal(fb.operandType(av))
+		fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: arrLocal, Src: av})
+		limLocal := fb.tempLocal(idxTy)
+		fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: limLocal, Src: ir.Const{Type: idxTy, Int: big.NewInt(t.Len())}})
+		elemTy, err := fb.l.types.lower(t.Elem())
+		if err != nil {
+			return fmt.Errorf("%s: %w", fb.l.pos(s.X), err)
+		}
+		return fb.lowerRangeLoop(s, idxTy, boolTy, limLocal, func(idx ir.Operand) (ir.Operand, error) {
+			return fb.load(s.X, elemTy, ir.Index{Base: arrLocal, Index: idx}), nil
+		})
+	case *types.Basic:
+		if t.Info()&types.IsInteger == 0 {
+			return fmt.Errorf("%s: unsupported range over %s", fb.l.pos(s), t)
+		}
+		nv, err := fb.evalExpr(s.X)
+		if err != nil {
+			return err
+		}
+		keyTy = fb.operandType(nv)
+		limLocal := fb.tempLocal(keyTy)
+		fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: limLocal, Src: nv})
+		return fb.lowerRangeLoop(s, keyTy, boolTy, limLocal, nil)
+	default:
+		_ = limitOp
+		return fmt.Errorf("%s: unsupported Go statement *ast.RangeStmt over %s", fb.l.pos(s), xType)
+	}
+}
+
+func (fb *funcBuilder) lowerRangeLoop(
+	s *ast.RangeStmt,
+	idxTy, boolTy ir.TypeID,
+	limLocal ir.Local,
+	readElem func(idx ir.Operand) (ir.Operand, error),
+) error {
+	idxLocal := fb.tempLocal(idxTy)
+	fb.emit(ir.Assign{Origin: fb.at(s), Dst: idxLocal, Src: ir.Const{Type: idxTy, Int: big.NewInt(0)}})
+
+	var cond ir.Operand
+	head, err := fb.capture(func() error {
+		cur := fb.load(s, idxTy, idxLocal)
+		lim := fb.load(s, idxTy, limLocal)
+		cond = fb.emitEval(s, ir.OpLt, boolTy, cur, lim)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	assignRangeVar := func(target ast.Expr, src ir.Operand) error {
+		if target == nil {
+			return nil
+		}
+		if id, ok := ast.Unparen(target).(*ast.Ident); ok {
+			if id.Name == "_" {
+				return nil
+			}
+			var (
+				loc ir.LocalID
+				err error
+			)
+			if v, ok := fb.l.pkg.Info.Defs[id].(*types.Var); ok {
+				loc, err = fb.addLocal(v, fb.l.spanOf(id))
+			} else {
+				loc, err = fb.lookupLocal(id)
+			}
+			if err != nil {
+				return err
+			}
+			coerced, err := fb.coerceAt(target, src, fb.l.pkg.Info.TypeOf(target))
+			if err != nil {
+				return err
+			}
+			fb.emit(ir.Assign{Origin: fb.at(target), Dst: ir.Local{Local: loc}, Src: coerced})
+			return nil
+		}
+		p, err := fb.place(target)
+		if err != nil {
+			return err
+		}
+		fb.placeTraps(target, p)
+		coerced, err := fb.coerceAt(target, src, fb.l.pkg.Info.TypeOf(target))
+		if err != nil {
+			return err
+		}
+		fb.emit(ir.Assign{Origin: fb.at(target), Dst: p.Place, Src: coerced})
+		return nil
+	}
+
+	body, err := fb.capture(func() error {
+		inLoop := fb.inLoop
+		fb.inLoop = true
+		defer func() { fb.inLoop = inLoop }()
+		defer fb.setBreak(breakTo{kind: breakLoop})()
+		if s.Key != nil {
+			if err := assignRangeVar(s.Key, fb.load(s.Key, idxTy, idxLocal)); err != nil {
+				return err
+			}
+		}
+		if s.Value != nil {
+			if readElem == nil {
+				return fmt.Errorf("%s: unsupported range value binding", fb.l.pos(s.Value))
+			}
+			elem, err := readElem(fb.load(s.Value, idxTy, idxLocal))
+			if err != nil {
+				return err
+			}
+			if err := assignRangeVar(s.Value, elem); err != nil {
+				return err
+			}
+		}
+		return fb.lowerStmt(s.Body)
+	})
+	if err != nil {
+		return err
+	}
+
+	post, err := fb.capture(func() error {
+		cur := fb.load(s, idxTy, idxLocal)
+		next := fb.emitEval(s, ir.OpAdd, idxTy, cur, ir.Const{Type: idxTy, Int: big.NewInt(1)})
+		fb.emit(ir.Assign{Origin: fb.at(s), Dst: idxLocal, Src: next})
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	fb.emit(ir.Loop{Origin: fb.at(s), Head: head, Cond: cond, Body: body, Post: post})
+	return nil
 }
 
 func (fb *funcBuilder) lowerFor(s *ast.ForStmt) error {
