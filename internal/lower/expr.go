@@ -161,44 +161,65 @@ func (fb *funcBuilder) lowerMake(c *ast.CallExpr) ([]ir.Operand, error) {
 	if len(c.Args) < 2 || len(c.Args) > 3 {
 		return nil, fmt.Errorf("%s: unsupported make arity", fb.l.pos(c))
 	}
-	constNonNeg := func(e ast.Expr) (int64, error) {
-		v := info.Types[e].Value
-		if v == nil {
-			return 0, fmt.Errorf("%s: nonconstant make length", fb.l.pos(e))
-		}
-		n, ok := constant.Int64Val(constant.ToInt(v))
-		if !ok || n < 0 {
-			return 0, fmt.Errorf("%s: invalid make length %s", fb.l.pos(e), v)
-		}
-		return n, nil
-	}
-	length, err := constNonNeg(c.Args[1])
-	if err != nil {
-		return nil, err
-	}
-	capacity := length
-	if len(c.Args) == 3 {
-		capacity, err = constNonNeg(c.Args[2])
-		if err != nil {
-			return nil, err
-		}
-		if capacity < length {
-			return nil, fmt.Errorf("%s: make capacity %d smaller than length %d", fb.l.pos(c), capacity, length)
-		}
-	}
 	sliceTy, err := fb.l.types.lower(goTy)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
 	}
-	elemTy := fb.l.types.base(sliceTy).(ir.SliceType).Elem
-	arrTy := fb.l.types.intern(ir.ArrayType{Len: capacity, Elem: elemTy})
-	ptrTy := fb.l.types.intern(ir.PointerType{Elem: arrTy})
-	arrPtr := fb.allocValue(ptrTy)
-	fb.emit(ir.New{Origin: fb.at(c), Dst: arrPtr, Type: arrTy})
+	constNonNeg := func(e ast.Expr) (int64, bool, error) {
+		v := info.Types[e].Value
+		if v == nil {
+			return 0, false, nil
+		}
+		n, ok := constant.Int64Val(constant.ToInt(v))
+		if !ok || n < 0 {
+			return 0, true, fmt.Errorf("%s: invalid make length %s", fb.l.pos(e), v)
+		}
+		return n, true, nil
+	}
+	length, lenConst, err := constNonNeg(c.Args[1])
+	if err != nil {
+		return nil, err
+	}
+	capacity, capConst := length, lenConst
+	if len(c.Args) == 3 {
+		capacity, capConst, err = constNonNeg(c.Args[2])
+		if err != nil {
+			return nil, err
+		}
+		if lenConst && capConst && capacity < length {
+			return nil, fmt.Errorf("%s: make capacity %d smaller than length %d", fb.l.pos(c), capacity, length)
+		}
+	}
 	idxTy := fb.l.types.int64Type()
-	lo := ir.Const{Type: idxTy, Int: big.NewInt(0)}
-	hi := ir.Const{Type: idxTy, Int: big.NewInt(length)}
-	return []ir.Operand{fb.emitEval(c, ir.OpSlice, sliceTy, ir.Value{ID: arrPtr}, lo, hi)}, nil
+	if lenConst && capConst {
+		elemTy := fb.l.types.base(sliceTy).(ir.SliceType).Elem
+		arrTy := fb.l.types.intern(ir.ArrayType{Len: capacity, Elem: elemTy})
+		ptrTy := fb.l.types.intern(ir.PointerType{Elem: arrTy})
+		arrPtr := fb.allocValue(ptrTy)
+		fb.emit(ir.New{Origin: fb.at(c), Dst: arrPtr, Type: arrTy})
+		lo := ir.Const{Type: idxTy, Int: big.NewInt(0)}
+		hi := ir.Const{Type: idxTy, Int: big.NewInt(length)}
+		return []ir.Operand{fb.emitEval(c, ir.OpSlice, sliceTy, ir.Value{ID: arrPtr}, lo, hi)}, nil
+	}
+	// Dynamic length/capacity make([]T, len [, cap]): emit builtin "make".
+	makeArgs, err := fb.orderedOperands(c.Args[1:])
+	if err != nil {
+		return nil, err
+	}
+	boolTy := fb.l.types.boolType()
+	zero := ir.Const{Type: idxTy, Int: big.NewInt(0)}
+	for i, arg := range makeArgs {
+		if fb.operandType(arg) != idxTy {
+			makeArgs[i] = fb.emitEval(c.Args[1+i], ir.OpConvert, idxTy, arg)
+		}
+	}
+	fb.emit(ir.Trap{Origin: fb.at(c), Kind: ir.TrapBounds, Cond: fb.emitEval(c, ir.OpLt, boolTy, makeArgs[0], zero)})
+	if len(makeArgs) == 2 {
+		fb.emit(ir.Trap{Origin: fb.at(c), Kind: ir.TrapBounds, Cond: fb.emitEval(c, ir.OpLt, boolTy, makeArgs[1], makeArgs[0])})
+	}
+	dst := fb.allocValue(sliceTy)
+	fb.emit(ir.Call{Origin: fb.at(c), Callee: ir.Callee{Kind: ir.CalleeBuiltin, Name: "make"}, Args: makeArgs, Dsts: []ir.ValueID{dst}})
+	return []ir.Operand{ir.Value{ID: dst}}, nil
 }
 
 func (fb *funcBuilder) structLiteral(e *ast.CompositeLit, ty ir.TypeID, st *types.Struct) (ir.Operand, error) {

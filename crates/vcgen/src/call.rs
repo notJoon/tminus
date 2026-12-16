@@ -34,6 +34,50 @@ impl<'a> Executor<'a> {
         origin: &'a ir::Origin,
         active: TermId,
     ) -> Result<(), VcError> {
+        if callee.kind == CalleeKind::Builtin && callee.name == "make" {
+            let [result] = dsts else {
+                return invalid_ir!("make arity");
+            };
+            if args.is_empty() || args.len() > 2 {
+                return invalid_ir!("make arity");
+            }
+            let len_term = self.eval_scalar(frame, &args[0])?;
+            let len = self.terms.slice_bound(len_term)?;
+            if args.len() == 2 {
+                let cap_term = self.eval_scalar(frame, &args[1])?;
+                let cap = self.terms.slice_bound(cap_term)?;
+                if cap < len {
+                    return self.set_value(
+                        frame,
+                        *result,
+                        Val::Slice(crate::state::SliceHeader {
+                            backing: Vec::new(),
+                            window: crate::term::SliceWindow::Nil,
+                        }),
+                    );
+                }
+            }
+            let slice_ty_id = func.value_ty(*result)?;
+            let Type::Slice { elem } = self.program.underlying(slice_ty_id)? else {
+                return invalid_ir!("make requires slice result");
+            };
+            let elem_term_ty = self.program.term_ty(*elem)?;
+            let Val::Scalar(zero) = self.zero_val(*elem)? else {
+                return unsupported!("non-scalar make element");
+            };
+            let arr_ty = Ty::Array {
+                index: Box::new(Ty::MathInt),
+                elem: Box::new(elem_term_ty),
+            };
+            let arr = self.terms.intern(TermOp::ConstArray, arr_ty, [zero]);
+            let obj_idx = self.storage.alloc(slice_ty_id, Val::Array(arr));
+            let slice = crate::state::SliceHeader {
+                backing: vec![(obj_idx, crate::term::TRUE)],
+                window: crate::term::SliceWindow::Elements { offset: 0, len },
+            };
+            return self.set_value(frame, *result, Val::Slice(slice));
+        }
+
         if callee.kind == CalleeKind::Builtin && callee.name == "copy" {
             let ([d, s], [result]) = (args, dsts) else {
                 return invalid_ir!("copy arity");
