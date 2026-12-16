@@ -292,24 +292,50 @@ impl<'a> Executor<'a> {
                 args,
                 ..
             } => {
-                let [ptr, lo, hi] = args.as_slice() else {
-                    return invalid_ir!("array slice arity");
-                };
-                let (id, ty) = self.pointer(frame, ptr)?;
-                let Type::Array { len, .. } = self.program.underlying(ty)? else {
-                    return invalid_ir!("array slice base");
+                let [base, lo, hi] = args.as_slice() else {
+                    return invalid_ir!("slice arity");
                 };
                 let (off, hi) = (self.eval_scalar(frame, lo)?, self.eval_scalar(frame, hi)?);
                 let (start, end) = (self.terms.slice_bound(off)?, self.terms.slice_bound(hi)?);
-                if start > end || end > *len {
-                    return invalid_ir!("invalid constant array slice bounds");
-                }
-                let slice = SliceHeader {
-                    backing: self.object_candidates(id, ty)?,
-                    window: SliceWindow::Elements {
-                        offset: start,
-                        len: end - start,
-                    },
+                let slice = match self.eval_operand(frame, base)? {
+                    Val::Slice(parent) => {
+                        let (base_off, base_len) = parent.window.offset_and_len();
+                        if start > end || end > base_len {
+                            SliceHeader {
+                                backing: Vec::new(),
+                                window: SliceWindow::Nil,
+                            }
+                        } else if matches!(parent.window, SliceWindow::Nil) && start == 0 && end == 0 {
+                            SliceHeader {
+                                backing: Vec::new(),
+                                window: SliceWindow::Nil,
+                            }
+                        } else {
+                            SliceHeader {
+                                backing: parent.backing,
+                                window: SliceWindow::Elements {
+                                    offset: base_off + start,
+                                    len: end - start,
+                                },
+                            }
+                        }
+                    }
+                    _ => {
+                        let (id, ty) = self.pointer(frame, base)?;
+                        let Type::Array { len, .. } = self.program.underlying(ty)? else {
+                            return invalid_ir!("array slice base");
+                        };
+                        if start > end || end > *len {
+                            return invalid_ir!("invalid constant array slice bounds");
+                        }
+                        SliceHeader {
+                            backing: self.object_candidates(id, ty)?,
+                            window: SliceWindow::Elements {
+                                offset: start,
+                                len: end - start,
+                            },
+                        }
+                    }
                 };
                 self.set_value(frame, *dst, Val::Slice(slice))
             }

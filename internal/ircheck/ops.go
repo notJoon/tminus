@@ -38,14 +38,25 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 			return fmt.Errorf("panicked requires a harness and bool result")
 		}
 	case ir.OpSlice:
-		ptr, ok := fc.underlying(args[0]).(ir.PointerType)
-		if !ok {
-			return fmt.Errorf("slice requires array pointer")
-		}
-		array, ok := fc.underlying(ptr.Elem).(ir.ArrayType)
 		sl, slice := fc.underlying(dst).(ir.SliceType)
-		if !ok || !slice || !sameType(fc.prog, array.Elem, sl.Elem) || !isInt(args[1]) || !isInt(args[2]) {
-			return fmt.Errorf("invalid array slice types")
+		if !slice || !isInt(args[1]) || !isInt(args[2]) {
+			return fmt.Errorf("invalid slice types")
+		}
+		var elem ir.TypeID
+		switch base := fc.underlying(args[0]).(type) {
+		case ir.PointerType:
+			array, ok := fc.underlying(base.Elem).(ir.ArrayType)
+			if !ok {
+				return fmt.Errorf("slice requires array pointer or slice")
+			}
+			elem = array.Elem
+		case ir.SliceType:
+			elem = base.Elem
+		default:
+			return fmt.Errorf("slice requires array pointer or slice")
+		}
+		if !sameType(fc.prog, elem, sl.Elem) {
+			return fmt.Errorf("invalid slice element type")
 		}
 	case ir.OpConvert:
 		if iface, ok := fc.underlying(dst).(ir.InterfaceType); ok {

@@ -372,15 +372,57 @@ func (fb *funcBuilder) indexPlace(e *ast.IndexExpr) (loweredPlace, error) {
 	return loweredPlace{ir.Index{Base: base, Index: idx}, array.Len()}, err
 }
 
-// arraySlice handles two-index slices with statically checked array bounds.
+// arraySlice handles two-index slices on arrays, array pointers, and slices.
 func (fb *funcBuilder) arraySlice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, error) {
+	if e.Slice3 {
+		return nil, fmt.Errorf("%s: expected two-index array slice", fb.l.pos(e))
+	}
 	base := fb.l.pkg.Info.TypeOf(e.X)
+	if _, isSlice := base.Underlying().(*types.Slice); isSlice {
+		sl, err := fb.evalExpr(e.X)
+		if err != nil {
+			return nil, err
+		}
+		idxTy := fb.l.types.int64Type()
+		boolTy := fb.l.types.boolType()
+		length := fb.emitEval(e, ir.OpLen, idxTy, sl)
+		var lo ir.Operand = ir.Const{Type: idxTy, Int: big.NewInt(0)}
+		if e.Low != nil {
+			v, err := fb.evalExpr(e.Low)
+			if err != nil {
+				return nil, err
+			}
+			if fb.operandType(v) != idxTy {
+				v = fb.emitEval(e.Low, ir.OpConvert, idxTy, v)
+			}
+			lo = v
+		}
+		var hi ir.Operand = length
+		if e.High != nil {
+			v, err := fb.evalExpr(e.High)
+			if err != nil {
+				return nil, err
+			}
+			if fb.operandType(v) != idxTy {
+				v = fb.emitEval(e.High, ir.OpConvert, idxTy, v)
+			}
+			hi = v
+		}
+		zero := ir.Const{Type: idxTy, Int: big.NewInt(0)}
+		loNeg := fb.emitEval(e, ir.OpLt, boolTy, lo, zero)
+		hiLtLo := fb.emitEval(e, ir.OpLt, boolTy, hi, lo)
+		hiGtLen := fb.emitEval(e, ir.OpGt, boolTy, hi, length)
+		fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: loNeg})
+		fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: hiLtLo})
+		fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: hiGtLen})
+		return fb.emitEval(e, ir.OpSlice, ty, sl, lo, hi), nil
+	}
 	ptr, indirect := base.Underlying().(*types.Pointer)
 	if indirect {
 		base = ptr.Elem()
 	}
 	array, ok := base.Underlying().(*types.Array)
-	if !ok || e.Slice3 {
+	if !ok {
 		return nil, fmt.Errorf("%s: expected two-index array slice", fb.l.pos(e))
 	}
 	bounds := [2]constant.Value{constant.MakeInt64(0), constant.MakeInt64(array.Len())}
