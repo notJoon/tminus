@@ -26,26 +26,19 @@ impl Executor<'_> {
                 };
                 let x = self.eval_scalar(frame, a)?;
                 let y = self.eval_scalar(frame, b)?;
-                if let Some(value) = self.terms.fold_string_concat(x, y) {
-                    return Ok(Val::Scalar(value));
-                }
-                const CONCAT: &str = "$str_concat";
-                if active != FALSE {
-                    let site = frame.to_origin(origin);
+                let (value, assumption) = self.terms.string_concat(x, y);
+                if active != FALSE
+                    && let Some(name) = assumption
+                {
                     self.record_call_assumption(
-                        &site.location(&self.program.files),
+                        &frame.to_origin(origin),
                         "uninterpreted",
-                        (CONCAT, None),
+                        (name, None),
                         None,
                         None,
-                        &site,
                     );
                 }
-                Ok(Val::Scalar(self.terms.intern(
-                    TermOp::Apply(CONCAT.into()),
-                    Ty::Str,
-                    [x, y],
-                )))
+                Ok(Val::Scalar(value))
             }
             Op::Slice => self.eval_slice(frame, args, ty, active),
             Op::Len | Op::Cap => {
@@ -58,8 +51,8 @@ impl Executor<'_> {
                 match (op, self.eval_operand(frame, arg)?) {
                     (Op::Len, Val::Slice(s)) => Ok(Val::Scalar(s.len)),
                     (Op::Cap, Val::Slice(s)) => Ok(Val::Scalar(s.cap)),
-                    (Op::Len, Val::Scalar(s)) if *self.terms.ty(s) == Ty::Str => {
-                        let (length, constraint) = self.terms.string_len(s);
+                    (Op::Len, Val::Scalar(s)) => {
+                        let (length, constraint) = self.terms.scalar_len(s)?;
                         if let Some(term) = constraint {
                             self.assumptions.push(Assumption {
                                 term,
@@ -67,35 +60,6 @@ impl Executor<'_> {
                             });
                         }
                         Ok(Val::Scalar(length))
-                    }
-                    (Op::Len, Val::Scalar(x)) if matches!(self.terms.ty(x), Ty::Sort(_)) => {
-                        let sort_name = match self.terms.ty(x) {
-                            Ty::Sort(name) => name.clone(),
-                            _ => unreachable!(),
-                        };
-                        let fn_name = format!("$ext_len_{sort_name}");
-                        let len = self.terms.intern(TermOp::Apply(fn_name), GO_INT, [x]);
-                        let zero = self.terms.int_lit(0.into(), GO_INT);
-                        let max = self.terms.int_lit(i64::MAX.into(), GO_INT);
-                        let non_neg = self.terms.intern(TermOp::Le, Ty::Bool, [zero, len]);
-                        let bounded = self.terms.intern(TermOp::Le, Ty::Bool, [len, max]);
-                        let nil_val = self.terms.intern(
-                            TermOp::Var(format!("$nil_{sort_name}")),
-                            Ty::Sort(sort_name),
-                            [],
-                        );
-                        let is_nil = self.terms.eq(x, nil_val);
-                        let zero_len = self.terms.eq(len, zero);
-                        let nil_zero =
-                            self.terms
-                                .intern(TermOp::Implies, Ty::Bool, [is_nil, zero_len]);
-                        let in_range = self.terms.and(non_neg, bounded);
-                        let term = self.terms.and(in_range, nil_zero);
-                        self.assumptions.push(Assumption {
-                            term,
-                            origin: frame.to_origin(origin),
-                        });
-                        Ok(Val::Scalar(len))
                     }
                     _ => invalid_ir!("invalid {op:?} operand"),
                 }

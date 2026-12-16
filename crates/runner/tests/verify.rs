@@ -1140,3 +1140,20 @@ fn string_abstractions_and_contract_literals() {
     assert_eq!(row("Literal_concat")["conditional"], false);
     assert_eq!(row("Bound_literal")["verdict"], "unsat");
 }
+
+#[test]
+fn contract_literals_require_lowercase_hex_bytes() {
+    let mut program: Program =
+        serde_json::from_slice(&lower_spec("testdata/strings/concat.spec.json")).unwrap();
+    let index = program
+        .specs
+        .iter()
+        .position(|s| s.id == "Bound_literal")
+        .unwrap();
+    for hex in ["f", "FF", "zz"] {
+        program.specs[index].contracts.values_mut().next().unwrap()[0].literals[0].string_hex =
+            hex.into();
+        let error = vcgen::generate(&program, &program.specs[index]).unwrap_err();
+        assert!(error.to_string().contains("lowercase hex bytes"));
+    }
+}

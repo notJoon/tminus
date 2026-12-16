@@ -14,8 +14,8 @@ use crate::state::{Frame, SsaValue, Storage, Val};
 use crate::term::{FALSE, TRUE, TermId, TermOp, Terms, Ty};
 use crate::value::{CallMode, Choice, CreationContext, IfaceBox};
 use crate::{
-    Assumption, CallAssumption, ModelValue, Obligation, ObligationKind, RawBind, RawId, RawSmt,
-    VcError, VerificationConditions, at, at_mut,
+    Assumption, CallAssumption, ModelValue, Obligation, ObligationKind, Origin, RawBind, RawId,
+    RawSmt, VcError, VerificationConditions, at, at_mut,
 };
 
 pub(crate) const MAX_INLINE_DEPTH: usize = 12;
@@ -113,9 +113,9 @@ pub(crate) struct Executor<'a> {
     pub applied_contracts: BTreeMap<ContractId, Vec<(TermId, TermId)>>,
     pub boxes: Vec<IfaceBox<'a>>,
     pub tag_cache: HashMap<(TermId, TypeId), TermId>,
-    pub raws: Vec<RawSmt>,
+    raws: Vec<RawSmt>,
     pub assumptions: Vec<Assumption>,
-    pub obligations: Vec<Obligation>,
+    obligations: Vec<Obligation>,
     pub call_counts: HashMap<ActiveCall, usize>,
     pub opaque: HashMap<&'a str, CallMode>,
     pub seen_assumptions: HashSet<(String, &'static str, &'a str, Option<&'a str>)>,
@@ -315,24 +315,18 @@ impl<'a> Executor<'a> {
                 binds,
             } => {
                 let dst_ty = self.program.term_ty(func.value_ty(*dst)?)?;
-                let mut bind_terms = Vec::with_capacity(binds.len());
-                let mut typed_binds = Vec::with_capacity(binds.len());
+                let mut bindings = Vec::with_capacity(binds.len());
                 for b in binds {
-                    bind_terms.push(self.binding(frame, &b.val, &b.name)?);
-                    typed_binds.push(RawBind {
+                    let term = self.binding(frame, &b.val, &b.name)?;
+                    let bind = RawBind {
                         ty: Some(self.operand_type(frame, &b.val)?),
                         name: b.name.clone(),
                         role: b.role,
                         referenced: b.referenced,
-                    });
+                    };
+                    bindings.push((bind, term));
                 }
-                let raw_id = RawId(self.raws.len() as u32);
-                self.raws.push(RawSmt {
-                    text: text.clone(),
-                    binds: typed_binds,
-                    origin: frame.to_origin(origin),
-                });
-                let tid = self.terms.intern(TermOp::Raw(raw_id), dst_ty, bind_terms);
+                let tid = self.raw_term(frame.to_origin(origin), text, dst_ty, bindings);
                 self.set_value(frame, *dst, Val::Scalar(tid))
             }
 
@@ -705,6 +699,24 @@ impl<'a> Executor<'a> {
         Ok(())
     }
 
+    /// Raw SMT metadata and term arguments must use the same binding order.
+    pub(crate) fn raw_term(
+        &mut self,
+        origin: Origin,
+        text: &str,
+        ty: Ty,
+        bindings: Vec<(RawBind, TermId)>,
+    ) -> TermId {
+        let id = RawId(self.raws.len() as u32);
+        let (binds, args): (_, Vec<_>) = bindings.into_iter().unzip();
+        self.raws.push(RawSmt {
+            text: text.into(),
+            binds,
+            origin,
+        });
+        self.terms.intern(TermOp::Raw(id), ty, args)
+    }
+
     pub(crate) fn eval_operand(&mut self, frame: &Frame, op: &Operand) -> Result<Val, VcError> {
         match op {
             Operand::Value { id } => Ok(frame.value(*id)?.load()),
@@ -734,20 +746,7 @@ impl<'a> Executor<'a> {
                     };
                     Ok(Val::Scalar(self.terms.int_lit(n, int_ty)))
                 }
-                Ty::Str => {
-                    if !string_hex.len().is_multiple_of(2)
-                        || !string_hex
-                            .bytes()
-                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                    {
-                        return invalid_ir!("string literal requires lowercase hex bytes");
-                    }
-                    Ok(Val::Scalar(self.terms.intern(
-                        TermOp::StringLiteral(string_hex.clone()),
-                        Ty::Str,
-                        [],
-                    )))
-                }
+                Ty::Str => Ok(Val::Scalar(self.terms.string_literal(string_hex)?)),
                 Ty::Bool => Ok(Val::Scalar(Terms::bool_term(*b))),
                 other => unsupported!("constant of type {other:?}"),
             },

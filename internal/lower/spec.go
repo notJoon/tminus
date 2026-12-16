@@ -14,26 +14,27 @@ import (
 	"github.com/notJoon/tminus/internal/ir"
 )
 
-func selectPredicates(spec *frontend.VerificationSpec) (specSelection, error) {
+func (s *selector) selectPredicates(spec *frontend.VerificationSpec) (specSelection, error) {
 	selected := specSelection{
 		paths:       map[string]resolvedPath{},
 		symbols:     map[string]bool{},
 		postSymbols: map[string]bool{},
 		contracts:   map[*types.Func][]*frontend.Predicate{},
 	}
-	parse := func(texts []string) ([]*frontend.Predicate, error) {
+	parse := func(texts []string, refs map[string]bool) ([]*frontend.Predicate, error) {
 		var out []*frontend.Predicate
 		for _, text := range texts {
 			pred, err := spec.Predicate(text)
 			if err != nil {
 				return nil, fmt.Errorf("spec %s: %w", spec.ID, err)
 			}
+			maps.Copy(refs, pred.Symbols)
 			out = append(out, pred)
 		}
 		return out, nil
 	}
 	var err error
-	selected.pre, err = parse(spec.Preconditions)
+	selected.pre, err = parse(spec.Preconditions, selected.symbols)
 	if err != nil {
 		return specSelection{}, err
 	}
@@ -41,16 +42,26 @@ func selectPredicates(spec *frontend.VerificationSpec) (specSelection, error) {
 	if spec.Outcome == "panics" {
 		posts = append(slices.Clip(posts), "post_panicked")
 	}
-	selected.post, err = parse(posts)
+	selected.post, err = parse(posts, selected.postSymbols)
 	if err != nil {
 		return specSelection{}, err
 	}
-	for _, p := range selected.post {
-		maps.Copy(selected.postSymbols, p.Symbols)
-	}
 	maps.Copy(selected.symbols, selected.postSymbols)
-	for _, p := range selected.pre {
-		maps.Copy(selected.symbols, p.Symbols)
+	selected.reserved = selected.symbols
+	if len(spec.Contracts) == 0 {
+		return selected, nil
+	}
+	selected.reserved = maps.Clone(selected.symbols)
+	for _, name := range slices.Sorted(maps.Keys(spec.Contracts)) {
+		f := s.resolveContract(name)
+		if f == nil {
+			return specSelection{}, fmt.Errorf("spec %s: unknown contract function %q", spec.ID, name)
+		}
+		s.contracts[name] = f
+		selected.contracts[f], err = parse(spec.Contracts[name], selected.reserved)
+		if err != nil {
+			return specSelection{}, err
+		}
 	}
 	return selected, nil
 }
@@ -156,7 +167,7 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 		id := *l.contractIDs[f]
 		contracts[id] = make([]ir.Predicate, len(predicates))
 		for i, p := range predicates {
-			text, lits := rewriteLiterals(p, sb.symbols)
+			text, lits := rewriteLiterals(p, sb.reserved)
 			contracts[id][i] = ir.Predicate{
 				Text:     text,
 				Symbols:  slices.Sorted(maps.Keys(p.Symbols)),
@@ -412,8 +423,6 @@ func (sb *specBuilder) snapshot(label string) error {
 	return sb.bindObserved(label)
 }
 
-const literalPrefix = "$str_"
-
 func rewriteLiterals(p *frontend.Predicate, reserved map[string]bool) (string, []ir.LiteralBind) {
 	if len(p.Literals) == 0 {
 		return p.Text, nil
@@ -424,7 +433,7 @@ func rewriteLiterals(p *frontend.Predicate, reserved map[string]bool) (string, [
 	seen := map[string]bool{}
 	for _, span := range p.Literals {
 		literal := hex.EncodeToString([]byte(span.Value))
-		name := literalPrefix + literal
+		name := "$str_" + literal
 		for reserved[name] {
 			name += "$"
 		}
@@ -449,7 +458,7 @@ func (sb *specBuilder) lowerConds(kind string, conds []*frontend.Predicate, bind
 		for i := range local {
 			local[i].Referenced = p.Symbols[local[i].Name]
 		}
-		text, lits := rewriteLiterals(p, sb.symbols)
+		text, lits := rewriteLiterals(p, sb.reserved)
 		for _, lit := range lits {
 			val := ir.Const{Type: sb.l.types.stringType(), StringHex: lit.StringHex}
 			local = append(local, ir.Bind{Name: lit.Name, Role: ir.BindLiteral, Referenced: true, Val: val})

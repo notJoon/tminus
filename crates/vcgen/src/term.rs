@@ -225,37 +225,72 @@ impl Terms {
         }
     }
 
-    pub fn fold_string_concat(&mut self, x: TermId, y: TermId) -> Option<TermId> {
+    pub fn scalar_zero(&mut self, ty: Ty) -> Result<TermId, VcError> {
+        let op = match &ty {
+            Ty::Bool => return Ok(FALSE),
+            Ty::Str => TermOp::StringLiteral(String::new()),
+            Ty::Sort(name) => TermOp::Var(format!("$nil_{name}")),
+            Ty::Int { .. } | Ty::MathInt => TermOp::Int(BigInt::ZERO),
+            Ty::Array { .. } => return invalid_ir!("expected scalar type"),
+        };
+        Ok(self.intern(op, ty, []))
+    }
+
+    pub fn string_literal(&mut self, hex: &str) -> Result<TermId, VcError> {
+        if !hex.len().is_multiple_of(2)
+            || !hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return invalid_ir!("string literal requires lowercase hex bytes");
+        }
+        Ok(self.intern(TermOp::StringLiteral(hex.into()), Ty::Str, []))
+    }
+
+    /// Returns the uninterpreted function name only when this addition needs an assumption.
+    pub fn string_concat(&mut self, x: TermId, y: TermId) -> (TermId, Option<&'static str>) {
+        const CONCAT: &str = "$str_concat";
         // Bound eager copies during repeated doubling. Each byte uses two hex digits.
         const MAX_HEX: usize = 2 * 4096;
         match (&self.node(x).op, &self.node(y).op) {
-            (TermOp::StringLiteral(a), _) if a.is_empty() => Some(y),
-            (_, TermOp::StringLiteral(b)) if b.is_empty() => Some(x),
+            (TermOp::StringLiteral(a), _) if a.is_empty() => (y, None),
+            (_, TermOp::StringLiteral(b)) if b.is_empty() => (x, None),
             (TermOp::StringLiteral(a), TermOp::StringLiteral(b))
                 if a.len() + b.len() <= MAX_HEX =>
             {
-                Some(self.intern(TermOp::StringLiteral(format!("{a}{b}")), Ty::Str, []))
+                (
+                    self.intern(TermOp::StringLiteral(format!("{a}{b}")), Ty::Str, []),
+                    None,
+                )
             }
-            _ => None,
+            _ => (
+                self.intern(TermOp::Apply(CONCAT.into()), Ty::Str, [x, y]),
+                Some(CONCAT),
+            ),
         }
     }
 
-    /// Byte count and the domain constraint needed for symbolic strings.
-    pub fn string_len(&mut self, s: TermId) -> (TermId, Option<TermId>) {
-        if let TermOp::StringLiteral(hex) = &self.node(s).op {
-            return (self.int_lit((hex.len() / 2).into(), GO_INT), None);
+    /// Only strings have a unique value of length zero. An opaque slice may be empty and non-nil.
+    pub fn scalar_len(&mut self, value: TermId) -> Result<(TermId, Option<TermId>), VcError> {
+        if let TermOp::StringLiteral(hex) = &self.node(value).op {
+            return Ok((self.int_lit((hex.len() / 2).into(), GO_INT), None));
         }
-        let len = self.intern(TermOp::StringLen, GO_INT, [s]);
+        let (op, zero_rule) = match self.ty(value) {
+            Ty::Str => (TermOp::StringLen, TermOp::Eq),
+            Ty::Sort(name) => (TermOp::Apply(format!("$ext_len_{name}")), TermOp::Implies),
+            _ => return invalid_ir!("invalid Len operand"),
+        };
+        let len = self.intern(op, GO_INT, [value]);
         let zero = self.int_lit(0.into(), GO_INT);
         let max = self.int_lit(i64::MAX.into(), GO_INT);
         let non_neg = self.intern(TermOp::Le, Ty::Bool, [zero, len]);
         let bounded = self.intern(TermOp::Le, Ty::Bool, [len, max]);
-        let empty = self.intern(TermOp::StringLiteral(String::new()), Ty::Str, []);
-        let is_empty = self.eq(s, empty);
+        let empty = self.scalar_zero(self.ty(value).clone())?;
+        let is_empty = self.eq(value, empty);
         let zero_len = self.eq(len, zero);
-        let consistent = self.eq(is_empty, zero_len);
+        let consistent = self.intern(zero_rule, Ty::Bool, [is_empty, zero_len]);
         let in_range = self.and(non_neg, bounded);
-        (len, Some(self.and(in_range, consistent)))
+        Ok((len, Some(self.and(in_range, consistent))))
     }
 
     pub fn const_array(&mut self, zero: TermId) -> TermId {
@@ -410,11 +445,32 @@ mod tests {
     #[test]
     fn repeated_string_doubling_stays_compact() {
         let mut terms = Terms::new();
-        let mut s = terms.intern(TermOp::StringLiteral("61".into()), Ty::Str, []);
-        for _ in 0..12 {
-            s = terms.fold_string_concat(s, s).unwrap();
+        let mut s = terms.string_literal("61").unwrap();
+        for step in 1..=34 {
+            let (next, assumption) = terms.string_concat(s, s);
+            assert_eq!(assumption.is_some(), step > 12);
+            s = next;
         }
-        assert!(terms.fold_string_concat(s, s).is_none());
+        let empty = terms.string_literal("").unwrap();
+        assert_eq!(terms.string_concat(s, empty), (s, None));
+    }
+
+    #[test]
+    fn length_zero_identifies_only_the_empty_string() {
+        let mut terms = Terms::new();
+        for (ty, rule) in [
+            (Ty::Str, TermOp::Eq),
+            (Ty::Sort("Values".into()), TermOp::Implies),
+        ] {
+            let value = terms.fresh_var(ty.clone());
+            let (length, constraint) = terms.scalar_len(value).unwrap();
+            let zero = terms.scalar_zero(ty).unwrap();
+            let is_zero = terms.eq(value, zero);
+            let n = terms.int_lit(0.into(), GO_INT);
+            let zero_len = terms.eq(length, n);
+            let expected = terms.intern(rule, Ty::Bool, [is_zero, zero_len]);
+            assert!(terms.node(constraint.unwrap()).args.contains(&expected));
+        }
     }
 
     #[test]

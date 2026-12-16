@@ -66,7 +66,6 @@ type Origin struct {
 	Spec *SpecPath `json:"spec,omitempty"`
 }
 
-// Spec is one verification spec. Its harness is a synthetic func with Assume and Assert.
 type LiteralBind struct {
 	Name      string `json:"name"`
 	StringHex string `json:"string_hex"`
@@ -78,6 +77,7 @@ type Predicate struct {
 	Literals []LiteralBind `json:"literals,omitempty"`
 }
 
+// Spec is one verification spec. Its harness is a synthetic func with Assume and Assert.
 type Spec struct {
 	OpaqueFunction []string                   `json:"opaque_function,omitempty"`
 	Opaque         []string                   `json:"opaque,omitempty"`
