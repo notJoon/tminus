@@ -20,6 +20,33 @@ impl Executor<'_> {
         active: TermId,
     ) -> Result<Val, VcError> {
         match op {
+            Op::Add if matches!(self.program.underlying(ty)?, Type::String) => {
+                let [a, b] = args else {
+                    return invalid_ir!("string addition expects two operands");
+                };
+                let x = self.eval_scalar(frame, a)?;
+                let y = self.eval_scalar(frame, b)?;
+                if let Some(value) = self.terms.fold_string_concat(x, y) {
+                    return Ok(Val::Scalar(value));
+                }
+                const CONCAT: &str = "$str_concat";
+                if active != FALSE {
+                    let site = frame.to_origin(origin);
+                    self.record_call_assumption(
+                        &site.location(&self.program.files),
+                        "uninterpreted",
+                        (CONCAT, None),
+                        None,
+                        None,
+                        &site,
+                    );
+                }
+                Ok(Val::Scalar(self.terms.intern(
+                    TermOp::Apply(CONCAT.into()),
+                    Ty::Str,
+                    [x, y],
+                )))
+            }
             Op::Slice => self.eval_slice(frame, args, ty, active),
             Op::Len | Op::Cap => {
                 let [arg] = args else {

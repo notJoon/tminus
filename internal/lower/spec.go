@@ -156,7 +156,7 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 		id := *l.contractIDs[f]
 		contracts[id] = make([]ir.Predicate, len(predicates))
 		for i, p := range predicates {
-			text, lits := rewriteContractLiterals(p, sb.symbols)
+			text, lits := rewriteLiterals(p, sb.symbols)
 			contracts[id][i] = ir.Predicate{
 				Text:     text,
 				Symbols:  slices.Sorted(maps.Keys(p.Symbols)),
@@ -412,7 +412,9 @@ func (sb *specBuilder) snapshot(label string) error {
 	return sb.bindObserved(label)
 }
 
-func rewriteContractLiterals(p *frontend.Predicate, reserved map[string]bool) (string, []ir.LiteralBind) {
+const literalPrefix = "$str_"
+
+func rewriteLiterals(p *frontend.Predicate, reserved map[string]bool) (string, []ir.LiteralBind) {
 	if len(p.Literals) == 0 {
 		return p.Text, nil
 	}
@@ -422,7 +424,7 @@ func rewriteContractLiterals(p *frontend.Predicate, reserved map[string]bool) (s
 	seen := map[string]bool{}
 	for _, span := range p.Literals {
 		literal := hex.EncodeToString([]byte(span.Value))
-		name := "$str_" + literal
+		name := literalPrefix + literal
 		for reserved[name] {
 			name += "$"
 		}
@@ -447,25 +449,12 @@ func (sb *specBuilder) lowerConds(kind string, conds []*frontend.Predicate, bind
 		for i := range local {
 			local[i].Referenced = p.Symbols[local[i].Name]
 		}
-		var text strings.Builder
-		start := 0
-		seen := map[string]bool{}
-		for _, span := range p.Literals {
-			literal := hex.EncodeToString([]byte(span.Value))
-			name := "$str_" + literal
-			for sb.symbols[name] {
-				name += "$"
-			}
-			if !seen[name] {
-				local = append(local, ir.Bind{Name: name, Role: ir.BindLiteral, Referenced: true, Val: ir.Const{Type: sb.l.types.stringType(), StringHex: literal}})
-				seen[name] = true
-			}
-			text.WriteString(p.Text[start:span.Start])
-			text.WriteString(" " + name + " ")
-			start = span.End
+		text, lits := rewriteLiterals(p, sb.symbols)
+		for _, lit := range lits {
+			val := ir.Const{Type: sb.l.types.stringType(), StringHex: lit.StringHex}
+			local = append(local, ir.Bind{Name: lit.Name, Role: ir.BindLiteral, Referenced: true, Val: val})
 		}
-		text.WriteString(p.Text[start:])
-		sb.emit(ir.Raw{Origin: sb.specOrigin(field), Dst: dst, Text: text.String(), Binds: local}, wrap(sb.specOrigin(field), ir.Value{ID: dst}))
+		sb.emit(ir.Raw{Origin: sb.specOrigin(field), Dst: dst, Text: text, Binds: local}, wrap(sb.specOrigin(field), ir.Value{ID: dst}))
 	}
 }
 

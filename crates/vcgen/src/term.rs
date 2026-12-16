@@ -225,6 +225,21 @@ impl Terms {
         }
     }
 
+    pub fn fold_string_concat(&mut self, x: TermId, y: TermId) -> Option<TermId> {
+        // Bound eager copies during repeated doubling. Each byte uses two hex digits.
+        const MAX_HEX: usize = 2 * 4096;
+        match (&self.node(x).op, &self.node(y).op) {
+            (TermOp::StringLiteral(a), _) if a.is_empty() => Some(y),
+            (_, TermOp::StringLiteral(b)) if b.is_empty() => Some(x),
+            (TermOp::StringLiteral(a), TermOp::StringLiteral(b))
+                if a.len() + b.len() <= MAX_HEX =>
+            {
+                Some(self.intern(TermOp::StringLiteral(format!("{a}{b}")), Ty::Str, []))
+            }
+            _ => None,
+        }
+    }
+
     /// Byte count and the domain constraint needed for symbolic strings.
     pub fn string_len(&mut self, s: TermId) -> (TermId, Option<TermId>) {
         if let TermOp::StringLiteral(hex) = &self.node(s).op {
@@ -332,23 +347,6 @@ impl Terms {
     ) -> Result<TermId, VcError> {
         // Ne, Gt and Ge canonicalize to Not(Eq), and Lt or Le with swapped operands.
         let (top, ty) = match op {
-            Op::Add if res_ty == Ty::Str => {
-                if let [x, y] = args.as_slice() {
-                    if let (TermOp::StringLiteral(a), TermOp::StringLiteral(b)) =
-                        (&self.node(*x).op, &self.node(*y).op)
-                    {
-                        let combined = format!("{a}{b}");
-                        return Ok(self.intern(TermOp::StringLiteral(combined), Ty::Str, []));
-                    }
-                    if matches!(&self.node(*x).op, TermOp::StringLiteral(a) if a.is_empty()) {
-                        return Ok(*y);
-                    }
-                    if matches!(&self.node(*y).op, TermOp::StringLiteral(b) if b.is_empty()) {
-                        return Ok(*x);
-                    }
-                }
-                return Ok(self.intern(TermOp::Apply("$str_concat".into()), Ty::Str, args));
-            }
             Op::Add => (TermOp::Add, res_ty),
             Op::Sub => (TermOp::Sub, res_ty),
             Op::Mul => (TermOp::Mul, res_ty),
@@ -408,6 +406,16 @@ impl Terms {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_string_doubling_stays_compact() {
+        let mut terms = Terms::new();
+        let mut s = terms.intern(TermOp::StringLiteral("61".into()), Ty::Str, []);
+        for _ in 0..12 {
+            s = terms.fold_string_concat(s, s).unwrap();
+        }
+        assert!(terms.fold_string_concat(s, s).is_none());
+    }
 
     #[test]
     fn new_terms_reserves_boolean_ids() {

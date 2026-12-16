@@ -1119,3 +1119,24 @@ func VerifyLoop() {
         assert_eq!(playback("VerifyHuge")["status"], "skipped");
     }
 }
+
+#[test]
+fn string_abstractions_and_contract_literals() {
+    let (text, rows) = spec_report("testdata/strings/concat.spec.json");
+    let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    for id in ["Symbolic_concat", "Bounded_concat"] {
+        let r = row(id);
+        assert_eq!(r["conditional"], true);
+        let sites = r["assumptions"].as_array().unwrap();
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0]["kind"], "uninterpreted");
+        assert_eq!(sites[0]["target"], "$str_concat");
+    }
+    assert!(
+        text.contains(
+            "**Symbolic_concat**\n\nsat under assumptions\n\nuninterpreted $str_concat at "
+        )
+    );
+    assert_eq!(row("Literal_concat")["conditional"], false);
+    assert_eq!(row("Bound_literal")["verdict"], "unsat");
+}

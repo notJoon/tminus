@@ -222,6 +222,11 @@ func (s *selector) resolveSpecContracts(spec *frontend.VerificationSpec, selecte
 				return fmt.Errorf("spec %s: %w", spec.ID, err)
 			}
 			predicates = append(predicates, p)
+			for sym := range p.Symbols {
+				if strings.HasPrefix(sym, literalPrefix) {
+					selected.symbols[sym] = true
+				}
+			}
 		}
 		selected.contracts[f] = predicates
 	}
@@ -623,60 +628,52 @@ func declType(pkg *frontend.TypedPackage, text string) (types.Type, []*types.Typ
 	if err != nil {
 		return nil, nil, err
 	}
-	info := types.Info{Uses: make(map[*ast.Ident]types.Object), Types: make(map[ast.Expr]types.TypeAndValue)}
-	if err := types.CheckExpr(pkg.Fset, pkg.Pkg, token.NoPos, expr, &info); err == nil {
-		tv := info.Types[expr]
-		if !tv.IsType() {
-			return nil, nil, fmt.Errorf("%q is not a type", text)
-		}
-		var names []*types.TypeName
-		for _, obj := range info.Uses {
-			if t, ok := obj.(*types.TypeName); ok {
-				names = append(names, t)
+	// Imports live in file scopes. A spec has no file to disambiguate a reused qualifier.
+	imports := map[string]*types.Package{}
+	for node := range ast.Preorder(expr) {
+		if sel, ok := node.(*ast.SelectorExpr); ok {
+			if id, ok := sel.X.(*ast.Ident); ok {
+				imports[id.Name] = nil
 			}
 		}
-		return tv.Type, names, nil
-	} else if t, names, ok := resolveImportedTypeExpr(pkg, expr); ok {
-		return t, names, nil
-	} else {
+	}
+	pos := token.NoPos
+	if len(imports) > 0 {
+		for _, file := range pkg.Files {
+			matched := 0
+			for _, spec := range file.Imports {
+				name := pkg.Info.PkgNameOf(spec)
+				if name == nil || name.Name() == "_" {
+					continue
+				}
+				prev, used := imports[name.Name()]
+				if !used {
+					continue
+				}
+				if prev != nil && prev != name.Imported() {
+					return nil, nil, fmt.Errorf("ambiguous import %q", name.Name())
+				}
+				imports[name.Name()] = name.Imported()
+				matched++
+			}
+			if matched == len(imports) {
+				pos = file.Pos()
+			}
+		}
+	}
+	info := types.Info{Uses: make(map[*ast.Ident]types.Object), Types: make(map[ast.Expr]types.TypeAndValue)}
+	// CheckExpr permits bare generic types at the top level. Require a usable element type.
+	wrapped := &ast.ArrayType{Lbrack: expr.Pos(), Elt: expr}
+	if err := types.CheckExpr(pkg.Fset, pkg.Pkg, pos, wrapped, &info); err != nil {
 		return nil, nil, err
 	}
-}
-
-// resolveImportedTypeExpr resolves qualified types from direct imports of pkg (e.g. "std.Msg", "*std.Coins", "[]std.Coin").
-func resolveImportedTypeExpr(pkg *frontend.TypedPackage, expr ast.Expr) (types.Type, []*types.TypeName, bool) {
-	switch e := expr.(type) {
-	case *ast.StarExpr:
-		elem, names, ok := resolveImportedTypeExpr(pkg, e.X)
-		if !ok {
-			return nil, nil, false
-		}
-		return types.NewPointer(elem), names, true
-	case *ast.ArrayType:
-		if e.Len != nil {
-			return nil, nil, false
-		}
-		elem, names, ok := resolveImportedTypeExpr(pkg, e.Elt)
-		if !ok {
-			return nil, nil, false
-		}
-		return types.NewSlice(elem), names, true
-	case *ast.SelectorExpr:
-		ident, ok := e.X.(*ast.Ident)
-		if !ok {
-			return nil, nil, false
-		}
-		for _, imp := range pkg.Pkg.Imports() {
-			if imp.Name() != ident.Name {
-				continue
-			}
-			obj := imp.Scope().Lookup(e.Sel.Name)
-			if tn, ok := obj.(*types.TypeName); ok {
-				return tn.Type(), []*types.TypeName{tn}, true
-			}
+	var names []*types.TypeName
+	for _, obj := range info.Uses {
+		if t, ok := obj.(*types.TypeName); ok {
+			names = append(names, t)
 		}
 	}
-	return nil, nil, false
+	return info.Types[expr].Type, names, nil
 }
 
 func callName(pkg *frontend.TypedPackage, f *types.Func) string {

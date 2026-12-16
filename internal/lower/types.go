@@ -124,9 +124,6 @@ func (tt *typeTable) typeID(t types.Type) (ir.TypeID, error) {
 			return id, nil
 		}
 		isImported := t.Obj() != nil && t.Obj().Pkg() != nil && t.Obj().Pkg() != tt.pkg.Pkg
-		externalName := func() string {
-			return t.Obj().Pkg().Path() + "." + t.Obj().Name()
-		}
 		switch t.Underlying().(type) {
 		case *types.Signature, *types.Array, *types.Slice, *types.Basic, *types.Struct, *types.Interface:
 		default:
@@ -147,11 +144,16 @@ func (tt *typeTable) typeID(t types.Type) (ir.TypeID, error) {
 		default:
 			base, err = tt.lower(u)
 			if err != nil && isImported {
-				base = tt.intern(ir.ExternalType{Name: externalName()})
-				err = nil
+				// Opaque equality is reflexive, unlike Go equality for values containing NaN.
+				switch u.(type) {
+				case *types.Slice, *types.Map, *types.Chan:
+					base = tt.intern(ir.ExternalType{Name: t.String()})
+					err = nil
+				}
 			}
 		}
 		if err != nil {
+			delete(tt.named, t)
 			return 0, err
 		}
 		named := ir.NamedType{Name: t.Obj().Name(), Underlying: base}

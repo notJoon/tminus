@@ -152,6 +152,14 @@ func (fb *funcBuilder) sliceLiteral(e *ast.CompositeLit, sliceTy, elemTy ir.Type
 	return fb.emitEval(e, ir.OpSlice, sliceTy, ir.Value{ID: arrPtr}, lo, hi), nil
 }
 
+func (fb *funcBuilder) requireSlice(e ast.Expr, val ir.Operand) (ir.SliceType, error) {
+	slice, ok := fb.l.types.base(fb.operandType(val)).(ir.SliceType)
+	if !ok {
+		return slice, fmt.Errorf("%s: unsupported opaque slice operation on %s", fb.l.pos(e), fb.l.pkg.Info.TypeOf(e))
+	}
+	return slice, nil
+}
+
 func (fb *funcBuilder) lowerMake(c *ast.CallExpr) ([]ir.Operand, error) {
 	info := fb.l.pkg.Info
 	goTy := info.TypeOf(c)
@@ -164,6 +172,10 @@ func (fb *funcBuilder) lowerMake(c *ast.CallExpr) ([]ir.Operand, error) {
 	sliceTy, err := fb.l.types.lower(goTy)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
+	}
+	slice, ok := fb.l.types.base(sliceTy).(ir.SliceType)
+	if !ok {
+		return nil, fmt.Errorf("%s: unsupported make type %s", fb.l.pos(c), goTy)
 	}
 	constNonNeg := func(e ast.Expr) (int64, bool, error) {
 		v := info.Types[e].Value
@@ -192,8 +204,7 @@ func (fb *funcBuilder) lowerMake(c *ast.CallExpr) ([]ir.Operand, error) {
 	}
 	idxTy := fb.l.types.int64Type()
 	if lenConst && capConst {
-		elemTy := fb.l.types.base(sliceTy).(ir.SliceType).Elem
-		arrTy := fb.l.types.intern(ir.ArrayType{Len: capacity, Elem: elemTy})
+		arrTy := fb.l.types.intern(ir.ArrayType{Len: capacity, Elem: slice.Elem})
 		ptrTy := fb.l.types.intern(ir.PointerType{Elem: arrTy})
 		arrPtr := fb.allocValue(ptrTy)
 		fb.emit(ir.New{Origin: fb.at(c), Dst: arrPtr, Type: arrTy})
@@ -368,6 +379,9 @@ func (fb *funcBuilder) indexPlace(e *ast.IndexExpr) (loweredPlace, error) {
 		if err != nil {
 			return loweredPlace{}, err
 		}
+		if _, err := fb.requireSlice(e.X, args[0]); err != nil {
+			return loweredPlace{}, err
+		}
 		return loweredPlace{Place: ir.SliceIndex{Slice: args[0], Index: args[1]}}, nil
 	}
 	ptr, indirect := t.(*types.Pointer)
@@ -409,6 +423,9 @@ func (fb *funcBuilder) arraySlice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, e
 		}
 		args, err := fb.orderedOperands(exprs)
 		if err != nil {
+			return nil, err
+		}
+		if _, err := fb.requireSlice(e.X, args[0]); err != nil {
 			return nil, err
 		}
 		idxTy := fb.l.types.int64Type()

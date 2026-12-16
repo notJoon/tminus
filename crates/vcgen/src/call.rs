@@ -355,7 +355,7 @@ impl<'a> Executor<'a> {
         Ok(())
     }
 
-    fn record_call_assumption(
+    pub(crate) fn record_call_assumption(
         &mut self,
         loc: &str,
         kind: &'static str,

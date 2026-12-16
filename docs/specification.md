@@ -79,6 +79,8 @@ A Group accepts only these three fields. A child that specifies `decls` or `step
 | `name` | string | — | Required. A unique predicate identifier within the Case. The name `_` is reserved. |
 | `type` | string | — | Required. A supported Go type expression resolvable in the package, such as `int`, `[2]byte`, or `*Inner`. |
 
+Qualified types use source import names, including explicit aliases. A qualifier must identify one package across the selected files. Imported types must be exported and generic types must be instantiated.
+
 ### Verification bounds
 
 | Field | Type | Default | Description |
@@ -184,6 +186,8 @@ Predicate names retain the field path and encode each index as a dot followed by
 
 **Strings.** Equality and inequality compare bytes. Go `len(s)` counts bytes and is zero exactly when `s == ""`. A symbolic string can differ from every literal in the Case. An SMT-LIB string literal escapes an embedded double quote by doubling it. JSON escaping also applies.
 
+During symbolic execution, adding an empty string preserves the other operand. Two literals concatenate exactly up to 4,096 result bytes. Other concatenations use the uninterpreted function `$str_concat`. The report marks the verdict conditional because the model does not relate the result's bytes or length to its inputs. Such counterexamples can be spurious and native playback skips them.
+
 **Arrays.** A predicate reads an element with `select`, e.g. `(select pre_a 1)`. For a pointer to an array, the compatibility bindings `pre_a_ptr`, `pre_a_elems_arr`, and `pre_a_elems_len` expose its identity, contents, and fixed length. The same suffixes apply to later snapshots.
 
 **Slices.** Slices with scalar elements support symbolic lengths and capacities. A two-index reslice checks an explicit upper bound against capacity and defaults to the current length when omitted. In a predicate, `(select post_s 0)` reads the first element of the captured window. A named return captures the elements when the call returns. An observed field captures them at the corresponding snapshot. Indices outside the window yield the element type’s zero value. The predicate binding represents contents only, so nil and empty slices have the same binding.
@@ -248,7 +252,7 @@ An interface symbol refers directly to the tag. For a declaration `v` of type `S
 
 ### Expected verdicts
 
-The row passes when its verdict matches `expect`. Accepted expectations are `unsat`, `sat`, `vacuous`, and `error`. An expected `error` matches only verification-condition generation and encoding errors. Input, solver, and counterexample-extraction errors always fail, as do `unknown` and `timeout`. A conditional verdict lists the abstract-call or interface assumptions it depends on.
+The row passes when its verdict matches `expect`. Accepted expectations are `unsat`, `sat`, `vacuous`, and `error`. An expected `error` matches only verification-condition generation and encoding errors. Input, solver, and counterexample-extraction errors always fail, as do `unknown` and `timeout`. A conditional verdict lists the assumptions it depends on.
 
 ### Counterexample reports
 
@@ -260,7 +264,7 @@ Each failing check includes its source or Case location and relevant values. Arr
 
 Selected package variables and execution of selected package `init` functions are unsupported. By default, selection follows relevant init functions for referenced globals. With `skip_init: true`, selection skips those init dependencies. A referenced package variable can still cause lowering to fail. The mere presence of unrelated globals or init functions in a package does not reject every Case.
 
-String ordering, indexing, slicing, and iteration are unsupported. Concatenation is limited to discarded panic payloads. The frontend rejects opaque panic formatting for aggregates, interfaces, and arguments that may invoke user methods. It rejects evaluation orders it cannot preserve across calls, receivers, and assignments with interfering reads and writes.
+String ordering, indexing, slicing, and iteration are unsupported. The frontend rejects opaque panic formatting for aggregates, interfaces, and arguments that may invoke user methods. It rejects evaluation orders it cannot preserve across calls, receivers, and assignments with interfering reads and writes.
 
 ## Package loading
 
