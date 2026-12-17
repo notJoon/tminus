@@ -4,6 +4,11 @@ A state that can exist but can never be reached.
 
 tminus is an SMT-based verification tool. It checks whether a sequence of function call can violate a specified property.
 
+> [!WARNING]
+> Formal proofs can provide stronger guarantees than testing, given the same specification and assumptions. However, proving correctness against a specification does not establish the correctness of the specification itself.
+>
+> Formalization and verification can reveal contradictions and unintended consequences, but they cannot, by themselves, establish that the specification accurately captures real-world requirements.
+
 
 ## Install
 
