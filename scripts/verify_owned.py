@@ -8,11 +8,11 @@ import subprocess
 
 def main():
     # Experiments and uint256 use external sources. The runner integration test
-    # invokes the intentionally failing quotient diagnostics separately.
+    # invokes the intentionally failing diagnostics separately.
     files = subprocess.check_output([
         "git", "ls-files", "-z", "--", "*.spec.json", "*_tminus_test.go",
         ":(exclude)experiments/**", ":(exclude)testdata/uint256/**",
-        ":(exclude)testdata/quotient/testdata/diagnostics/**",
+        ":(exclude)testdata/*/testdata/diagnostics/**",
     ])
     directories = {Path(os.fsdecode(name)).parent for name in files.split(b"\0") if name}
     ran = False

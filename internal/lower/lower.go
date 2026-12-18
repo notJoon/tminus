@@ -95,6 +95,9 @@ func lowerSelected(pkg *frontend.Package, suite *spec.Suite, sel callclosure.Clo
 	if err := l.registerFiles(); err != nil {
 		return nil, err
 	}
+	if decl, ok := sel.Node(root).(*ast.FuncDecl); mode == ModeGoProof && ok && decl.Body != nil {
+		l.premises = l.premiseDependencies(decl)
+	}
 	if err := l.lowerDecls(); err != nil {
 		return nil, err
 	}
@@ -166,6 +169,7 @@ func (l *lowerer) isGoProofRoot(f *types.Func) bool {
 
 // lowerer translates a read-only callclosure.Closure into an ir.Program.
 type lowerer struct {
+	premises    map[*types.Func]bool
 	root        *types.Func
 	mode        FuncMode
 	sel         callclosure.Closure
@@ -233,8 +237,10 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 		irBuilder:   l.newIRBuilder(name, l.spanOf(decl)),
 		locals:      make(map[*types.Var]ir.LocalID),
 		labels:      make(map[string]ir.LabelID),
+		jumpTargets: make(map[ir.LabelID]bool),
 		resultTypes: sig.Results(),
 	}
+	fb.allowUnsupported = l.mode == ModeGoProof && !l.isGoProofRoot(obj) && !l.premises[obj]
 	fb.fn.Contract = l.sel.ContractID(obj.Origin())
 	if body {
 		fb.order = evalorder.New(l.pkg, &l.types.worlds, decl.Body)
@@ -266,10 +272,8 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 		l.prog.Funcs = append(l.prog.Funcs, fb.fn)
 		return nil
 	}
-	for _, stmt := range decl.Body.List {
-		if err := fb.lowerStmt(stmt); err != nil {
-			return fmt.Errorf("func %s: %w", name, err)
-		}
+	if err := fb.lowerStmt(decl.Body); err != nil {
+		return fmt.Errorf("func %s: %w", name, err)
 	}
 	fb.emitDefers(decl.Body)
 	l.prog.Funcs = append(l.prog.Funcs, fb.fn)
@@ -340,9 +344,10 @@ func (l *lowerer) lowerFuncResults(fb *funcBuilder, decl *ast.FuncDecl, sig *typ
 // irBuilder emits IR statements, values, and local declarations for one IR function.
 // Shared by Go functions, synthetic interface dispatchers, and spec harnesses.
 type irBuilder struct {
-	l        *lowerer
-	fn       ir.Func
-	nextStmt ir.StmtID
+	l           *lowerer
+	fn          ir.Func
+	nextStmt    ir.StmtID
+	unreachable bool
 }
 
 // newIRBuilder starts slices empty rather than nil so they serialize as []
@@ -382,12 +387,22 @@ func (b *irBuilder) emitIf(n ast.Node, c ir.Operand, then, els ir.Block) {
 }
 
 func (b *irBuilder) capture(lower func() error) (ir.Block, error) {
-	outer := b.fn.Body
-	b.fn.Body = nil
-	err := lower()
-	block := b.fn.Body
-	b.fn.Body = outer
+	block, _, err := b.captureBranch(lower)
 	return block, err
+}
+
+func (b *irBuilder) captureBranch(lower func() error) (ir.Block, bool, error) {
+	block, stopped, err := b.captureFlow(lower)
+	return block, stopped, blockError(stopped, err)
+}
+
+func (b *irBuilder) captureFlow(lower func() error) (ir.Block, bool, error) {
+	outer, stopped := b.fn.Body, b.unreachable
+	b.fn.Body, b.unreachable = nil, false
+	err := lower()
+	block, unreachable := b.fn.Body, b.unreachable
+	b.fn.Body, b.unreachable = outer, stopped
+	return block, unreachable, err
 }
 
 func (b *irBuilder) shortCircuit(n ast.Node, left ir.Operand, or bool, right func() (ir.Operand, error)) (ir.Operand, error) {
@@ -467,9 +482,11 @@ func (b *irBuilder) operandType(v ir.Operand) ir.TypeID {
 type funcBuilder struct {
 	irBuilder
 	harness, claimed bool
+	allowUnsupported bool
 	order            *evalorder.Analyzer
 	locals           map[*types.Var]ir.LocalID
 	labels           map[string]ir.LabelID
+	jumpTargets      map[ir.LabelID]bool
 	results          []ir.LocalID
 	resultTypes      *types.Tuple
 	defers           []ir.Unwind
@@ -502,4 +519,13 @@ func (fb *funcBuilder) lookupLocal(ident *ast.Ident) (ir.LocalID, error) {
 		return 0, fmt.Errorf("%s: non-local variable %s is not supported yet", fb.l.pos(ident), ident.Name)
 	}
 	return locID, nil
+}
+
+// Only the block that emitted the trap can consume the interrupted expression.
+func blockError(unreachable bool, err error) error {
+	var unsupported *unsupportedError
+	if unreachable && errors.As(err, &unsupported) {
+		return nil
+	}
+	return err
 }

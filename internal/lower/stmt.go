@@ -14,6 +14,23 @@ import (
 )
 
 func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
+	if fb.unreachable {
+		label, ok := stmt.(*ast.LabeledStmt)
+		if !ok {
+			return nil
+		}
+		id, defined := fb.labels[label.Label.Name]
+		if !defined || !fb.jumpTargets[id] {
+			// Consecutive labels may name the same statement.
+			return fb.lowerStmt(label.Stmt)
+		}
+		fb.unreachable = false
+	}
+	err := fb.lowerReachableStmt(stmt)
+	return blockError(fb.unreachable, err)
+}
+
+func (fb *funcBuilder) lowerReachableStmt(stmt ast.Stmt) error {
 	switch s := stmt.(type) {
 	case nil, *ast.EmptyStmt:
 		return nil
@@ -61,7 +78,7 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 }
 
 func (fb *funcBuilder) lowerIf(s *ast.IfStmt) error {
-	if err := fb.lowerStmt(s.Init); err != nil {
+	if err := fb.lowerStmt(s.Init); err != nil || fb.unreachable {
 		return err
 	}
 	if v := fb.l.pkg.Info.Types[s.Cond].Value; v != nil {
@@ -74,15 +91,16 @@ func (fb *funcBuilder) lowerIf(s *ast.IfStmt) error {
 	if err != nil {
 		return err
 	}
-	then, err := fb.capture(func() error { return fb.lowerStmt(s.Body) })
+	then, thenStopped, err := fb.captureBranch(func() error { return fb.lowerStmt(s.Body) })
 	if err != nil {
 		return err
 	}
-	els, err := fb.capture(func() error { return fb.lowerStmt(s.Else) })
+	els, elseStopped, err := fb.captureBranch(func() error { return fb.lowerStmt(s.Else) })
 	if err != nil {
 		return err
 	}
 	fb.emitIf(s, cond, then, els)
+	fb.unreachable = thenStopped && elseStopped
 	return nil
 }
 
@@ -90,7 +108,7 @@ func (fb *funcBuilder) lowerBranch(s *ast.BranchStmt) error {
 	if s.Label == nil {
 		switch {
 		case s.Tok == token.BREAK && fb.breakTo.kind == breakLabel:
-			fb.emit(ir.Jump{Origin: fb.at(s), Target: fb.breakTo.label})
+			fb.jump(s, fb.breakTo.label)
 			return nil
 		case s.Tok == token.BREAK && fb.breakTo.kind == breakLoop:
 			fb.emit(ir.Break{Origin: fb.at(s)})
@@ -106,7 +124,7 @@ func (fb *funcBuilder) lowerBranch(s *ast.BranchStmt) error {
 	if fb.l.pkg.Info.Uses[s.Label].Pos() <= s.Pos() {
 		return fmt.Errorf("%s: backward goto %s", fb.l.pos(s), s.Label)
 	}
-	fb.emit(ir.Jump{Origin: fb.at(s), Target: fb.label(s.Label)})
+	fb.jump(s, fb.label(s.Label))
 	return nil
 }
 
@@ -159,7 +177,7 @@ func (fb *funcBuilder) lowerReturn(s *ast.ReturnStmt) error {
 			}
 			fb.emit(ir.Assign{Origin: fb.at(s), Dst: ir.Local{Local: fb.results[i]}, Src: val})
 		}
-		fb.emit(ir.Jump{Origin: fb.at(s), Target: *fb.epilogue})
+		fb.jump(s, *fb.epilogue)
 		return nil
 	}
 	fb.emit(ir.Return{Origin: fb.at(s), Vals: vals})
@@ -389,6 +407,11 @@ func (fb *funcBuilder) update(n ast.Node, lhs ast.Expr, op ir.Op, rhs ast.Expr) 
 	return nil
 }
 
+func (fb *funcBuilder) jump(s ast.Stmt, target ir.LabelID) {
+	fb.jumpTargets[target] = true
+	fb.emit(ir.Jump{Origin: fb.at(s), Target: target})
+}
+
 func (fb *funcBuilder) label(id *ast.Ident) ir.LabelID {
 	if target, ok := fb.labels[id.Name]; ok {
 		return target
@@ -581,11 +604,12 @@ func (fb *funcBuilder) lowerFor(s *ast.ForStmt) error {
 	if v := fb.order.AddressedIn(s.Pos(), s.End()); v != nil {
 		return fmt.Errorf("%s: unsupported address of loop variable %s", fb.l.pos(s), v.Name())
 	}
-	if err := fb.lowerStmt(s.Init); err != nil {
+	if err := fb.lowerStmt(s.Init); err != nil || fb.unreachable {
 		return err
 	}
 	var cond ir.Operand = ir.Const{Type: fb.l.types.boolType(), Bool: true}
-	head, err := fb.capture(func() error {
+	// The loop head must produce a condition even when its evaluation stops.
+	head, _, err := fb.captureFlow(func() error {
 		if s.Cond == nil {
 			return nil
 		}
@@ -615,7 +639,7 @@ func (fb *funcBuilder) lowerFor(s *ast.ForStmt) error {
 }
 
 func (fb *funcBuilder) lowerSwitch(s *ast.SwitchStmt) error {
-	if err := fb.lowerStmt(s.Init); err != nil {
+	if err := fb.lowerStmt(s.Init); err != nil || fb.unreachable {
 		return err
 	}
 	var tag ir.Operand
@@ -668,7 +692,7 @@ func (fb *funcBuilder) switchCases(block *ast.BlockStmt, testCase func(ast.Expr)
 				return err
 			}
 		}
-		body, err := fb.capture(func() error { return caseBody(c) })
+		body, bodyStopped, err := fb.captureBranch(func() error { return caseBody(c) })
 		if err != nil {
 			return err
 		}
@@ -678,11 +702,12 @@ func (fb *funcBuilder) switchCases(block *ast.BlockStmt, testCase func(ast.Expr)
 				return chain(i + 1)
 			}
 		}
-		next, err := fb.capture(func() error { return chain(i + 1) })
+		next, nextStopped, err := fb.captureBranch(func() error { return chain(i + 1) })
 		if err != nil {
 			return err
 		}
 		fb.emitIf(c, match, body, next)
+		fb.unreachable = bodyStopped && nextStopped
 		return nil
 	}
 	return chain(0)

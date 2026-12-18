@@ -13,6 +13,7 @@ checks each production declaration as a callee of a same-package Go harness.
 It loads same-module dependencies from source and requires modeled call targets
 throughout the reachable code. Both counts measure checked IR. Neither checks
 whether a particular harness can construct the inputs or prove a property.
+`harness_lowered` excludes functions with unsupported call sites, even when a harness can prove the sites unreachable.
 The rejection list and reason histogram describe the `lowered` count.
 See [Unsupported constructs](specification.md#unsupported-constructs) for current frontend diagnostics.
 

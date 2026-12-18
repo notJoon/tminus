@@ -29,6 +29,7 @@ func (v syntaxVisitor) Visit(node ast.Node) ast.Visitor {
 // Closure owns the immutable reachability, specialization, constant-table,
 // opaque-error, and interface-world facts computed before IR emission.
 type Closure struct {
+	callees         map[*types.Func]map[*types.Func]bool
 	parents         map[*types.Func]*types.Func
 	tables          map[types.Object]*ast.CompositeLit
 	opaque          OpaqueErrors
@@ -63,6 +64,17 @@ type callPathError struct {
 
 func (e *callPathError) Error() string { return fmt.Sprintf("%s (reached via %s)", e.err, e.path) }
 func (e *callPathError) Unwrap() error { return e.err }
+
+// MarkDependencies includes f and its selected callees, including interface implementations.
+func (c *Closure) MarkDependencies(f *types.Func, marked map[*types.Func]bool) {
+	if marked[f] {
+		return
+	}
+	marked[f] = true
+	for callee := range c.callees[f] {
+		c.MarkDependencies(callee, marked)
+	}
+}
 
 // WithCallPath annotates a failure once, at the deepest failing function.
 func (c *Closure) WithCallPath(f *types.Func, err error) error {
@@ -124,6 +136,7 @@ func build(pkg *frontend.Package, suite *spec.Suite, root *types.Func, goProofIn
 	s := newSelector(pkg, explicit)
 	s.indexPackage()
 	if goProofInputs {
+		s.sel.callees = make(map[*types.Func]map[*types.Func]bool)
 		for _, p := range frontend.RecvAndParams(root) {
 			if err := s.sel.fields.functionInput(p.Type(), map[types.Type]bool{}); err != nil {
 				return Closure{}, err
@@ -601,6 +614,12 @@ func (ss *specSelector) visit(obj types.Object) {
 	}
 	if f, ok := obj.(*types.Func); ok {
 		obj = f.Origin()
+		if ss.sel.callees != nil && ss.current != nil && ss.sel.nodes[obj] != nil {
+			if ss.sel.callees[ss.current] == nil {
+				ss.sel.callees[ss.current] = make(map[*types.Func]bool)
+			}
+			ss.sel.callees[ss.current][f.Origin()] = true
+		}
 	}
 	node, ok := ss.sel.nodes[obj]
 	if !ok || ss.seen[obj] {
