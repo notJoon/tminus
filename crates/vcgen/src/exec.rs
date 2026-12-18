@@ -1,44 +1,57 @@
 //! Symbolic execution of a spec harness into verification conditions.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashMap;
 
 use num_bigint::BigInt;
+use tminus_ir::ir::{
+    Func, FuncId, Op, Operand, Place, Program, Spec, Stmt, StmtOrigin, TrapKind, Type, TypeId,
+    ValueId,
+};
+use tminus_ir::term::{TermId, TermOp, Ty};
+use tminus_ir::{
+    Assumption, CallAssumptionKind, CheckedProgram, IrError, Obligation, ObligationKind, Origin,
+    RawBind, RawId, RawSmt, VerificationConditions, WitnessScope,
+};
 
 use crate::call::ActiveCall;
-use crate::ir::{
-    self, ContractId, Func, FuncId, LabelId, Op, Operand, Place, Program, Span, Spec, SpecPath,
-    Stmt, TrapKind, Type, TypeId, VERSION, ValueId,
-};
 use crate::slice::SliceHeader;
-use crate::state::{Frame, SsaValue, Storage, Val};
-use crate::term::{FALSE, TRUE, TermId, TermOp, Terms, Ty};
-use crate::value::{CallMode, Choice, CreationContext, IfaceBox};
-use crate::{
-    Assumption, CallAssumption, ModelValue, Obligation, ObligationKind, Origin, RawBind, RawId,
-    RawSmt, VcError, VerificationConditions, at, at_mut,
-};
+use crate::state::{Frame, Storage, Val};
+use crate::term::{FALSE, TRUE, Terms};
+use crate::value::{Choice, CreationContext, InterfaceStore, ReportSink};
+use crate::{VcError, at, at_mut, term_ty};
 
 pub(crate) const MAX_INLINE_DEPTH: usize = 12;
 
-/// Generates verification conditions by symbolically executing the harness of `spec`.
-/// Call [`crate::validate()`] once after deserializing a program.
-pub fn generate(program: &Program, spec: &Spec) -> Result<VerificationConditions, VcError> {
+/// Generates verification conditions by symbolically executing `program.specs[spec_index]`.
+///
+/// # Side Effects
+///
+/// Spawns a scoped OS thread with a 512 MiB stack to accommodate deep symbolic execution
+/// recursion. Returns [`VcError::ExecutionStack`] if the OS rejects the thread allocation.
+///
+/// # Errors
+///
+/// - [`VcError::Ir`] if `spec_index` is out of range or runtime IR invariants fail.
+/// - [`VcError::Unsupported`] if the harness uses an unsupported Go or spec feature.
+/// - [`VcError::ExecutionStack`] if the execution thread cannot be spawned.
+pub fn generate(
+    program: &CheckedProgram,
+    spec_index: usize,
+) -> Result<VerificationConditions, VcError> {
     const EXECUTION_STACK_BYTES: usize = 512 * 1024 * 1024;
+    let spec = program.spec(spec_index)?;
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(EXECUTION_STACK_BYTES)
             .spawn_scoped(scope, || generate_on_stack(program, spec))
-            .map_err(|e| VcError::Unsupported(format!("allocate execution stack: {e}")))?
+            .map_err(|e| VcError::ExecutionStack(e.to_string()))?
             .join()
             .expect("VC generation thread panicked")
     })
 }
 
 fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationConditions, VcError> {
-    if program.version != VERSION {
-        return Err(VcError::UnsupportedVersion(program.version));
-    }
-    if !program.globals.is_empty() || !program.init_funcs.is_empty() {
+    if program.has_globals || !program.init_funcs.is_empty() {
         return unsupported!("globals and init functions");
     }
     if !program.func(program.global_init)?.body.is_empty() {
@@ -48,11 +61,11 @@ fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationCondi
     let opaque = spec
         .opaque
         .iter()
-        .map(|n| (n.as_str(), CallMode::Opaque))
+        .map(|n| (n.as_str(), CallAssumptionKind::Opaque))
         .chain(
             spec.opaque_function
                 .iter()
-                .map(|n| (n.as_str(), CallMode::Function)),
+                .map(|n| (n.as_str(), CallAssumptionKind::OpaqueFunction)),
         )
         .collect();
 
@@ -61,19 +74,13 @@ fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationCondi
         spec,
         storage: Storage::default(),
         terms: Terms::new(),
-        applied_contracts: BTreeMap::new(),
-        boxes: Vec::new(),
-        tag_cache: HashMap::new(),
-        unbox_cache: HashMap::new(),
+        ifaces: InterfaceStore::default(),
+        reports: ReportSink::default(),
         raws: Vec::new(),
         assumptions: Vec::new(),
         obligations: Vec::new(),
         call_counts: HashMap::new(),
         opaque,
-        seen_assumptions: HashSet::new(),
-        seen_implementors: HashSet::new(),
-        model_values: Vec::new(),
-        call_assumptions: Vec::new(),
         explicit_panic: FALSE,
     };
 
@@ -84,7 +91,7 @@ fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationCondi
 
     for id in spec.contracts.keys() {
         let name = program.contract_name(*id)?;
-        if !exec.applied_contracts.contains_key(id) {
+        if !exec.reports.applied_contracts.contains_key(id) {
             return invalid_ir!(
                 "spec {} contracts[{name}]: no predicate applied at an abstract call",
                 spec.id
@@ -93,11 +100,11 @@ fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationCondi
     }
 
     Ok(VerificationConditions {
-        applied_contracts: exec.applied_contracts,
+        applied_contracts: exec.reports.applied_contracts,
         spec: spec.id.clone(),
         smt_defs: spec.smt_defs.iter().map(|d| d.text.clone()).collect(),
-        model_values: exec.model_values,
-        call_assumptions: exec.call_assumptions,
+        model_values: exec.reports.model_values,
+        call_assumptions: exec.reports.call_assumptions,
         terms: exec.terms.table,
         raws: exec.raws,
         assumptions: exec.assumptions,
@@ -111,19 +118,13 @@ pub(crate) struct Executor<'a> {
     pub spec: &'a Spec,
     pub storage: Storage,
     pub terms: Terms,
-    pub applied_contracts: BTreeMap<ContractId, Vec<(TermId, TermId)>>,
-    pub boxes: Vec<IfaceBox<'a>>,
-    pub tag_cache: HashMap<(TermId, TypeId), TermId>,
-    pub unbox_cache: HashMap<(TermId, TypeId), Val>,
+    pub ifaces: InterfaceStore<'a>,
+    pub reports: ReportSink<'a>,
     raws: Vec<RawSmt>,
     pub assumptions: Vec<Assumption>,
     obligations: Vec<Obligation>,
     pub call_counts: HashMap<ActiveCall, usize>,
-    pub opaque: HashMap<&'a str, CallMode>,
-    pub seen_assumptions: HashSet<(String, &'static str, &'a str, Option<&'a str>)>,
-    pub seen_implementors: HashSet<(TypeId, Option<Span>, Option<SpecPath>)>,
-    pub model_values: Vec<ModelValue>,
-    pub call_assumptions: Vec<CallAssumption>,
+    pub opaque: HashMap<&'a str, CallAssumptionKind>,
     pub explicit_panic: TermId,
 }
 
@@ -133,7 +134,7 @@ impl<'a> Executor<'a> {
         func_id: FuncId,
         args: Vec<Val>,
         path: TermId,
-        dispatch_site: Option<(FuncId, &ir::Origin)>,
+        dispatch_site: Option<(FuncId, &StmtOrigin)>,
     ) -> Result<(Vec<Val>, TermId), VcError> {
         let func = self.program.func(func_id)?;
         if args.len() != func.params.len() {
@@ -178,7 +179,7 @@ impl<'a> Executor<'a> {
         if frame.jumped.iter().any(Option::is_some) {
             return invalid_ir!("unresolved jump in {}", func.name);
         }
-        if !func.results.is_empty() && falls_through(&func.body) {
+        if !func.results.is_empty() && func.falls_through() {
             return invalid_ir!("function {} finished without returning", func.name);
         }
         if frame.results.is_empty() {
@@ -316,7 +317,7 @@ impl<'a> Executor<'a> {
                 text,
                 binds,
             } => {
-                let dst_ty = self.program.term_ty(func.value_ty(*dst)?)?;
+                let dst_ty = term_ty(self.program, func.value_ty(*dst)?)?;
                 let mut bindings = Vec::with_capacity(binds.len());
                 for b in binds {
                     let ty = self.operand_type(frame, &b.val)?;
@@ -369,7 +370,7 @@ impl<'a> Executor<'a> {
                     let decl = func.local(*local)?;
                     let val = self.read_place(frame, &Place::Local { local: *local })?;
                     self.record_value(
-                        crate::WitnessScope::Claim(self.obligations.len()),
+                        WitnessScope::Claim(self.obligations.len()),
                         &decl.name,
                         "",
                         active,
@@ -506,7 +507,7 @@ impl<'a> Executor<'a> {
     pub(crate) fn trap(
         &mut self,
         frame: &mut Frame,
-        origin: &ir::Origin,
+        origin: &StmtOrigin,
         active: TermId,
         trap: TrapKind,
         condition: TermId,
@@ -530,7 +531,7 @@ impl<'a> Executor<'a> {
 
     pub(crate) fn operand_type(&self, frame: &Frame, op: &Operand) -> Result<TypeId, VcError> {
         match op {
-            Operand::Value { id } => self.program.func(frame.func)?.value_ty(*id),
+            Operand::Value { id } => Ok(self.program.func(frame.func)?.value_ty(*id)?),
             Operand::Const { ty, .. } => Ok(*ty),
         }
     }
@@ -563,14 +564,14 @@ impl<'a> Executor<'a> {
                 .ok()
                 .and_then(|n| n.checked_sub(1))
                 .filter(|&i| self.storage.objects.get(i).is_some_and(|o| o.ty == ty))
-                .ok_or_else(|| VcError::InvalidIr("invalid object ID".into()))?;
+                .ok_or_else(|| IrError::InvalidIr("invalid object ID".into()))?;
             return Ok(vec![(i, TRUE)]);
         }
         let mut candidates = Vec::new();
         for (i, obj) in self.storage.objects.iter().enumerate() {
             if obj.ty == ty {
                 let obj_id = self.terms.math_int(i + 1);
-                candidates.push((i, self.terms.intern(TermOp::Eq, Ty::Bool, [id, obj_id])));
+                candidates.push((i, self.terms.eq(id, obj_id)));
             }
         }
         Ok(candidates)
@@ -582,7 +583,7 @@ impl<'a> Executor<'a> {
                 *frame
                     .addresses
                     .get(local)
-                    .ok_or_else(|| VcError::InvalidIr("missing local address".into()))?,
+                    .ok_or_else(|| IrError::InvalidIr("missing local address".into()))?,
                 TRUE,
             )]),
             Place::Deref { ptr } => {
@@ -733,7 +734,7 @@ impl<'a> Executor<'a> {
 
     pub(crate) fn eval_operand(&mut self, frame: &Frame, op: &Operand) -> Result<Val, VcError> {
         match op {
-            Operand::Value { id } => Ok(frame.value(*id)?.load()),
+            Operand::Value { id } => Ok(frame.value(*id)?.clone()),
             Operand::Const { ty, .. }
                 if matches!(
                     self.program.underlying(*ty)?,
@@ -750,11 +751,11 @@ impl<'a> Executor<'a> {
                 int,
                 bool: b,
                 string_hex,
-            } => match self.program.term_ty(*ty)? {
+            } => match term_ty(self.program, *ty)? {
                 int_ty @ Ty::Int { .. } => {
                     let n = match int {
                         Some(s) => s.parse::<BigInt>().map_err(|e| {
-                            VcError::InvalidIr(format!("invalid int constant {s:?}: {e}"))
+                            IrError::InvalidIr(format!("invalid int constant {s:?}: {e}"))
                         })?,
                         None => BigInt::ZERO,
                     };
@@ -788,115 +789,19 @@ impl<'a> Executor<'a> {
         dst: ValueId,
         val: Val,
     ) -> Result<(), VcError> {
-        let value = match val {
+        let snapshot = match &val {
             Val::Slice(slice) if frame.func == self.spec.harness => {
                 let ty = self.program.func(frame.func)?.value_ty(dst)?;
                 let Type::Slice { elem } = self.program.underlying(ty)? else {
                     return invalid_ir!("slice has non-slice SSA type");
                 };
                 let empty = self.empty_slice_array(*elem)?;
-                let backing = slice.snapshot(&mut self.terms, &self.storage, empty)?;
-                SsaValue::CapturedSlice(slice, backing)
+                Some(slice.snapshot(&mut self.terms, &self.storage, empty)?)
             }
-            value => SsaValue::Live(value),
+            _ => None,
         };
-        frame.define(dst, value)
+        frame.define(dst, val, snapshot)
     }
-}
-
-/// Pure control-flow exit summary of an IR block.
-#[derive(Clone, Default)]
-struct BlockExit {
-    live: bool,
-    broke: bool,
-    jumps: HashSet<LabelId>,
-}
-
-fn union_jumps<const N: usize>(sets: [HashSet<LabelId>; N]) -> HashSet<LabelId> {
-    sets.into_iter().flatten().collect()
-}
-
-/// Conservative static check for whether control can reach the end of `body`
-/// without returning or unconditionally panicking. Keep in sync with `ircheck`.
-fn falls_through(body: &[Stmt]) -> bool {
-    let exit = eval_block_exit(body, HashSet::new());
-    exit.live || !exit.jumps.is_empty()
-}
-
-fn eval_block_exit(block: &[Stmt], pending: HashSet<LabelId>) -> BlockExit {
-    let init = BlockExit {
-        live: true,
-        broke: false,
-        jumps: pending,
-    };
-    block.iter().fold(init, |mut flow, stmt| match stmt {
-        Stmt::Label { target, .. } => {
-            let resumed = flow.jumps.remove(target);
-            BlockExit {
-                live: flow.live || resumed,
-                ..flow
-            }
-        }
-        _ if !flow.live => flow,
-        Stmt::Jump { target, .. } => {
-            flow.jumps.insert(*target);
-            BlockExit {
-                live: false,
-                ..flow
-            }
-        }
-        Stmt::Return { .. }
-        | Stmt::Continue { .. }
-        | Stmt::Trap {
-            trap: TrapKind::Panic,
-            cond: Operand::Const { bool: true, .. },
-            ..
-        } => BlockExit {
-            live: false,
-            ..flow
-        },
-        Stmt::Break { .. } => BlockExit {
-            live: false,
-            broke: true,
-            ..flow
-        },
-        Stmt::Unwind { body, .. } => {
-            let inner = eval_block_exit(body, flow.jumps);
-            BlockExit {
-                live: inner.live,
-                broke: flow.broke || inner.broke,
-                jumps: inner.jumps,
-            }
-        }
-        Stmt::If { then, els, .. } => {
-            let yes = eval_block_exit(then, HashSet::new());
-            let no = eval_block_exit(els, HashSet::new());
-            BlockExit {
-                live: yes.live || no.live,
-                broke: flow.broke || yes.broke || no.broke,
-                jumps: union_jumps([flow.jumps, yes.jumps, no.jumps]),
-            }
-        }
-        Stmt::Loop {
-            head,
-            cond,
-            body,
-            post,
-            ..
-        } => {
-            let h = eval_block_exit(head, HashSet::new());
-            let b = eval_block_exit(body, h.jumps);
-            let p = eval_block_exit(post, b.jumps);
-            let exits = h.broke || b.broke || p.broke;
-            let infinite = matches!(cond, Operand::Const { bool: true, .. });
-            BlockExit {
-                live: exits || !infinite,
-                broke: flow.broke,
-                jumps: union_jumps([flow.jumps, p.jumps]),
-            }
-        }
-        _ => flow,
-    })
 }
 
 #[cfg(test)]

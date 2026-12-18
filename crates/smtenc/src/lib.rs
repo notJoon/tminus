@@ -4,8 +4,8 @@ mod arith;
 mod encode;
 mod witness;
 
-use vcgen::ir::TypeId;
-use vcgen::{AssumptionId, ObligationId, RawId};
+use tminus_ir::ir::TypeId;
+use tminus_ir::{AssumptionId, ObligationId, RawId};
 
 pub use encode::{STRING_LEN, encode};
 pub use witness::violation_goal;

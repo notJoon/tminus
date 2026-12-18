@@ -2,8 +2,8 @@
 use smtenc::{SmtQuery, WitnessSource};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
-use vcgen::ObligationId;
-use vcgen::ir::{Program, Type, TypeId};
+use tminus_ir::ObligationId;
+use tminus_ir::ir::{Program, Type, TypeId};
 use z3::ast::{Array, Ast, Dynamic, Int};
 
 struct Printer<'a> {

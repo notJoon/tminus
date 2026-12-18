@@ -2,10 +2,15 @@
 
 use std::collections::HashMap;
 
-use crate::ir::{self, Func, FuncId, LocalId, Place, Program, Span, Stmt, Type, TypeId, ValueId};
+use tminus_ir::Origin;
+use tminus_ir::ir::{
+    Func, FuncId, LocalId, Place, Program, Span, Stmt, StmtOrigin, Type, TypeId, ValueId,
+};
+use tminus_ir::term::TermId;
+
 use crate::slice::SliceHeader;
-use crate::term::{FALSE, TermId, Terms};
-use crate::{Origin, VcError, at, at_mut};
+use crate::term::{FALSE, Terms};
+use crate::{VcError, at, at_mut};
 
 /// Symbolic value. Arrays and structs copy on assignment; pointers and interfaces share by ID.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,33 +53,6 @@ impl Val {
     }
 }
 
-/// A harness slice has both a live header for Go operations and a frozen backing for predicates.
-#[derive(Clone, Debug)]
-pub(crate) enum SsaValue {
-    Live(Val),
-    CapturedSlice(SliceHeader, TermId),
-}
-
-impl SsaValue {
-    pub fn load(&self) -> Val {
-        match self {
-            Self::Live(val) => val.clone(),
-            Self::CapturedSlice(header, _) => Val::Slice(header.clone()),
-        }
-    }
-
-    fn mux(terms: &mut Terms, c: TermId, y: &Self, n: &Self) -> Result<Self, VcError> {
-        match (y, n) {
-            (Self::Live(a), Self::Live(b)) => Val::mux(terms, c, a, b).map(Self::Live),
-            (Self::CapturedSlice(a, x), Self::CapturedSlice(b, z)) => Ok(Self::CapturedSlice(
-                SliceHeader::mux(terms, c, a, b),
-                terms.ite(c, *x, *z),
-            )),
-            _ => invalid_ir!("inconsistent slice snapshot across branches"),
-        }
-    }
-}
-
 /// Per-call locals, temporaries, and path flags.
 #[derive(Clone, Debug)]
 pub(crate) struct Frame {
@@ -82,7 +60,8 @@ pub(crate) struct Frame {
     pub dispatch_span: Option<Span>,
     pub locals: Vec<Val>,
     pub addresses: HashMap<LocalId, usize>,
-    values: Vec<Option<SsaValue>>,
+    /// SSA values, each with the frozen backing array captured when a harness value holds a slice.
+    values: Vec<Option<(Val, Option<TermId>)>>,
     pub defined_values: Vec<ValueId>,
     pub path: TermId,
     pub returned: TermId,
@@ -135,7 +114,7 @@ impl Frame {
         terms.and(self.path, live)
     }
 
-    pub fn to_origin(&self, o: &ir::Origin) -> Origin {
+    pub fn to_origin(&self, o: &StmtOrigin) -> Origin {
         Origin {
             func: self.func,
             stmt: o.stmt,
@@ -144,25 +123,42 @@ impl Frame {
         }
     }
 
-    pub fn value(&self, id: ValueId) -> Result<&SsaValue, VcError> {
-        at(&self.values, id.0, "ValueId")?
-            .as_ref()
-            .ok_or_else(|| VcError::InvalidIr(format!("ValueId {} used before definition", id.0)))
+    pub fn value(&self, id: ValueId) -> Result<&Val, VcError> {
+        Ok(&self.slot(id)?.0)
     }
 
-    pub fn define(&mut self, id: ValueId, value: SsaValue) -> Result<(), VcError> {
+    pub fn slice_snapshot(&self, id: ValueId) -> Result<(&SliceHeader, TermId), VcError> {
+        match self.slot(id)? {
+            (Val::Slice(header), Some(backing)) => Ok((header, *backing)),
+            _ => invalid_ir!("missing slice snapshot"),
+        }
+    }
+
+    fn slot(&self, id: ValueId) -> Result<&(Val, Option<TermId>), VcError> {
+        match at(&self.values, id.0, "ValueId")? {
+            Some(slot) => Ok(slot),
+            None => invalid_ir!("ValueId {} used before definition", id.0),
+        }
+    }
+
+    pub fn define(
+        &mut self,
+        id: ValueId,
+        value: Val,
+        slice_snapshot: Option<TermId>,
+    ) -> Result<(), VcError> {
         let slot = at_mut(&mut self.values, id.0, "ValueId")?;
         if slot.is_some() {
             return invalid_ir!("ValueId {} defined more than once", id.0);
         }
-        *slot = Some(value);
+        *slot = Some((value, slice_snapshot));
         self.defined_values.push(id);
         Ok(())
     }
 
     pub fn clear_values_since(&mut self, mark: usize) {
         for id in self.defined_values.drain(mark..) {
-            self.values[id.0 as usize] = None;
+            self.values[id.index()] = None;
         }
     }
 
@@ -172,8 +168,15 @@ impl Frame {
             *n = Val::mux(terms, c, y, n)?;
         }
         for (y, n) in yes.values.into_iter().zip(&mut self.values) {
-            *n = match (y, n.as_ref()) {
-                (Some(y), Some(v)) => Some(SsaValue::mux(terms, c, &y, v)?),
+            *n = match (y, n.take()) {
+                (Some((y, yb)), Some((v, nb))) => {
+                    let backing = match (yb, nb) {
+                        (Some(yb), Some(nb)) => Some(terms.ite(c, yb, nb)),
+                        (None, None) => None,
+                        _ => return invalid_ir!("inconsistent slice snapshot across branches"),
+                    };
+                    Some((Val::mux(terms, c, &y, &v)?, backing))
+                }
                 _ => None,
             };
         }
@@ -210,7 +213,7 @@ fn allocate_locals(
                 if let Place::Local { local } = src.root() {
                     let value = at(locals, local.0, "local")?;
                     addresses.entry(*local).or_insert_with(|| {
-                        storage.alloc(func.locals[local.0 as usize].ty, value.clone())
+                        storage.alloc(func.locals[local.index()].ty, value.clone())
                     });
                 }
             }
@@ -232,7 +235,6 @@ fn allocate_locals(
     Ok(())
 }
 
-/// Pointer equality relies on object identity. The IR marks zero-size pointees, and ircheck and vcgen reject comparisons of their non-nil identities.
 /// Heap table. Object IDs are 1-based (`index + 1`, with 0 denoting nil) and append-only.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Storage {

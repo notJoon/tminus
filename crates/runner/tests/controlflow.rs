@@ -1,7 +1,10 @@
 use runner::{Verdict, run};
 use smtenc::{EncoderConfig, encode};
 use std::{path::Path, process::Command, time::Duration};
-use vcgen::{ObligationKind, generate, ir::Program, ir::TrapKind, term::TermOp};
+use tminus_ir::ir::TrapKind;
+use tminus_ir::term::TermOp;
+use tminus_ir::{ObligationKind, parse_program};
+use vcgen::generate;
 
 #[test]
 fn controlflow_verdicts() {
@@ -35,16 +38,16 @@ fn check_verdicts(suite: &str, count: usize) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let p: Program = serde_json::from_slice(&output.stdout).unwrap();
+    let p = parse_program(&output.stdout).unwrap();
     assert_eq!(p.specs.len(), count);
-    for s in &p.specs {
-        let vc = generate(&p, s).unwrap();
+    for (index, s) in p.specs.iter().enumerate() {
+        let vc = generate(&p, index).unwrap();
         if s.id == "Div_trap" {
             for (kind, want) in [
                 (TrapKind::DivZero, Verdict::Sat),
                 (TrapKind::Div64Overflow, Verdict::Unsat),
             ] {
-                let mut single = generate(&p, s).unwrap();
+                let mut single = generate(&p, index).unwrap();
                 single
                     .obligations
                     .retain(|o| o.kind == ObligationKind::Trap(kind));
@@ -63,7 +66,7 @@ fn check_verdicts(suite: &str, count: usize) {
                 .iter()
                 .find(|o| o.kind == ObligationKind::Trap(TrapKind::DivZero))
                 .unwrap();
-            assert_eq!(vc.terms[trap.guard.0 as usize].op, TermOp::Le);
+            assert_eq!(vc.terms[trap.guard].op, TermOp::Le);
         }
         if let Some((kind, callee)) = match s.id.as_str() {
             "NilRead_trap" => Some((TrapKind::NilDeref, "NilRead")),

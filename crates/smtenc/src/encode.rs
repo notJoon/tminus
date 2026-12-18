@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
-use vcgen::ir::{BindRole, TypeId};
-use vcgen::term::{Term, TermId, TermOp, Ty};
-use vcgen::{AssumptionId, ObligationId, ObligationKind, RawId, VerificationConditions};
+use tminus_ir::ir::{BindRole, TypeId};
+use tminus_ir::term::{Term, TermId, TermOp, Ty};
+use tminus_ir::{AssumptionId, ObligationId, ObligationKind, RawId, VerificationConditions};
 
 use crate::arith::{encode_int_literal, wrap_for_type};
 use crate::{EncodeError, EncoderConfig, SmtQuery};
@@ -82,7 +82,7 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
         }
         // A model may otherwise assign the default length zero to an unmeasured input.
         if let Some((empty, _)) = enc.literals.iter().find(|(_, hex)| hex.is_empty()) {
-            for (term, name) in vc.terms.iter().zip(&enc.memo) {
+            for ((_, term), name) in vc.terms.iter().zip(&enc.memo) {
                 if term.ty == Ty::Str
                     && matches!(term.op, TermOp::Var(_))
                     && let Some(name) = name
@@ -136,7 +136,7 @@ impl NameGen {
             reserve(&raw.text);
             raw.binds.iter().for_each(|b| reserve(&b.name));
         }
-        for term in &vc.terms {
+        for (_, term) in vc.terms.iter() {
             if let TermOp::Var(name) | TermOp::Apply(name) = &term.op {
                 reserve(name);
             }
@@ -183,9 +183,9 @@ pub(crate) struct TermEncoder<'a> {
 impl<'a> TermEncoder<'a> {
     fn new(vc: &'a VerificationConditions) -> Self {
         let mut uses = vec![0u32; vc.terms.len()];
-        for term in &vc.terms {
+        for (_, term) in vc.terms.iter() {
             for &arg in &term.args {
-                if let Some(u) = uses.get_mut(arg.0 as usize) {
+                if let Some(u) = uses.get_mut(arg.index()) {
                     *u += 1;
                 }
             }
@@ -193,7 +193,10 @@ impl<'a> TermEncoder<'a> {
         Self {
             vc,
             names: NameGen::from_vc(vc),
-            byte_sequences: vc.terms.iter().any(|term| term.op == TermOp::StringConcat),
+            byte_sequences: vc
+                .terms
+                .iter()
+                .any(|(_, term)| term.op == TermOp::StringConcat),
             memo: vec![None; vc.terms.len()],
             bv_memo: HashMap::new(),
             used_bv: HashSet::new(),
@@ -209,8 +212,7 @@ impl<'a> TermEncoder<'a> {
 
     pub(crate) fn term_at(&self, id: TermId) -> Result<&'a Term, EncodeError> {
         self.vc
-            .terms
-            .get_index(id.0 as usize)
+            .term(id)
             .ok_or_else(|| EncodeError::InvalidVc(format!("TermId {} out of range", id.0)))
     }
 

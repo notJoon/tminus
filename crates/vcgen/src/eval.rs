@@ -1,13 +1,18 @@
 //! Evaluate an IR expression against a read-only frame. The caller binds the result.
+
+use std::collections::HashMap;
+
+use num_bigint::BigInt;
+use tminus_ir::ir::{Op, Operand, StmtOrigin, Type, TypeId};
+use tminus_ir::term::{TermId, TermOp, Ty};
+use tminus_ir::{Assumption, CallAssumptionKind};
+
 use crate::exec::Executor;
-use crate::ir::{self, Op, Operand, Type, TypeId};
 use crate::slice::SliceHeader;
 use crate::state::{Frame, Val};
-use crate::term::{FALSE, GO_INT, TRUE, TermId, TermOp, Ty};
+use crate::term::{FALSE, GO_INT, TRUE};
 use crate::value::IfaceBox;
-use crate::{Assumption, VcError};
-use num_bigint::BigInt;
-use std::collections::HashMap;
+use crate::{VcError, term_ty};
 
 impl Executor<'_> {
     pub(crate) fn eval(
@@ -16,7 +21,7 @@ impl Executor<'_> {
         op: Op,
         args: &[Operand],
         ty: TypeId,
-        origin: &ir::Origin,
+        origin: &StmtOrigin,
         active: TermId,
     ) -> Result<Val, VcError> {
         match op {
@@ -30,11 +35,11 @@ impl Executor<'_> {
                 if active != FALSE
                     && let Some(name) = assumption
                 {
-                    self.record_call_assumption(
+                    self.reports.record_call_assumption(
+                        &self.program.files,
                         &frame.to_origin(origin),
-                        "uninterpreted",
+                        CallAssumptionKind::Uninterpreted,
                         (name, None),
-                        None,
                         None,
                     );
                 }
@@ -45,7 +50,7 @@ impl Executor<'_> {
                 let [arg] = args else {
                     return invalid_ir!("{op:?} expects one argument");
                 };
-                if self.program.term_ty(ty)? != GO_INT {
+                if term_ty(self.program, ty)? != GO_INT {
                     return invalid_ir!("{op:?} requires int result");
                 }
                 match (op, self.eval_operand(frame, arg)?) {
@@ -107,9 +112,7 @@ impl Executor<'_> {
                 SliceHeader::new(&mut self.terms, backing, cap, cap)
             }
         };
-        let slice = parent.reslice(&mut self.terms, lo, hi);
-
-        Ok(Val::Slice(slice))
+        Ok(Val::Slice(parent.reslice(&mut self.terms, lo, hi)))
     }
 
     fn eval_type_test(
@@ -118,7 +121,7 @@ impl Executor<'_> {
         op: Op,
         args: &[Operand],
         ty: TypeId,
-        origin: &ir::Origin,
+        origin: &StmtOrigin,
     ) -> Result<Val, VcError> {
         let [receiver] = args else {
             return invalid_ir!("type assertion arity");
@@ -126,7 +129,8 @@ impl Executor<'_> {
         let Val::Iface { tag, payload } = self.eval_operand(frame, receiver)? else {
             return invalid_ir!("expected interface");
         };
-        self.record_implementors(ty, &frame.to_origin(origin))?;
+        self.reports
+            .record_implementors(self.program, ty, &frame.to_origin(origin))?;
         let matches = self.tag_matches(tag, ty)?;
         if op == Op::TypeIs {
             return Ok(Val::Scalar(matches));
@@ -147,7 +151,7 @@ impl Executor<'_> {
         &mut self,
         frame: &Frame,
         args: &[Operand],
-        origin: &ir::Origin,
+        origin: &StmtOrigin,
     ) -> Result<Val, VcError> {
         let [arg] = args else {
             return invalid_ir!(
@@ -160,18 +164,17 @@ impl Executor<'_> {
             val @ Val::Iface { .. } => val,
             val => {
                 let source = self.operand_type(frame, arg)?;
-                self.boxes.push(IfaceBox {
+                self.ifaces.boxes.push(IfaceBox {
                     values: HashMap::from([(source, val)]),
                     creation: None,
                     witness: None,
                 });
                 Val::Iface {
                     tag: self.terms.math_int(source.0 + 1),
-                    payload: self.terms.math_int(self.boxes.len()),
+                    payload: self.terms.math_int(self.ifaces.boxes.len()),
                 }
             }
         };
-
         Ok(value)
     }
 
@@ -197,7 +200,7 @@ impl Executor<'_> {
                 return unsupported!("comparison of pointers to zero-size type");
             }
         }
-        let res_ty = self.program.term_ty(ty)?;
+        let res_ty = term_ty(self.program, ty)?;
         let term_args = args
             .iter()
             .map(|arg| self.eval_scalar(frame, arg))
@@ -227,7 +230,6 @@ impl Executor<'_> {
         } else {
             self.terms.eval_op(op, res_ty, term_args)?
         };
-
         Ok(tid)
     }
 }

@@ -1,13 +1,19 @@
 use serde_json::{Value, json};
+use tminus_ir::IrError;
+use tminus_ir::ir::{Operand, Program, Stmt, Type, TypeId};
+use tminus_ir::term::TermOp;
 
-use crate::ir::{Operand, Program, Stmt, TypeId};
-use crate::term::TermOp;
 use crate::{VcError, generate};
 
 const QUOTIENT: &str = include_str!("../../../testdata/quotient/quotient.program.golden.json");
 
 fn quotient_json() -> Value {
     serde_json::from_str(QUOTIENT).unwrap()
+}
+
+fn check(wire: Value) -> tminus_ir::CheckedProgram {
+    let p: Program = serde_json::from_value(wire).unwrap();
+    p.validate().unwrap()
 }
 
 #[test]
@@ -36,10 +42,10 @@ fn assigning_a_slice_on_a_symbolic_branch_merges_the_length() {
             {"kind":"value","id":4},{"kind":"const","type":0,"int":"1"}]},
         {"kind":"assert","stmt":8,"cond":{"kind":"value","id":5}}
     ]);
-    let p: Program = serde_json::from_value(wire).unwrap();
-    let vc = generate(&p, &p.specs[0]).unwrap();
-    let predicate = &vc.terms[vc.obligations[0].predicate.0 as usize];
-    let length = &vc.terms[predicate.args[0].0 as usize];
+    let p = check(wire);
+    let vc = generate(&p, 0).unwrap();
+    let predicate = &vc.terms[vc.obligations[0].predicate];
+    let length = &vc.terms[predicate.args[0]];
     assert_eq!(length.op, TermOp::Ite);
 }
 
@@ -53,10 +59,10 @@ fn allocate_checks_loop_addresses() {
         });
         stmt[block] = json!([{"kind": "addr_of", "stmt": 1, "dst": 0, "src": {"kind": "local", "local": 999}}]);
         wire["funcs"][1]["body"] = json!([stmt]);
-        let p: Program = serde_json::from_value(wire.clone()).unwrap();
-        let err = generate(&p, &p.specs[0]).unwrap_err();
+        let p = check(wire.clone());
+        let err = generate(&p, 0).unwrap_err();
         assert!(
-            matches!(&err, VcError::InvalidIr(s) if s.contains("local")),
+            matches!(&err, VcError::Ir(IrError::InvalidIr(s)) if s.contains("local")),
             "{block}: {err}"
         );
     }
@@ -77,16 +83,19 @@ fn returns_keeps_the_same_post_result_across_call_boundaries() {
         "kind":"trap","stmt":3,"trap":"no_panic","cond":{"kind":"value","id":1}
     });
     let mut p: Program = serde_json::from_value(wire).unwrap();
-    let post_result = |p: &Program| {
-        let vc = generate(p, &p.specs[0]).unwrap();
+    let post_result = |p: &tminus_ir::CheckedProgram| {
+        let vc = generate(p, 0).unwrap();
         let post = vc.obligations.last().unwrap().predicate;
-        let result = vc.terms[post.0 as usize].args[1];
-        vc.terms[result.0 as usize].clone()
+        let result = vc.terms[post].args[1];
+        vc.terms[result].clone()
     };
-    let inline = post_result(&p);
+    let checked = p.validate().unwrap();
+    let inline = post_result(&checked);
     assert!(matches!(inline.op, TermOp::Var(_)));
+    p = checked.into_inner();
     p.specs[0].opaque.push("Quotient".into());
-    assert_eq!(post_result(&p), inline);
+    let checked = p.validate().unwrap();
+    assert_eq!(post_result(&checked), inline);
 }
 
 #[test]
@@ -98,20 +107,18 @@ fn inline_depth_counts_source_calls() {
     }
     wire["funcs"] = functions.into();
     wire["specs"][0]["harness"] = 2.into();
-    let p: Program = serde_json::from_value(wire.clone()).unwrap();
-    generate(&p, &p.specs[0]).unwrap();
+    let p = check(wire.clone());
+    generate(&p, 0).unwrap();
     wire["specs"][0]["harness"] = 1.into();
-    let p: Program = serde_json::from_value(wire).unwrap();
-    assert!(
-        matches!(generate(&p, &p.specs[0]), Err(VcError::Unsupported(s)) if s.contains("depth 12"))
-    );
+    let p = check(wire);
+    assert!(matches!(generate(&p, 0), Err(VcError::Unsupported(s)) if s.contains("depth 12")));
 }
 
 #[test]
 fn later_assumption_cannot_hide_an_earlier_trap() {
     let mut program: Program = serde_json::from_str(QUOTIENT).unwrap();
-    let spec = &program.specs[2];
-    let body = &mut program.funcs[spec.harness.0 as usize].body;
+    let harness = program.specs[2].harness.index();
+    let body = &mut program.funcs[harness].body;
     let Stmt::Assert { origin, .. } = body.pop().unwrap() else {
         panic!("expected final postcondition");
     };
@@ -124,8 +131,9 @@ fn later_assumption_cannot_hide_an_earlier_trap() {
             bool: false,
         },
     });
-    let vc = generate(&program, spec).unwrap();
-    let term = &vc.terms[vc.assumptions.last().unwrap().term.0 as usize];
+    let checked = program.validate().unwrap();
+    let vc = generate(&checked, 2).unwrap();
+    let term = &vc.terms[vc.assumptions.last().unwrap().term];
     assert_eq!(term.op, TermOp::Implies);
     assert_eq!(term.args[0], vc.obligations[0].predicate);
 }
@@ -139,10 +147,37 @@ fn unwind_jumping_past_return_is_rejected_as_falling_through() {
         {"kind": "return", "stmt": 2, "vals": [{"kind": "const", "type": 0, "int": "1"}]},
         {"kind": "label", "stmt": 3, "target": 0}
     ]);
-    let program: Program = serde_json::from_value(wire).unwrap();
-    let err = generate(&program, &program.specs[0]).unwrap_err();
+    let program = check(wire);
+    let err = generate(&program, 0).unwrap_err();
     assert!(
-        matches!(err, VcError::InvalidIr(ref msg) if msg.contains("finished without returning")),
+        matches!(err, VcError::Ir(IrError::InvalidIr(ref msg)) if msg.contains("finished without returning")),
+        "{err}"
+    );
+}
+
+#[test]
+fn interface_convert_requires_one_operand() {
+    let mut p: Program = serde_json::from_str(QUOTIENT).unwrap();
+    p.types.push(Type::Interface {
+        open: true,
+        inferred: false,
+        method_count: 0,
+        exceeded_limit: 0,
+        methods: vec![],
+        implementors: vec![],
+    });
+    let f = p.specs[0].harness.index();
+    p.funcs[f].body.insert(
+        0,
+        serde_json::from_value(
+            json!({"kind":"eval","stmt":42,"op":"convert","dst":0,"type":2,"args":[]}),
+        )
+        .unwrap(),
+    );
+    let checked = p.validate().unwrap();
+    let err = generate(&checked, 0).unwrap_err().to_string();
+    assert!(
+        err.contains("stmt#42") && err.contains("convert expects one operand"),
         "{err}"
     );
 }

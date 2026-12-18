@@ -1,7 +1,7 @@
 use num_bigint::BigInt;
-use vcgen::ir::{BindRole, FuncId, StmtId};
-use vcgen::term::{TermId, TermOp, TermTable, Ty, intern};
-use vcgen::{
+use tminus_ir::ir::{BindRole, FuncId, StmtId, TrapKind};
+use tminus_ir::term::{TermId, TermOp, TermTable, Ty};
+use tminus_ir::{
     Obligation, ObligationId, ObligationKind, Origin, RawBind, RawId, RawSmt,
     VerificationConditions,
 };
@@ -32,7 +32,7 @@ struct TestVc {
 impl TestVc {
     fn new() -> Self {
         let mut terms = TermTable::new();
-        let guard = intern(&mut terms, TermOp::Bool(true), Ty::Bool, vec![]);
+        let guard = terms.intern(TermOp::Bool(true), Ty::Bool, []);
         Self {
             vc: VerificationConditions {
                 spec: "test".into(),
@@ -50,7 +50,7 @@ impl TestVc {
     }
 
     fn term(&mut self, op: TermOp, ty: Ty, args: impl Into<Vec<TermId>>) -> TermId {
-        intern(&mut self.vc.terms, op, ty, args.into())
+        self.vc.terms.intern(op, ty, args)
     }
 
     fn int(&mut self, v: i64) -> TermId {
@@ -435,7 +435,7 @@ fn check_safety_false_excludes_trap_obligations_from_query() {
     let mut t = TestVc::new();
     let t_false = t.term(TermOp::Bool(false), Ty::Bool, []);
     t.vc.obligations = [
-        (ObligationKind::Trap(vcgen::ir::TrapKind::DivZero), t_false),
+        (ObligationKind::Trap(TrapKind::DivZero), t_false),
         (ObligationKind::Postcondition, t.guard),
         (ObligationKind::LoopExhaustion, t_false),
     ]

@@ -5,8 +5,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
-use vcgen::ir::{LocalDecl, Program, Spec, Stmt, TrapKind, Type};
-use vcgen::{Obligation, ObligationKind};
+use tminus_ir::ir::{Func, LocalDecl, Program, Spec, Stmt, TrapKind, Type};
+use tminus_ir::{Obligation, ObligationKind};
 
 struct TempFileGuard(PathBuf);
 
@@ -43,10 +43,7 @@ impl Replay {
         if ob.kind == ObligationKind::LoopExhaustion {
             return Err("verification loop bound exceeded".into());
         }
-        let func = program
-            .funcs
-            .get(spec.harness.0 as usize)
-            .ok_or("missing harness function in IR")?;
+        let func = program.func(spec.harness).map_err(|e| e.to_string())?;
         let args = build_go_args(program, func, model)?;
         let panic_site = match (ob.kind, ob.origin.span) {
             (ObligationKind::Trap(TrapKind::Panic), Some(span)) => program
@@ -216,7 +213,7 @@ func {name}(t *testing.T) {{
 
 fn build_go_args(
     program: &Program,
-    func: &vcgen::ir::Func,
+    func: &Func,
     model: &BTreeMap<String, String>,
 ) -> Result<Vec<String>, String> {
     let argument = |local: &LocalDecl| {

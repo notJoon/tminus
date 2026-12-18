@@ -1,4 +1,5 @@
-use vcgen::ir::{LocalId, Operand, Place, Program, Stmt, StmtId, Type, TypeId, ValueId};
+use tminus_ir::IrError;
+use tminus_ir::ir::{LocalId, Operand, Place, Program, Stmt, StmtId, Type, TypeId, ValueId};
 
 #[test]
 fn reads_go_program() {
@@ -7,13 +8,9 @@ fn reads_go_program() {
     ))
     .unwrap();
     assert!(program.init_funcs.is_empty());
-    assert!(
-        program.funcs[program.global_init.0 as usize]
-            .body
-            .is_empty()
-    );
+    assert!(program.funcs[program.global_init.index()].body.is_empty());
     let spec = &program.specs[0];
-    let func = &program.funcs[spec.harness.0 as usize];
+    let func = &program.funcs[spec.harness.index()];
     assert_eq!(func.name, spec.id);
     assert_eq!(spec.func_loop_fuel[&spec.harness], 3);
     let [
@@ -61,11 +58,11 @@ fn reads_go_program() {
     let span = origin.span.unwrap();
     assert_eq!((span.line, span.col), (2, 5));
     assert_eq!((span.file.0, span.start, span.end), (1, 17, 29));
-    assert_eq!(program.files[span.file.0 as usize].path, "wide.go");
+    assert_eq!(program.files[span.file.index()].path, "wide.go");
     assert_eq!(wide, "36893488147419103232");
     assert_eq!(func.locals[0].ty, *ty);
     assert!(matches!(
-        program.types[ty.0 as usize],
+        program.types[ty.index()],
         Type::Int {
             bits: 128,
             signed: true
@@ -92,6 +89,39 @@ fn quotient() -> Program {
     .unwrap()
 }
 
+#[test]
+fn rejects_out_of_range_spec_harness() {
+    let mut program = quotient();
+    program.specs[0].harness = tminus_ir::ir::FuncId(program.funcs.len() as u32);
+    assert!(
+        matches!(program.validate(), Err(IrError::InvalidIr(msg)) if msg.contains("specs[0].harness"))
+    );
+}
+
+#[test]
+fn requires_globals_but_accepts_null_and_arrays() {
+    use serde_json::json;
+
+    let mut wire: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../testdata/quotient/quotient.program.golden.json"
+    ))
+    .unwrap();
+    let parse =
+        |wire: &serde_json::Value| tminus_ir::parse_program(&serde_json::to_vec(wire).unwrap());
+    wire.as_object_mut().unwrap().remove("globals");
+    assert!(
+        matches!(parse(&wire), Err(IrError::InvalidIr(msg)) if msg.contains("missing field `globals`"))
+    );
+    for (globals, expected) in [
+        (json!(null), false),
+        (json!([]), false),
+        (json!([{}]), true),
+    ] {
+        wire["globals"] = globals;
+        assert_eq!(parse(&wire).unwrap().has_globals, expected);
+    }
+}
+
 fn empty_iface(open: bool, implementors: Vec<TypeId>) -> Type {
     Type::Interface {
         open,
@@ -108,7 +138,7 @@ fn validates_pointer_size_from_direct_ir() {
     use serde_json::json;
 
     let mut wire = json!({
-        "version": vcgen::ir::VERSION, "files": [], "types": [
+        "version": tminus_ir::ir::VERSION, "files": [], "types": [
             {"kind":"int", "bits":64, "signed":true},
             {"kind":"array", "len":0, "elem":0},
             {"kind":"named", "name":"Empty", "underlying":1},
@@ -116,11 +146,10 @@ fn validates_pointer_size_from_direct_ir() {
         ],
         "funcs":[], "global_init":0, "globals":[], "init_funcs":[], "specs":[]
     });
-    let check = |wire: &serde_json::Value| vcgen::parse_program(&serde_json::to_vec(wire).unwrap());
+    let check =
+        |wire: &serde_json::Value| tminus_ir::parse_program(&serde_json::to_vec(wire).unwrap());
     let reject = |wire: &serde_json::Value| {
-        assert!(
-            matches!(check(wire), Err(vcgen::VcError::InvalidIr(msg)) if msg.contains("zero_size"))
-        );
+        assert!(matches!(check(wire), Err(IrError::InvalidIr(msg)) if msg.contains("zero_size")));
     };
     reject(&wire);
     wire["types"][3]["elem"] = 1.into();
@@ -154,8 +183,8 @@ fn validates_concrete_candidates_after_deserialization() {
         },
     ]);
     assert_eq!(
-        vcgen::validate(&p),
-        Err(vcgen::VcError::InvalidIr(
+        p.check(),
+        Err(IrError::InvalidIr(
             "types[2].implementors[0]: type 4 must be concrete".into()
         ))
     );
@@ -163,8 +192,8 @@ fn validates_concrete_candidates_after_deserialization() {
         implementors[0] = TypeId(99);
     }
     assert_eq!(
-        vcgen::validate(&p),
-        Err(vcgen::VcError::InvalidIr(
+        p.check(),
+        Err(IrError::InvalidIr(
             "types[2].implementors[0]: invalid type 99".into()
         ))
     );
@@ -183,7 +212,7 @@ fn validates_type_test_membership() {
                 }))
                 .unwrap(),
             );
-            let result = vcgen::validate(&p);
+            let result = p.check();
             if valid {
                 result.unwrap()
             } else {
@@ -195,23 +224,4 @@ fn validates_type_test_membership() {
             }
         }
     }
-}
-
-#[test]
-fn interface_convert_requires_one_operand() {
-    let mut p = quotient();
-    p.types.push(empty_iface(true, vec![]));
-    let f = p.specs[0].harness.0 as usize;
-    p.funcs[f].body.insert(
-        0,
-        serde_json::from_value(
-            serde_json::json!({"kind":"eval","stmt":42,"op":"convert","dst":0,"type":2,"args":[]}),
-        )
-        .unwrap(),
-    );
-    let err = vcgen::generate(&p, &p.specs[0]).unwrap_err().to_string();
-    assert!(
-        err.contains("stmt#42") && err.contains("convert expects one operand"),
-        "{err}"
-    );
 }

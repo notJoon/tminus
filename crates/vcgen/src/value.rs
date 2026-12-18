@@ -1,43 +1,26 @@
 //! Symbolic value synthesis, interface boxing, struct snapshots, and witness recording.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use num_bigint::BigInt;
+use tminus_ir::ir::{ContractId, File, LocalDecl, Operand, Program, Span, SpecPath, Type, TypeId};
+use tminus_ir::term::{TermId, TermOp, Ty, int_range};
+use tminus_ir::{
+    Assumption, CallAssumption, CallAssumptionKind, CallTarget, ContractWitness, ModelValue,
+    Origin, WitnessScope,
+};
 
 use crate::exec::Executor;
-use crate::ir::{LocalDecl, Operand, Program, Type, TypeId, scalar_ty};
 use crate::slice::SliceHeader;
-use crate::state::{Frame, SsaValue, Val};
-use crate::term::{FALSE, TermId, TermOp, Ty, int_range};
-use crate::{Assumption, CallAssumption, CallTarget, ModelValue, Origin, VcError};
-
-/// Abstraction boundary kind for a non-inlined call.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CallMode {
-    Opaque,
-    Function,
-    Summary { exceeded_limit: usize },
-    Extern,
-    Cutoff,
-}
-
-impl CallMode {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Opaque => "opaque",
-            Self::Function => "opaque_function",
-            Self::Summary { .. } => "interface_summary",
-            Self::Extern => "extern",
-            Self::Cutoff => "recursion_cutoff",
-        }
-    }
-}
+use crate::state::{Frame, Val};
+use crate::term::FALSE;
+use crate::{VcError, scalar_ty, term_ty};
 
 /// Source/call attribution carried into symbolic value and deferred interface payload synthesis.
 #[derive(Clone)]
 pub(crate) struct CreationContext<'a> {
     pub origin: Origin,
-    pub call: Option<(CallMode, &'a str)>,
+    pub call: Option<(CallAssumptionKind, &'a str)>,
 }
 
 /// Role of a synthesized symbolic value, governing pointer, slice, and uninterpreted-result rules.
@@ -55,11 +38,103 @@ pub(crate) enum Choice<'b> {
     },
 }
 
+impl Choice<'_> {
+    fn child(&self) -> Choice<'static> {
+        if matches!(self, Self::Input { .. }) {
+            return Choice::Input { root: false };
+        }
+        Choice::Component
+    }
+}
+
 /// Boxed interface payload slot; symbolic boxes set `creation` to materialize per-type payloads on demand.
 pub(crate) struct IfaceBox<'a> {
     pub values: HashMap<TypeId, Val>,
     pub creation: Option<CreationContext<'a>>,
     pub witness: Option<(String, TermId)>,
+}
+
+/// Interface boxing table and tag/unbox memoization caches.
+#[derive(Default)]
+pub(crate) struct InterfaceStore<'a> {
+    pub boxes: Vec<IfaceBox<'a>>,
+    pub tag_cache: HashMap<(TermId, TypeId), TermId>,
+    pub unbox_cache: HashMap<(TermId, TypeId), Val>,
+}
+
+/// Deduplicated witness, contract-application, and call-assumption collector.
+#[derive(Default)]
+pub(crate) struct ReportSink<'a> {
+    pub applied_contracts: BTreeMap<ContractId, Vec<ContractWitness>>,
+    pub model_values: Vec<ModelValue>,
+    pub call_assumptions: Vec<CallAssumption>,
+    seen_assumptions: HashSet<(String, CallAssumptionKind, &'a str, Option<&'a str>)>,
+    seen_implementors: HashSet<(TypeId, Option<Span>, Option<SpecPath>)>,
+}
+
+impl<'a> ReportSink<'a> {
+    pub fn record_call_assumption(
+        &mut self,
+        files: &[File],
+        site: &Origin,
+        kind: CallAssumptionKind,
+        (name, contract): (&'a str, Option<ContractId>),
+        predicate: Option<&'a str>,
+    ) {
+        let loc = site.location(files);
+        if self.seen_assumptions.insert((loc, kind, name, predicate)) {
+            self.call_assumptions.push(CallAssumption {
+                kind,
+                target: match contract {
+                    Some(id) => CallTarget::Contract(id),
+                    None => CallTarget::Named(name.into()),
+                },
+                origin: site.clone(),
+                predicate: predicate.map(String::from),
+            });
+        }
+    }
+
+    /// A closed interface's candidate list is a premise of the verdict, so report it once per site.
+    pub fn record_implementors(
+        &mut self,
+        program: &Program,
+        ty: TypeId,
+        site: &Origin,
+    ) -> Result<(), VcError> {
+        let Type::Interface {
+            open: false,
+            inferred,
+            implementors,
+            ..
+        } = program.underlying(ty)?
+        else {
+            return Ok(());
+        };
+
+        if !self
+            .seen_implementors
+            .insert((ty, site.span, site.spec.clone()))
+        {
+            return Ok(());
+        }
+
+        let candidates: Vec<_> = implementors
+            .iter()
+            .map(|&id| program.type_label(id))
+            .collect();
+        self.call_assumptions.push(CallAssumption {
+            kind: if *inferred {
+                CallAssumptionKind::InferredImplementors
+            } else {
+                CallAssumptionKind::Implementors
+            },
+            target: CallTarget::Named(program.type_label(ty)),
+            origin: site.clone(),
+            predicate: Some(candidates.join(", ")),
+        });
+        Ok(())
+    }
 }
 
 /// Field path of the first pointer below the top level of a payload type, e.g. `Holder.P`.
@@ -101,10 +176,10 @@ impl<'a> Executor<'a> {
             _ => self.fresh_val(id, choice, ctx),
         };
         match (value, ctx.call) {
-            (Err(VcError::Unsupported(reason)), Some((mode, name))) => unsupported!(
+            (Err(VcError::Unsupported(reason)), Some((kind, name))) => unsupported!(
                 "{}: {} {name}: {reason}",
                 ctx.origin.location(&self.program.files),
-                mode.name()
+                kind.as_str()
             ),
             (other, _) => other,
         }
@@ -116,30 +191,37 @@ impl<'a> Executor<'a> {
         choice: Choice<'_>,
         ctx: &CreationContext<'a>,
     ) -> Result<Val, VcError> {
-        let component = || {
-            if matches!(choice, Choice::Input { .. }) {
-                Choice::Input { root: false }
-            } else {
-                Choice::Component
-            }
-        };
+        let ty = self.program.underlying(id)?;
         if let Choice::Input { root } = choice {
-            match self.program.underlying(id)? {
+            match ty {
                 Type::Bool
                 | Type::Int { .. }
                 | Type::String
                 | Type::Struct { .. }
                 | Type::Array { .. } => {}
                 Type::Pointer { .. } if root => {}
-                ty => return unsupported!("symbolic harness input {ty:?}"),
+                _ => return unsupported!("symbolic harness input {ty:?}"),
             }
         }
-        let nested_ptr = matches!(choice, Choice::Payload)
-            .then(|| nested_pointer_path(self.program, id))
-            .transpose()?
-            .flatten();
+        if matches!(choice, Choice::Payload)
+            && match ty {
+                Type::Struct { .. } => true,
+                Type::Pointer { .. } => ctx.call.is_none(),
+                _ => false,
+            }
+            && let Some(path) = nested_pointer_path(self.program, id)?
+        {
+            let created = if ctx.call.is_some() {
+                String::new()
+            } else {
+                format!(" created at {}", ctx.origin.location(&self.program.files))
+            };
+            return unsupported!(
+                "symbolic interface payload{created} has unsupported pointer at {path}"
+            );
+        }
 
-        match self.program.underlying(id)? {
+        match ty {
             Type::Interface {
                 open, implementors, ..
             } => {
@@ -149,7 +231,7 @@ impl<'a> Executor<'a> {
                     let nil = self.terms.eq(tag, zero);
                     let valid = self.tag_matches(tag, id)?;
                     let allowed = self.terms.or(nil, valid);
-                    let nonneg = self.terms.intern(TermOp::Le, Ty::Bool, [zero, tag]);
+                    let nonneg = self.terms.le(zero, tag);
                     let term = self.terms.and(nonneg, allowed);
                     self.assumptions.push(Assumption {
                         term,
@@ -157,7 +239,8 @@ impl<'a> Executor<'a> {
                     });
                     tag
                 } else {
-                    self.record_implementors(id, &ctx.origin)?;
+                    self.reports
+                        .record_implementors(self.program, id, &ctx.origin)?;
                     let mut tag = self.terms.math_int(0);
                     for t in implementors {
                         let sel = self.terms.fresh_var(Ty::Bool);
@@ -166,67 +249,52 @@ impl<'a> Executor<'a> {
                     }
                     tag
                 };
-                self.boxes.push(IfaceBox {
+                self.ifaces.boxes.push(IfaceBox {
                     values: HashMap::new(),
                     creation: Some(ctx.clone()),
                     witness: None,
                 });
-                return Ok(Val::Iface {
+                Ok(Val::Iface {
                     tag,
-                    payload: self.terms.math_int(self.boxes.len()),
-                });
+                    payload: self.terms.math_int(self.ifaces.boxes.len()),
+                })
             }
-            Type::Pointer { .. } if ctx.call.is_some() => {
-                return unsupported!("symbolic pointer result");
-            }
-            Type::Struct { .. } | Type::Pointer { .. } if let Some(path) = nested_ptr => {
-                let created = if ctx.call.is_some() {
-                    String::new()
-                } else {
-                    format!(" created at {}", ctx.origin.location(&self.program.files))
+            Type::Struct { fields } => Ok(Val::Struct(
+                fields
+                    .iter()
+                    .map(|f| self.fresh_val(f.ty, choice.child(), ctx))
+                    .collect::<Result<_, _>>()?,
+            )),
+            Type::Pointer { elem, .. } => {
+                let input_only = match (ctx.call.is_some(), &choice) {
+                    (true, _) => return unsupported!("symbolic pointer result"),
+                    (_, Choice::Declaration) => return unsupported!("symbolic pointer"),
+                    (_, Choice::Payload) => false,
+                    (_, Choice::Input { root: true }) => true,
+                    _ => return self.zero_val(id),
                 };
-                return unsupported!(
-                    "symbolic interface payload{created} has unsupported pointer at {path}"
-                );
-            }
-            Type::Struct { fields } => {
-                return Ok(Val::Struct(
-                    fields
-                        .iter()
-                        .map(|f| self.fresh_val(f.ty, component(), ctx))
-                        .collect::<Result<_, _>>()?,
-                ));
-            }
-            Type::Pointer { .. } if matches!(choice, Choice::Declaration) => {
-                return unsupported!("symbolic pointer");
-            }
-            Type::Pointer { elem, .. }
-                if matches!(choice, Choice::Payload | Choice::Input { root: true }) =>
-            {
-                let data = self.fresh_val(*elem, component(), ctx)?;
+                let data = self.fresh_val(*elem, choice.child(), ctx)?;
                 // Address-taken locals already have storage, but callers can only alias other inputs.
-                let input = matches!(choice, Choice::Input { .. });
                 let fresh = self.storage.alloc(*elem, data);
-                self.storage.objects[fresh].input = input;
+                self.storage.objects[fresh].input = input_only;
                 let mut ptr = self.terms.math_int(0);
                 for (j, obj) in self.storage.objects.iter().enumerate() {
-                    if obj.ty == *elem && (!input || obj.input) {
+                    if obj.ty == *elem && (!input_only || obj.input) {
                         let sel = self.terms.fresh_var(Ty::Bool);
                         let obj_id = self.terms.math_int(j + 1);
                         ptr = self.terms.ite(sel, obj_id, ptr);
                     }
                 }
-                return Ok(Val::Ptr(ptr));
+                Ok(Val::Ptr(ptr))
             }
             Type::Slice { .. } if matches!(choice, Choice::Component) && ctx.call.is_none() => {
-                return self.zero_val(id);
+                self.zero_val(id)
             }
-            Type::Pointer { .. } => return self.zero_val(id),
-            _ => {}
+            _ => {
+                let var_tid = self.terms.fresh_var(term_ty(self.program, id)?);
+                self.domain_value(id, ctx.origin.clone(), var_tid)
+            }
         }
-
-        let var_tid = self.terms.fresh_var(self.program.term_ty(id)?);
-        self.domain_value(id, ctx.origin.clone(), var_tid)
     }
 
     pub(crate) fn zero_val(&mut self, ty_id: TypeId) -> Result<Val, VcError> {
@@ -247,7 +315,7 @@ impl<'a> Executor<'a> {
                     .collect::<Result<_, _>>()?,
             ),
             Type::Array { elem, .. } => {
-                let ty = self.program.term_ty(ty_id)?;
+                let ty = term_ty(self.program, ty_id)?;
                 let Val::Scalar(zero) = self.zero_val(*elem)? else {
                     return unsupported!("non-scalar array element");
                 };
@@ -265,7 +333,7 @@ impl<'a> Executor<'a> {
         var_tid: TermId,
     ) -> Result<Val, VcError> {
         if let Type::Array { len, elem } = self.program.underlying(id)? {
-            let elem_ty = self.program.term_ty(*elem)?;
+            let elem_ty = term_ty(self.program, *elem)?;
             for i in 0..*len {
                 let index = self.terms.math_int(i);
                 let value = self
@@ -283,7 +351,7 @@ impl<'a> Executor<'a> {
     fn assume_domain(&mut self, value: TermId, origin: Origin) -> Result<(), VcError> {
         if let Ty::Int { bits, signed } = *self.terms.ty(value) {
             let (modulus, half) = int_range(bits)
-                .ok_or_else(|| VcError::InvalidIr("zero-width integer type".into()))?;
+                .ok_or_else(|| tminus_ir::IrError::InvalidIr("zero-width integer type".into()))?;
             let (min, max) = if signed {
                 (-&half, half - 1u8)
             } else {
@@ -292,20 +360,20 @@ impl<'a> Executor<'a> {
             let int_ty = Ty::Int { bits, signed };
             let min_tid = self.terms.intern(TermOp::Int(min), int_ty.clone(), []);
             let max_tid = self.terms.intern(TermOp::Int(max), int_ty, []);
-            let lo = self.terms.intern(TermOp::Le, Ty::Bool, [min_tid, value]);
-            let hi = self.terms.intern(TermOp::Le, Ty::Bool, [value, max_tid]);
-            let term = self.terms.intern(TermOp::And, Ty::Bool, [lo, hi]);
+            let lo = self.terms.le(min_tid, value);
+            let hi = self.terms.le(value, max_tid);
+            let term = self.terms.and(lo, hi);
             self.assumptions.push(Assumption { term, origin });
         }
         Ok(())
     }
 
     pub(crate) fn tag_matches(&mut self, tag: TermId, ty: TypeId) -> Result<TermId, VcError> {
-        if let Some(&term) = self.tag_cache.get(&(tag, ty)) {
+        if let Some(&term) = self.ifaces.tag_cache.get(&(tag, ty)) {
             return Ok(term);
         }
         let term = self.compute_tag_match(tag, ty)?;
-        self.tag_cache.insert((tag, ty), term);
+        self.ifaces.tag_cache.insert((tag, ty), term);
         Ok(term)
     }
 
@@ -343,6 +411,7 @@ impl<'a> Executor<'a> {
             }
             return Ok(matched);
         }
+
         let lit = self.terms.math_int(ty.0 + 1);
         Ok(self.terms.eq(tag, lit))
     }
@@ -350,14 +419,14 @@ impl<'a> Executor<'a> {
     /// Payloads are box IDs or selections between them. Following the selection
     /// structure reuses its conditions and leaves unrelated deferred boxes untouched.
     pub(crate) fn unbox(&mut self, payload: TermId, ty: TypeId) -> Result<Val, VcError> {
-        if let Some(value) = self.unbox_cache.get(&(payload, ty)) {
+        if let Some(value) = self.ifaces.unbox_cache.get(&(payload, ty)) {
             return Ok(value.clone());
         }
         let node = self.terms.node(payload);
         match (&node.op, node.args.as_slice()) {
             (TermOp::Int(id), []) => {
                 let idx = usize::try_from(id).ok().and_then(|n| n.checked_sub(1));
-                if let Some(i) = idx.filter(|&i| i < self.boxes.len())
+                if let Some(i) = idx.filter(|&i| i < self.ifaces.boxes.len())
                     && let Some(value) = self.box_value(i, ty)?
                 {
                     return Ok(value);
@@ -368,7 +437,7 @@ impl<'a> Executor<'a> {
                 let yes = self.unbox(yes, ty)?;
                 let no = self.unbox(no, ty)?;
                 let value = Val::mux(&mut self.terms, cond, &yes, &no)?;
-                self.unbox_cache.insert((payload, ty), value.clone());
+                self.ifaces.unbox_cache.insert((payload, ty), value.clone());
                 Ok(value)
             }
             _ => invalid_ir!("invalid interface payload term"),
@@ -376,17 +445,17 @@ impl<'a> Executor<'a> {
     }
 
     fn box_value(&mut self, i: usize, ty: TypeId) -> Result<Option<Val>, VcError> {
-        if let Some(value) = self.boxes[i].values.get(&ty) {
+        if let Some(value) = self.ifaces.boxes[i].values.get(&ty) {
             return Ok(Some(value.clone()));
         }
-        let Some(ctx) = self.boxes[i].creation.clone() else {
+        let Some(ctx) = self.ifaces.boxes[i].creation.clone() else {
             return Ok(None);
         };
-        let witness = self.boxes[i].witness.clone();
+        let witness = self.ifaces.boxes[i].witness.clone();
         let value = self.choose_val(ty, Choice::Payload, &ctx)?;
         if let Some((name, active)) = witness {
             self.record_value(
-                crate::WitnessScope::Reachable,
+                WitnessScope::Reachable,
                 &format!("{name} (payload)"),
                 "",
                 active,
@@ -394,7 +463,7 @@ impl<'a> Executor<'a> {
                 &value,
             )?;
         }
-        self.boxes[i].values.insert(ty, value.clone());
+        self.ifaces.boxes[i].values.insert(ty, value.clone());
         Ok(Some(value))
     }
 
@@ -412,7 +481,7 @@ impl<'a> Executor<'a> {
         active: TermId,
     ) -> Result<(), VcError> {
         let label = format!("pre_{}", decl.name);
-        let scope = crate::WitnessScope::Reachable;
+        let scope = WitnessScope::Reachable;
         match (val, self.program.underlying(decl.ty)?) {
             (Val::Ptr(ptr), Type::Pointer { elem, .. }) => {
                 let value = self.deref(*ptr, *elem)?;
@@ -437,7 +506,7 @@ impl<'a> Executor<'a> {
         val: &Val,
         active: TermId,
     ) -> Result<(), VcError> {
-        let scope = crate::WitnessScope::Input;
+        let scope = WitnessScope::Input;
         self.record_value(scope, &format!("input {name}"), "", active, ty, val)?;
         if let (Val::Ptr(ptr), Type::Pointer { elem, .. }) = (val, self.program.underlying(ty)?) {
             let data = self.deref(*ptr, *elem)?;
@@ -468,10 +537,8 @@ impl<'a> Executor<'a> {
                 let empty = self.empty_slice_array(*elem)?;
                 match op {
                     Operand::Value { id } => {
-                        let SsaValue::CapturedSlice(slice, backing) = frame.value(*id)? else {
-                            return invalid_ir!("missing slice snapshot");
-                        };
-                        Ok(slice.view(&mut self.terms, *backing, empty))
+                        let (slice, backing) = frame.slice_snapshot(*id)?;
+                        Ok(slice.view(&mut self.terms, backing, empty))
                     }
                     Operand::Const { .. } => {
                         Ok(SliceHeader::nil(&mut self.terms).view(&mut self.terms, empty, empty))
@@ -607,7 +674,7 @@ impl<'a> Executor<'a> {
             | Type::External { .. } => {
                 let term = self.terms.intern(
                     TermOp::Apply(symbol.into()),
-                    self.program.term_ty(ty)?,
+                    term_ty(self.program, ty)?,
                     inputs,
                 );
                 self.domain_value(ty, site.clone(), term)
@@ -618,7 +685,7 @@ impl<'a> Executor<'a> {
 
     pub(crate) fn record_value(
         &mut self,
-        scope: crate::WitnessScope,
+        scope: WitnessScope,
         label: &str,
         suffix: &str,
         active: TermId,
@@ -645,7 +712,7 @@ impl<'a> Executor<'a> {
             Val::Iface { tag, payload } => {
                 if let TermOp::Int(id) = &self.terms.node(*payload).op
                     && let Ok(n) = usize::try_from(id)
-                    && let Some(b) = n.checked_sub(1).and_then(|i| self.boxes.get_mut(i))
+                    && let Some(b) = n.checked_sub(1).and_then(|i| self.ifaces.boxes.get_mut(i))
                     && b.creation.is_some()
                 {
                     b.witness = Some((name.clone(), active));
@@ -656,53 +723,18 @@ impl<'a> Executor<'a> {
             Val::Scalar(t) | Val::Array(t) | Val::Ptr(t) => *t,
             Val::Slice(_) => return Ok(()),
         };
-        if matches!(scope, crate::WitnessScope::Reachable)
+        if matches!(scope, WitnessScope::Reachable)
             && suffix.is_empty()
             && matches!(self.terms.node(term).op, TermOp::Int(_) | TermOp::Bool(_))
         {
             return Ok(());
         }
-        self.model_values.push(ModelValue {
+        self.reports.model_values.push(ModelValue {
             scope,
             name,
             term,
             active,
             ty,
-        });
-        Ok(())
-    }
-
-    /// A closed interface's candidate list is a premise of the verdict, so report it once per site.
-    pub(crate) fn record_implementors(&mut self, ty: TypeId, site: &Origin) -> Result<(), VcError> {
-        let Type::Interface {
-            open: false,
-            inferred,
-            implementors,
-            ..
-        } = self.program.underlying(ty)?
-        else {
-            return Ok(());
-        };
-        if !self
-            .seen_implementors
-            .insert((ty, site.span, site.spec.clone()))
-        {
-            return Ok(());
-        }
-        let candidates: Vec<_> = implementors
-            .iter()
-            .map(|&id| self.program.type_label(id))
-            .collect();
-        self.call_assumptions.push(CallAssumption {
-            kind: if *inferred {
-                "inferred_implementors"
-            } else {
-                "implementors"
-            },
-            target: CallTarget::Named(self.program.type_label(ty)),
-            origin: site.clone(),
-            predicate: Some(candidates.join(", ")),
-            implementor_limit: None,
         });
         Ok(())
     }

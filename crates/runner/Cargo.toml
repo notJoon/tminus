@@ -15,4 +15,5 @@ serde_json = { version = "1.0.157", features = ["raw_value"] }
 sha2 = "0.10.9"
 smtenc = { version = "0.1.0", path = "../smtenc" }
 smtsolve = { version = "0.1.0", path = "../smtsolve" }
+tminus-ir = { version = "0.1.0", path = "../tminus-ir" }
 vcgen = { version = "0.1.0", path = "../vcgen" }

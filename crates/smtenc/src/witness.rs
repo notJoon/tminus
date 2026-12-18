@@ -4,9 +4,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 
 use indexmap::IndexSet;
-use vcgen::ObligationId;
-use vcgen::ir::BindRole;
-use vcgen::term::{TermId, TermOp};
+use tminus_ir::ir::BindRole;
+use tminus_ir::term::{TermId, TermOp};
+use tminus_ir::{ContractWitness, ObligationId, WitnessScope};
 
 use crate::encode::{TermEncoder, nary};
 use crate::{EncodeError, Witness, WitnessSource, WitnessValue};
@@ -35,7 +35,7 @@ impl TermEncoder<'_> {
     ) -> Result<(Vec<Witness>, Vec<String>, String), EncodeError> {
         let vc = self.vc;
         let mut contracts = HashMap::<TermId, Vec<TermId>>::new();
-        for &(result, predicate) in vc.applied_contracts.values().flatten() {
+        for &ContractWitness { result, predicate } in vc.applied_contracts.values().flatten() {
             contracts.entry(result).or_default().push(predicate);
         }
 
@@ -58,11 +58,11 @@ impl TermEncoder<'_> {
         let mut claims = HashMap::<usize, Vec<usize>>::new();
         for (i, v) in vc.model_values.iter().enumerate() {
             match v.scope {
-                vcgen::WitnessScope::Input => inputs.push(i),
-                vcgen::WitnessScope::Claim(index) => claims.entry(index).or_default().push(i),
-                vcgen::WitnessScope::Reachable => {}
+                WitnessScope::Input => inputs.push(i),
+                WitnessScope::Claim(index) => claims.entry(index).or_default().push(i),
+                WitnessScope::Reachable => {}
             }
-            if !matches!(v.scope, vcgen::WitnessScope::Reachable) {
+            if !matches!(v.scope, WitnessScope::Reachable) {
                 model_names.push(v.name.clone());
                 continue;
             }
@@ -82,7 +82,7 @@ impl TermEncoder<'_> {
         let mut witnesses = Vec::with_capacity(obligations.len());
 
         for (id, expr) in obligations {
-            let ob = &vc.obligations[id.0 as usize];
+            let ob = &vc.obligations[id.index()];
             visited.fill(false);
             let (mut models, mut names) = (Vec::new(), BTreeSet::new());
             pending.extend([ob.guard, ob.predicate]);
@@ -102,7 +102,7 @@ impl TermEncoder<'_> {
                     pending.extend(extra);
                 }
                 if let TermOp::Raw(raw) = node.op {
-                    for (bind, &arg) in vc.raws[raw.0 as usize].binds.iter().zip(&node.args) {
+                    for (bind, &arg) in vc.raws[raw.index()].binds.iter().zip(&node.args) {
                         if bind.referenced {
                             pending.push(arg);
                             if !matches!(
