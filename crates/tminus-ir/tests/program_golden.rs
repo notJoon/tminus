@@ -89,6 +89,39 @@ fn quotient() -> Program {
     .unwrap()
 }
 
+#[test]
+fn rejects_out_of_range_spec_harness() {
+    let mut program = quotient();
+    program.specs[0].harness = tminus_ir::ir::FuncId(program.funcs.len() as u32);
+    assert!(
+        matches!(program.validate(), Err(IrError::InvalidIr(msg)) if msg.contains("specs[0].harness"))
+    );
+}
+
+#[test]
+fn requires_globals_but_accepts_null_and_arrays() {
+    use serde_json::json;
+
+    let mut wire: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../testdata/quotient/quotient.program.golden.json"
+    ))
+    .unwrap();
+    let parse =
+        |wire: &serde_json::Value| tminus_ir::parse_program(&serde_json::to_vec(wire).unwrap());
+    wire.as_object_mut().unwrap().remove("globals");
+    assert!(
+        matches!(parse(&wire), Err(IrError::InvalidIr(msg)) if msg.contains("missing field `globals`"))
+    );
+    for (globals, expected) in [
+        (json!(null), false),
+        (json!([]), false),
+        (json!([{}]), true),
+    ] {
+        wire["globals"] = globals;
+        assert_eq!(parse(&wire).unwrap().has_globals, expected);
+    }
+}
+
 fn empty_iface(open: bool, implementors: Vec<TypeId>) -> Type {
     Type::Interface {
         open,

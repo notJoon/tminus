@@ -4,7 +4,7 @@ use std::ops::Deref;
 use crate::IrError;
 use crate::ir::{CalleeKind, LabelId, Op, Operand, Program, Stmt, TrapKind, Type, TypeId, VERSION};
 
-/// A [`Program`] whose structural invariants have been verified by [`parse_program`] or [`validate`].
+/// A [`Program`] that passed [`Program::check`] during parsing or validation.
 ///
 /// Dereferences to [`Program`] for read-only access; call [`CheckedProgram::into_inner`] if you
 /// need to mutate the IR and re-validate it.
@@ -145,6 +145,9 @@ pub fn check(program: &Program) -> Result<(), IrError> {
         }
     }
     for (i, spec) in program.specs.iter().enumerate() {
+        if program.funcs.get(spec.harness.index()).is_none() {
+            return invalid_ir!("specs[{i}].harness: FuncId {} out of range", spec.harness.0);
+        }
         for id in spec.contracts.keys() {
             if program.contract_targets.get(id.index()).is_none() {
                 return invalid_ir!("specs[{i}].contracts[{}]: invalid contract target", id.0);

@@ -781,11 +781,7 @@ fn shared_dispatch_preserves_call_sites_and_requires_a_selected_method() {
 fn declaration_model_ignores_assignment_location_label() {
     let mut p: Program =
         serde_json::from_slice(&lower_spec("testdata/witness/witness.spec.json")).unwrap();
-    let index = p
-        .specs
-        .iter()
-        .position(|s| s.id == "Summary_free")
-        .unwrap();
+    let index = p.specs.iter().position(|s| s.id == "Summary_free").unwrap();
     let harness = p.specs[index].harness.index();
     for stmt in &mut p.funcs[harness].body {
         if let tminus_ir::ir::Stmt::Assign { origin, .. } = stmt {

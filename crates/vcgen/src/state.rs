@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 
 use tminus_ir::Origin;
-use tminus_ir::ir::{Func, FuncId, LocalId, Place, Program, Span, Stmt, StmtOrigin, Type, TypeId, ValueId};
+use tminus_ir::ir::{
+    Func, FuncId, LocalId, Place, Program, Span, Stmt, StmtOrigin, Type, TypeId, ValueId,
+};
 use tminus_ir::term::TermId;
 
 use crate::slice::SliceHeader;
@@ -124,14 +126,12 @@ impl Frame {
     }
 
     pub fn value(&self, id: ValueId) -> Result<&Val, VcError> {
-        at(&self.values, id.0, "ValueId")?
-            .as_ref()
-            .ok_or_else(|| {
-                VcError::Ir(tminus_ir::IrError::InvalidIr(format!(
-                    "ValueId {} used before definition",
-                    id.0
-                )))
-            })
+        at(&self.values, id.0, "ValueId")?.as_ref().ok_or_else(|| {
+            VcError::Ir(tminus_ir::IrError::InvalidIr(format!(
+                "ValueId {} used before definition",
+                id.0
+            )))
+        })
     }
 
     pub fn slice_snapshot(&self, id: ValueId) -> Result<(&SliceHeader, TermId), VcError> {

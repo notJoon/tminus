@@ -330,10 +330,7 @@ fn verify(
     )
 }
 
-fn report_assumptions(
-    program: &Program,
-    sites: Vec<CallAssumption>,
-) -> Vec<ReportedAssumption> {
+fn report_assumptions(program: &Program, sites: Vec<CallAssumption>) -> Vec<ReportedAssumption> {
     sites
         .into_iter()
         .map(|site| ReportedAssumption {

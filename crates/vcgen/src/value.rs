@@ -364,8 +364,8 @@ impl<'a> Executor<'a> {
 
     fn assume_domain(&mut self, value: TermId, origin: Origin) -> Result<(), VcError> {
         if let Ty::Int { bits, signed } = *self.terms.ty(value) {
-            let (modulus, half) =
-                int_range(bits).ok_or_else(|| tminus_ir::IrError::InvalidIr("zero-width integer type".into()))?;
+            let (modulus, half) = int_range(bits)
+                .ok_or_else(|| tminus_ir::IrError::InvalidIr("zero-width integer type".into()))?;
             let (min, max) = if signed {
                 (-&half, half - 1u8)
             } else {
@@ -752,4 +752,3 @@ impl<'a> Executor<'a> {
         Ok(())
     }
 }
-

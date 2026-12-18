@@ -7,10 +7,9 @@ use vcgen::generate;
 
 #[test]
 fn verifies_uint_not_and_matches_source_obligations() {
-    let program = parse_program(
-        include_str!("../../../testdata/uint256/not.program.golden.json").as_bytes(),
-    )
-    .unwrap();
+    let program =
+        parse_program(include_str!("../../../testdata/uint256/not.program.golden.json").as_bytes())
+            .unwrap();
     assert_eq!(program.specs.len(), 2);
     for (index, (spec, (name, want))) in program
         .specs

@@ -56,7 +56,10 @@ impl TermTable {
 
     /// Iterates over all `(TermId, &Term)` pairs in insertion order.
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (TermId, &Term)> {
-        self.0.iter().enumerate().map(|(i, t)| (TermId(i as u32), t))
+        self.0
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (TermId(i as u32), t))
     }
 }
 

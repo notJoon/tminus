@@ -61,7 +61,7 @@ pub struct Program {
     #[serde(with = "ne")]
     pub funcs: Vec<Func>,
     /// Whether the lowered program declared any package-level globals.
-    #[serde(rename = "globals", default, deserialize_with = "non_empty_seq")]
+    #[serde(rename = "globals", deserialize_with = "non_empty_seq")]
     pub has_globals: bool,
     pub global_init: FuncId,
     #[serde(with = "ne")]
@@ -71,12 +71,14 @@ pub struct Program {
 }
 
 impl Program {
-    /// Validates all structural invariants and wraps `self` in a [`CheckedProgram`].
+    /// Runs [`Program::check`] and wraps `self` in a [`CheckedProgram`].
     pub fn validate(self) -> Result<CheckedProgram, IrError> {
         crate::validate(self)
     }
 
-    /// Checks all structural invariants without taking ownership.
+    /// Checks the wire version, spec harness IDs, contract references, and selected
+    /// type and interface invariants. VC generation checks additional references
+    /// as it uses them, including the global initializer and operands in executed statements.
     pub fn check(&self) -> Result<(), IrError> {
         crate::validate::check(self)
     }
