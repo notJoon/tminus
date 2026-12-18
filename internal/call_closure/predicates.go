@@ -72,19 +72,3 @@ func (s *selector) selectPredicates(c *spec.Case) (SpecSelection, error) {
 	}
 	return selected, nil
 }
-
-// ValidateSupportedStep checks that a spec.Step is either a valid call step or a valid set_field step.
-func ValidateSupportedStep(specID string, idx int, st *spec.Step) error {
-	switch {
-	case st.SetField != "" && st.FieldValue == "":
-		return fmt.Errorf("spec %s steps[%d]: set_field requires field_value", specID, idx)
-	case st.FieldValue != "" && st.SetField == "":
-		return fmt.Errorf("spec %s steps[%d]: field_value requires set_field", specID, idx)
-	case st.SetField != "" && (st.Call != "" || st.Receiver != "" || len(st.Args)+len(st.Returns) > 0):
-		return fmt.Errorf("spec %s steps[%d]: set_field cannot include call operands", specID, idx)
-	case st.Call == "" && st.SetField == "":
-		return fmt.Errorf("spec %s steps[%d]: missing call target", specID, idx)
-	default:
-		return nil
-	}
-}

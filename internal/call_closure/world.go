@@ -117,6 +117,7 @@ func WorldPolicy(world []types.Type) (open bool, exceededLimit int) {
 }
 
 // MethodUses records selected interface method call sites per receiver interface type.
+// Receiver identity matters for embedded methods and identical unnamed interfaces.
 type MethodUses map[types.Type]map[int]*ast.SelectorExpr
 
 // Sites returns the call sites for methods invoked on interface type t.
@@ -127,8 +128,8 @@ func (uses MethodUses) Sites(t types.Type) map[int]*ast.SelectorExpr {
 	return nil
 }
 
-// SelectMethod records an interface method selection site, retaining the earliest source position.
-func (uses MethodUses) SelectMethod(sel *types.Selection, site *ast.SelectorExpr) {
+// selectMethod records an interface method selection site, retaining the earliest source position.
+func (uses MethodUses) selectMethod(sel *types.Selection, site *ast.SelectorExpr) {
 	recv := types.Unalias(sel.Recv())
 	sites := uses.Sites(recv)
 	if sites == nil {

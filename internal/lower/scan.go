@@ -38,7 +38,7 @@ func (l *lowerer) addScanHarness(f *types.Func, decl *ast.FuncDecl) error {
 	name := frontend.FuncName(f)
 	target := l.funcIDs[f]
 	fn := &l.prog.Funcs[target]
-	b := funcBuilder{irBuilder: l.newIRBuilder("$scan."+name, fn.Span), locals: make(map[*types.Var]ir.LocalID), order: eval_order.New(l.pkg, l.sel.Worlds(), decl.Body)}
+	b := funcBuilder{irBuilder: l.newIRBuilder("$scan."+name, fn.Span), locals: make(map[*types.Var]ir.LocalID), order: eval_order.New(l.pkg, &l.types.worlds, decl.Body)}
 	params := call_closure.ScanParams(f)
 	var premises []ast.Expr
 	for _, stmt := range decl.Body.List {

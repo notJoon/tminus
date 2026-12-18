@@ -309,9 +309,6 @@ func (a *Analyzer) typeCanReach(ty types.Type, local types.Object, seen map[type
 		}
 		return false
 	case *types.Interface:
-		if a.worlds == nil {
-			return true
-		}
 		world, open := a.worlds.Implementors(ty)
 		if open {
 			return true

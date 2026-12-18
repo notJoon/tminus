@@ -60,23 +60,23 @@ type Closure struct {
 }
 
 // Read-only accessors for IR emission.
-func (c *Closure) ContractTargets() []string                      { return c.contractTargets }
-func (c *Closure) ContractID(f *types.Func) *ir.ContractID        { return c.contractIDs[f] }
-func (c *Closure) Node(obj types.Object) ast.Node                 { return c.nodes[obj] }
+func (c *Closure) ContractTargets() []string                       { return c.contractTargets }
+func (c *Closure) ContractID(f *types.Func) *ir.ContractID         { return c.contractIDs[f] }
+func (c *Closure) Node(obj types.Object) ast.Node                  { return c.nodes[obj] }
 func (c *Closure) Context(obj types.Object) *frontend.TypedPackage { return c.contexts[obj] }
-func (c *Closure) HasBody(obj types.Object) bool                  { return c.bodies[obj] }
-func (c *Closure) Target(inst types.Type) *types.Func             { return c.targets[inst] }
-func (c *Closure) Table(obj types.Object) *ast.CompositeLit       { return c.tables[obj] }
-func (c *Closure) Root() *types.Func                              { return c.root }
-func (c *Closure) RootMode() Mode                                 { return c.rootMode }
-func (c *Closure) Specs() []SpecSelection                         { return c.specs }
-func (c *Closure) Worlds() *WorldCache                            { return &c.worlds }
-func (c *Closure) Fields() FieldUses                              { return c.fields }
-func (c *Closure) Methods() MethodUses                            { return c.methods }
-func (c *Closure) Opaque() OpaqueErrors                           { return c.opaque }
-func (c *Closure) UsesInterfaces() bool                           { return c.usesInterfaces }
+func (c *Closure) HasBody(obj types.Object) bool                   { return c.bodies[obj] }
+func (c *Closure) Target(inst types.Type) *types.Func              { return c.targets[inst] }
+func (c *Closure) Table(obj types.Object) *ast.CompositeLit        { return c.tables[obj] }
+func (c *Closure) Root() *types.Func                               { return c.root }
+func (c *Closure) RootMode() Mode                                  { return c.rootMode }
+func (c *Closure) Specs() []SpecSelection                          { return c.specs }
+func (c *Closure) Worlds() *WorldCache                             { return &c.worlds }
+func (c *Closure) Fields() FieldUses                               { return c.fields }
+func (c *Closure) Methods() MethodUses                             { return c.methods }
+func (c *Closure) Opaque() OpaqueErrors                            { return c.opaque }
+func (c *Closure) UsesInterfaces() bool                            { return c.usesInterfaces }
 
-// WithRoot returns a shallow copy with root and mode set (for unit/proof tests).
+// WithRoot returns an otherwise empty Closure with root and mode set (for unit/proof tests).
 func WithRoot(root *types.Func, mode Mode) Closure {
 	return Closure{root: root, rootMode: mode}
 }
@@ -93,18 +93,8 @@ type selector struct {
 	expand       []func() (bool, error)
 }
 
-// Build follows each spec's dependencies before merging its declarations into the suite closure.
-func Build(pkg *frontend.TypedPackage, suite *spec.Suite) (Closure, error) {
-	if pkg == nil {
-		return Closure{}, errors.New("nil TypedPackage")
-	}
-	if suite == nil {
-		return Closure{}, errors.New("nil Suite")
-	}
-	return BuildRoot(pkg, suite, nil, ModeFunction)
-}
-
-// BuildRoot computes the closure rooted at root (when non-nil) and/or suite.
+// BuildRoot computes the closure rooted at root (when non-nil) and/or suite,
+// following each spec's dependencies before merging its declarations.
 func BuildRoot(pkg *frontend.TypedPackage, suite *spec.Suite, root *types.Func, mode Mode) (Closure, error) {
 	if pkg == nil {
 		return Closure{}, errors.New("nil TypedPackage")
@@ -175,7 +165,7 @@ func BuildRoot(pkg *frontend.TypedPackage, suite *spec.Suite, root *types.Func, 
 			}
 		}
 	}
-	s.sel.fields.Finish()
+	s.sel.fields.finish()
 	s.sel.contractTargets = slices.Sorted(maps.Keys(s.contracts))
 	for i, name := range s.sel.contractTargets {
 		id := ir.ContractID(i)
@@ -257,12 +247,12 @@ func (s *selector) resolveOpaques(c *spec.Case) (map[types.Object]bool, error) {
 			}
 			sig := f.Type().(*types.Signature)
 			for arg := range sig.Params().Variables() {
-				if err := s.sel.fields.FunctionInput(arg.Type(), map[types.Type]bool{}); err != nil {
+				if err := s.sel.fields.functionInput(arg.Type(), map[types.Type]bool{}); err != nil {
 					return nil, fmt.Errorf("%s: %s parameter %s: %w", where, name, arg.Name(), err)
 				}
 			}
 			if r := sig.Recv(); r != nil {
-				if err := s.sel.fields.FunctionInput(r.Type(), map[types.Type]bool{}); err != nil {
+				if err := s.sel.fields.functionInput(r.Type(), map[types.Type]bool{}); err != nil {
 					return nil, fmt.Errorf("%s: %s receiver: %w", where, name, err)
 				}
 			}
@@ -311,7 +301,7 @@ func (s *selector) selectSpec(c *spec.Case, explicitNames []*types.TypeName, roo
 	if root != nil {
 		if s.sel.rootMode == ModeGoProof {
 			for _, p := range ScanParams(root) {
-				if err := s.sel.fields.FunctionInput(p.Type(), map[types.Type]bool{}); err != nil {
+				if err := s.sel.fields.functionInput(p.Type(), map[types.Type]bool{}); err != nil {
 					return err
 				}
 			}
@@ -339,7 +329,7 @@ func (s *selector) selectSpec(c *spec.Case, explicitNames []*types.TypeName, roo
 		ss.selected.DeclTypes[i] = t
 		for _, label := range labels {
 			if ss.selected.Symbols[label+"_"+d.Name] {
-				s.sel.fields.Whole(t)
+				s.sel.fields.whole(t)
 			}
 		}
 		for _, name := range names {
@@ -351,7 +341,7 @@ func (s *selector) selectSpec(c *spec.Case, explicitNames []*types.TypeName, roo
 		if _, ok := ss.selected.Paths[path]; ok {
 			return nil
 		}
-		p, err := ResolvePath(s.pkg, decls, s.sel.fields, path)
+		p, err := resolvePath(s.pkg, decls, s.sel.fields, path)
 		if err != nil {
 			return fmt.Errorf("spec %s %s: %w", c.ID, field, err)
 		}
@@ -366,9 +356,6 @@ func (s *selector) selectSpec(c *spec.Case, explicitNames []*types.TypeName, roo
 	ss.selected.StepCallees = make([]*types.Func, len(c.Steps))
 	for i, step := range c.Steps {
 		if step.SetField != "" {
-			if err := ValidateSupportedStep(c.ID, i, &step); err != nil {
-				return err
-			}
 			if err := resolve(step.SetField, fmt.Sprintf("steps[%d].set_field", i)); err != nil {
 				return err
 			}
@@ -385,7 +372,7 @@ func (s *selector) selectSpec(c *spec.Case, explicitNames []*types.TypeName, roo
 		ss.markContract(f)
 		for j, name := range step.Returns {
 			if j < sig.Results().Len() && ss.selected.Symbols["post_"+name] {
-				s.sel.fields.Whole(sig.Results().At(j).Type())
+				s.sel.fields.whole(sig.Results().At(j).Type())
 			}
 		}
 		ss.visit(f)
@@ -417,7 +404,7 @@ func (ss *specSelector) mergeTypes() {
 
 func (ss *specSelector) checkOps(n ast.Node) bool {
 	if ss.err == nil {
-		ss.err = CheckNodeOps(ss.pkg, n)
+		ss.err = checkNodeOps(ss.pkg, n)
 	}
 	return ss.err == nil
 }
@@ -464,12 +451,12 @@ func (ss *specSelector) visitLive(n ast.Node) ast.Visitor {
 		return nil
 	case *ast.BinaryExpr:
 		if n.Op == token.EQL || n.Op == token.NEQ {
-			ss.sel.fields.Whole(info.TypeOf(n.X))
-			ss.sel.fields.Whole(info.TypeOf(n.Y))
+			ss.sel.fields.whole(info.TypeOf(n.X))
+			ss.sel.fields.whole(info.TypeOf(n.Y))
 		}
 	case *ast.SwitchStmt:
 		if n.Tag != nil {
-			ss.sel.fields.Whole(info.TypeOf(n.Tag))
+			ss.sel.fields.whole(info.TypeOf(n.Tag))
 		}
 	case *ast.IfStmt:
 		if v := info.Types[n.Cond].Value; v != nil {
@@ -527,13 +514,13 @@ func (ss *specSelector) visitLive(n ast.Node) ast.Visitor {
 		if sel := info.Selections[n]; sel != nil {
 			if _, ok := sel.Recv().Underlying().(*types.Interface); ok && sel.Kind() == types.MethodVal {
 				ss.calls[n] = sel
-				ss.sel.methods.SelectMethod(sel, n)
+				ss.sel.methods.selectMethod(sel, n)
 			}
 			path := sel.Index()
 			if sel.Kind() != types.FieldVal {
 				path = path[:len(path)-1]
 			}
-			ss.sel.fields.Mark(sel.Recv(), path)
+			ss.sel.fields.mark(sel.Recv(), path)
 			ss.visit(sel.Obj())
 		}
 	}
@@ -622,7 +609,7 @@ func (ss *specSelector) expandCalls() (bool, error) {
 			if method == nil {
 				return false, fmt.Errorf("missing method %s on %s", sel.Obj().Name(), t)
 			}
-			ss.sel.fields.Mark(t, indices[:len(indices)-1])
+			ss.sel.fields.mark(t, indices[:len(indices)-1])
 			f := method.(*types.Func)
 			ss.markContract(f)
 			ss.visit(f)
@@ -708,16 +695,11 @@ func markContractFields(fields FieldUses, f *types.Func, names map[string]bool) 
 	sig := f.Type().(*types.Signature)
 	mark := func(v *types.Var, name string) {
 		if names[name] {
-			fields.Whole(v.Type())
+			fields.whole(v.Type())
 		}
 	}
-	offset := 0
-	if r := sig.Recv(); r != nil {
-		mark(r, "arg0")
-		offset++
-	}
-	for i := range sig.Params().Len() {
-		mark(sig.Params().At(i), fmt.Sprintf("arg%d", offset+i))
+	for i, v := range ScanParams(f) {
+		mark(v, fmt.Sprintf("arg%d", i))
 	}
 	for i := range sig.Results().Len() {
 		mark(sig.Results().At(i), fmt.Sprintf("result%d", i))

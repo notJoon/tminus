@@ -974,10 +974,4 @@ func TestLowerEntryPointContracts(t *testing.T) {
 	if _, err := lower.LowerFunc(nil, nil, lower.ModeFunction); err == nil {
 		t.Fatal("expected error for nil LowerFunc inputs")
 	}
-	if got := lower.ErrorReason(fmt.Errorf("func Foo: pkg/a.go:12:3: unsupported feature")); got != "unsupported feature" {
-		t.Fatalf("ErrorReason = %q", got)
-	}
-	if got := lower.ErrorReason(nil); got != "" {
-		t.Fatalf("ErrorReason(nil) = %q", got)
-	}
 }

@@ -16,10 +16,13 @@ type packageFiles struct {
 	Error                                          *struct{ Err string }
 }
 
+// offlineGoEnv keeps go commands from downloading modules or toolchains.
+var offlineGoEnv = []string{"GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local"}
+
 func listPackageFiles(dir string) (*packageFiles, error) {
 	cmd := exec.Command("go", "list", "-mod=readonly", "-e", "-json=GoFiles,CgoFiles,TestGoFiles,IgnoredGoFiles,Error", ".")
 	cmd.Dir = dir
-	cmd.Env = append(cmd.Environ(), "GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local")
+	cmd.Env = append(cmd.Environ(), offlineGoEnv...)
 	out, err := cmd.Output()
 	if err != nil {
 		if exit, ok := err.(*exec.ExitError); ok {
@@ -79,7 +82,6 @@ func LoadCoverage(dir string) (production, harness *TypedPackage, err error) {
 	}
 	local := *harness
 	local.Files = harness.Files[:len(files.GoFiles)]
-	local.rootFiles = len(files.GoFiles)
 	local.Sources = map[*types.Package]bool{local.Pkg: true}
 	return &local, harness, nil
 }
@@ -115,9 +117,7 @@ func LoadGoProofs(dir, only string) (*TypedPackage, []*types.Func, error) {
 			suffix, ok := strings.CutPrefix(fd.Name.Name, "Verify")
 			first, _ := utf8.DecodeRuneInString(suffix)
 			if ok && suffix != "" && !unicode.IsLower(first) && (only == "" || only == fd.Name.Name) {
-				if fn, ok := pkg.Info.Defs[fd.Name].(*types.Func); ok {
-					roots = append(roots, fn)
-				}
+				roots = append(roots, pkg.Info.Defs[fd.Name].(*types.Func))
 			}
 		}
 	}

@@ -12,7 +12,6 @@ import (
 	"go/format"
 	"go/token"
 	"go/types"
-	"regexp"
 	"slices"
 
 	"github.com/notJoon/tminus/internal/call_closure"
@@ -27,7 +26,7 @@ type Selection = call_closure.Closure
 
 // Select computes the reachability and analysis closure for a validated suite.
 func Select(pkg *frontend.TypedPackage, suite *spec.Suite) (Selection, error) {
-	return call_closure.Build(pkg, suite)
+	return call_closure.BuildRoot(pkg, suite, nil, ModeFunction)
 }
 
 // Lower translates a type-checked Go package and verification suite into an unchecked ir.Program.
@@ -42,7 +41,7 @@ func Lower(pkg *frontend.TypedPackage, suite *spec.Suite) (*ir.Program, error) {
 	if err != nil {
 		return nil, err
 	}
-	selection, err := call_closure.Build(pkg, suite)
+	selection, err := call_closure.BuildRoot(pkg, suite, nil, ModeFunction)
 	if err != nil {
 		return nil, err
 	}
@@ -83,17 +82,6 @@ func LowerFunc(pkg *frontend.TypedPackage, f *types.Func, mode FuncMode) (*ir.Pr
 		return nil, err
 	}
 	return LowerSelected(pkg, &spec.Suite{}, sel)
-}
-
-var errorLocationPrefix = regexp.MustCompile(`^(?:func [^:]+: )?.*?\.(?:go|gno):[0-9]+:[0-9]+: `)
-
-// ErrorReason returns err's message with any leading function/source-location prefix stripped,
-// suitable for grouping lowering diagnostics across files and functions.
-func ErrorReason(err error) string {
-	if err == nil {
-		return ""
-	}
-	return errorLocationPrefix.ReplaceAllString(err.Error(), "")
 }
 
 // LowerSelected translates the declarations selected for a validated suite.
@@ -247,7 +235,7 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 	}
 	fb.fn.Contract = l.sel.ContractID(obj.Origin())
 	if body {
-		fb.order = eval_order.New(l.pkg, l.sel.Worlds(), decl.Body)
+		fb.order = eval_order.New(l.pkg, &l.types.worlds, decl.Body)
 	}
 
 	fields := decl.Type.Params.List

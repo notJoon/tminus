@@ -166,9 +166,6 @@ func (sb *specBuilder) initDecl(field, name string, tyID ir.TypeID) ir.Value {
 }
 
 func (sb *specBuilder) lowerStep(i int, step *spec.Step) error {
-	if err := call_closure.ValidateSupportedStep(sb.spec.ID, i, step); err != nil {
-		return err
-	}
 	if step.SetField != "" {
 		field := fmt.Sprintf("steps[%d].set_field", i)
 		p, err := sb.fieldPath(field, step.SetField, true)

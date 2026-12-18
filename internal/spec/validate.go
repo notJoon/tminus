@@ -327,6 +327,16 @@ func validateCase(c *Case) error {
 	}
 	labels := map[string]bool{"pre": true, "post": true}
 	for i, st := range c.Steps {
+		switch {
+		case st.SetField != "" && st.FieldValue == "":
+			return fmt.Errorf("spec %s steps[%d]: set_field requires field_value", c.ID, i)
+		case st.FieldValue != "" && st.SetField == "":
+			return fmt.Errorf("spec %s steps[%d]: field_value requires set_field", c.ID, i)
+		case st.SetField != "" && (st.Call != "" || st.Receiver != "" || len(st.Args)+len(st.Returns) > 0):
+			return fmt.Errorf("spec %s steps[%d]: set_field cannot include call operands", c.ID, i)
+		case st.Call == "" && st.SetField == "":
+			return fmt.Errorf("spec %s steps[%d]: missing call target", c.ID, i)
+		}
 		if st.Snapshot != "" {
 			if err := validateSMTIdent(st.Snapshot); err != nil {
 				return fmt.Errorf("steps[%d].snapshot: %w", i, err)

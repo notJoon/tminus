@@ -43,12 +43,6 @@ func Check(draft *ir.Program) (*CheckedProgram, error) {
 	return &CheckedProgram{prog: prog}, nil
 }
 
-// Program returns a shallow copy of the validated IR program for read-only inspection.
-// The returned value shares slice and map storage with the CheckedProgram; callers must not mutate them.
-func (c *CheckedProgram) Program() ir.Program {
-	return c.prog
-}
-
 // MarshalJSON encodes the validated IR program.
 func (c *CheckedProgram) MarshalJSON() ([]byte, error) {
 	return json.Marshal(c.prog)

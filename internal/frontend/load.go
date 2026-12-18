@@ -43,8 +43,8 @@ func FuncName(f *types.Func) string {
 	if f == nil {
 		return ""
 	}
-	sig, ok := f.Type().(*types.Signature)
-	if !ok || sig.Recv() == nil {
+	sig := f.Type().(*types.Signature)
+	if sig.Recv() == nil {
 		return f.Name()
 	}
 	recv := sig.Recv().Type()
@@ -56,15 +56,8 @@ func FuncName(f *types.Func) string {
 
 // Funcs returns every function and method declared in the root package, in file and declaration order.
 func (pkg *TypedPackage) Funcs() []*types.Func {
-	if pkg == nil {
-		return nil
-	}
-	n := pkg.rootFiles
-	if n == 0 || n > len(pkg.Files) {
-		n = len(pkg.Files)
-	}
 	var out []*types.Func
-	for _, file := range pkg.Files[:n] {
+	for _, file := range pkg.Files[:pkg.rootFiles] {
 		for _, decl := range file.Decls {
 			fd, ok := decl.(*ast.FuncDecl)
 			if !ok {
@@ -371,7 +364,7 @@ func importExports(dir string, files []*ast.File, goRoot string, harness bool) (
 	cmd := exec.Command(goBin, args...)
 	cmd.Dir = dir
 	// Keep go list's PWD consistent with the module path even through symlinks.
-	cmd.Env = append(cmd.Environ(), "GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local")
+	cmd.Env = append(cmd.Environ(), offlineGoEnv...)
 	if goRoot != "" {
 		cmd.Env = append(cmd.Env, "GOROOT="+goRoot)
 	}

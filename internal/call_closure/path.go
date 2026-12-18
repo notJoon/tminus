@@ -7,10 +7,8 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
-	"math/big"
 
 	"github.com/notJoon/tminus/internal/frontend"
-	"github.com/notJoon/tminus/internal/ir"
 )
 
 // ResolvedPath is a parsed and type-checked field/index chain rooted at a spec declaration.
@@ -26,9 +24,9 @@ type PathStep struct {
 	Index int64
 }
 
-// ResolvePath parses and validates a spec observe/set_field path against decls,
+// resolvePath parses and validates a spec observe/set_field path against decls,
 // marking any accessed struct fields in fields.
-func ResolvePath(pkg *frontend.TypedPackage, decls map[string]types.Type, fields FieldUses, path string) (ResolvedPath, error) {
+func resolvePath(pkg *frontend.TypedPackage, decls map[string]types.Type, fields FieldUses, path string) (ResolvedPath, error) {
 	var p ResolvedPath
 	expr, err := parser.ParseExpr(path)
 	if err != nil {
@@ -56,7 +54,7 @@ func ResolvePath(pkg *frontend.TypedPackage, decls map[string]types.Type, fields
 				for i := range st.NumFields() {
 					if st.Field(i).Name() == n.Sel.Name {
 						p.Steps = append(p.Steps, PathStep{Field: true, Index: int64(i)})
-						return fields.Mark(t, []int{i}), nil
+						return fields.mark(t, []int{i}), nil
 					}
 				}
 			}
@@ -69,7 +67,7 @@ func ResolvePath(pkg *frontend.TypedPackage, decls map[string]types.Type, fields
 				t = ptr.Elem()
 			}
 			if a, ok := t.Underlying().(*types.Array); ok {
-				if i, ok := ConstantIndex(pkg, n.Index); ok && i >= 0 && i < a.Len() {
+				if i, ok := constantIndex(pkg, n.Index); ok && i >= 0 && i < a.Len() {
 					p.Steps = append(p.Steps, PathStep{Index: i})
 					return a.Elem(), nil
 				}
@@ -81,8 +79,8 @@ func ResolvePath(pkg *frontend.TypedPackage, decls map[string]types.Type, fields
 	return p, err
 }
 
-// ConstantIndex evaluates a constant integer index expression in pkg's scope.
-func ConstantIndex(pkg *frontend.TypedPackage, e ast.Expr) (int64, bool) {
+// constantIndex evaluates a constant integer index expression in pkg's scope.
+func constantIndex(pkg *frontend.TypedPackage, e ast.Expr) (int64, bool) {
 	info := types.Info{Types: make(map[ast.Expr]types.TypeAndValue)}
 	if err := types.CheckExpr(pkg.Fset, pkg.Pkg, token.NoPos, e, &info); err != nil {
 		return 0, false
@@ -92,9 +90,4 @@ func ConstantIndex(pkg *frontend.TypedPackage, e ast.Expr) (int64, bool) {
 		return 0, false
 	}
 	return constant.Int64Val(val)
-}
-
-// IndexConst returns an int64 IR constant for an array index.
-func IndexConst(int64Ty ir.TypeID, i int64) ir.Const {
-	return ir.Const{Type: int64Ty, Int: big.NewInt(i)}
 }

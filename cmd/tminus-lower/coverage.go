@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ircheck"
 	"github.com/notJoon/tminus/internal/lower"
 )
+
+var coverageLocation = regexp.MustCompile(`^(?:func [^:]+: )?.*?\.(?:go|gno):[0-9]+:[0-9]+: `)
 
 func measureCoverage(dirs []string, out io.Writer) error {
 	type rejection struct {
@@ -54,7 +57,7 @@ func measureCoverage(dirs []string, out io.Writer) error {
 				continue
 			}
 			row.Rejected = append(row.Rejected, rejection{frontend.FuncName(f), pkg.PosOf(f).String(), err.Error()})
-			report.Reasons[lower.ErrorReason(err)]++
+			report.Reasons[coverageLocation.ReplaceAllString(err.Error(), "")]++
 		}
 		report.Functions += row.Functions
 		report.Lowered += row.Lowered

@@ -12,8 +12,6 @@ import (
 	"github.com/notJoon/tminus/internal/ir"
 )
 
-var errorType = types.Universe.Lookup("error").Type()
-
 var amd64Sizes = types.SizesFor("gc", "amd64")
 
 // typeTable owns Go-to-IR type interning, struct field projections,

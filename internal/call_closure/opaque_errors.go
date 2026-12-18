@@ -74,7 +74,7 @@ func (e OpaqueErrors) RejectsUnwrap(target types.Type, source *types.Interface) 
 // CanFormatErrorArg reports whether arg can be formatted by fmt.Errorf without invoking user methods.
 func CanFormatErrorArg(info *types.Info, worlds *WorldCache, arg ast.Expr) bool {
 	ty := info.TypeOf(arg)
-	if SafeFormatArg(ty) || info.Types[arg].IsNil() {
+	if safeFormatArg(ty) || info.Types[arg].IsNil() {
 		return true
 	}
 	if types.Identical(ty, errorType) {
@@ -84,8 +84,8 @@ func CanFormatErrorArg(info *types.Info, worlds *WorldCache, arg ast.Expr) bool 
 	return false
 }
 
-// SafeFormatArg rejects aggregates or types with String/Error/Format/GoString methods.
-func SafeFormatArg(t types.Type) bool {
+// safeFormatArg rejects aggregates or types with String/Error/Format/GoString methods.
+func safeFormatArg(t types.Type) bool {
 	for _, name := range []string{"String", "Error", "Format", "GoString"} {
 		if method, _, _ := types.LookupFieldOrMethod(t, false, nil, name); method != nil {
 			return false
@@ -98,8 +98,8 @@ func SafeFormatArg(t types.Type) bool {
 	return scalar
 }
 
-// IsPanicFormatCall reports whether f is a modeled formatting helper inside panic(...).
-func IsPanicFormatCall(f *types.Func) bool {
+// isPanicFormatCall reports whether f is a modeled formatting helper inside panic(...).
+func isPanicFormatCall(f *types.Func) bool {
 	if f == nil || f.Pkg() == nil {
 		return false
 	}
@@ -141,9 +141,9 @@ func PanicOperands(pkg *frontend.TypedPackage, expr ast.Expr) ([]ast.Expr, error
 				return collect(e.Args[0])
 			}
 			f, _ := eval_order.CalleeFunc(info, e.Fun)
-			if IsPanicFormatCall(f) {
+			if isPanicFormatCall(f) {
 				for _, arg := range e.Args {
-					if f.Pkg().Path() == "fmt" && !SafeFormatArg(info.TypeOf(arg)) {
+					if f.Pkg().Path() == "fmt" && !safeFormatArg(info.TypeOf(arg)) {
 						return fmt.Errorf("%s: unsupported panic formatting of %s: may invoke user methods", pkg.Fset.PositionFor(arg.Pos(), false), info.TypeOf(arg))
 					}
 					if err := collect(arg); err != nil {
@@ -190,7 +190,11 @@ func observesUnwrap(t types.Type) bool {
 }
 
 var (
-	formatDirective  = regexp.MustCompile(`^([-+# 0-9.*]|\[[0-9]+\])*[a-zA-Z]`)
+	// Match only directives with an unambiguous verb boundary. A malformed
+	// directive can consume a different number of bytes before the next percent.
+	formatDirective = regexp.MustCompile(`^([-+# 0-9.*]|\[[0-9]+\])*[a-zA-Z]`)
+	// Only consume a percent after ordered flags, width and precision. In
+	// "%*+%w" the '+' is already a verb, so the next percent starts a new verb.
 	percentDirective = regexp.MustCompile(`^[-+# 0]*([0-9]+|\*)?(\.([0-9]+|\*)?)?%`)
 )
 

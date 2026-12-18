@@ -48,8 +48,8 @@ func (u FieldUses) Projection(st *types.Struct) []int {
 	return p
 }
 
-// Finish assigns dense projected indexes to all marked fields.
-func (u FieldUses) Finish() {
+// finish assigns dense projected indexes to all marked fields.
+func (u FieldUses) finish() {
 	for _, p := range u {
 		next := 0
 		for i, v := range p {
@@ -70,26 +70,20 @@ func FieldStruct(t types.Type) *types.Struct {
 	return st
 }
 
-// WalkFields traverses a chain of struct field indexes starting from t, invoking visit on each step.
-func WalkFields(t types.Type, path []int, visit func(*types.Struct, int)) types.Type {
+// mark records every field along path starting from t as used.
+func (u FieldUses) mark(t types.Type, path []int) types.Type {
 	for _, i := range path {
 		st := FieldStruct(t)
-		if visit != nil {
-			visit(st, i)
-		}
+		u.Projection(st)[i] = 0
 		t = st.Field(i).Type()
 	}
 	return t
 }
 
-// Mark records every field along path starting from t as used.
-func (u FieldUses) Mark(t types.Type, path []int) types.Type {
-	return WalkFields(t, path, func(st *types.Struct, i int) { u.Projection(st)[i] = 0 })
-}
-
-// FunctionInput marks all fields reachable through a symbolic function input,
-// rejecting recursive layouts and unmodeled types.
-func (u FieldUses) FunctionInput(t types.Type, path map[types.Type]bool) error {
+// functionInput marks all fields reachable through a symbolic function input,
+// rejecting recursive layouts and unmodeled types. An omitted field could
+// otherwise make two different inputs look equal to the solver.
+func (u FieldUses) functionInput(t types.Type, path map[types.Type]bool) error {
 	if path[t] {
 		return fmt.Errorf("recursive reachable type %s has no finite input layout", t)
 	}
@@ -97,15 +91,15 @@ func (u FieldUses) FunctionInput(t types.Type, path map[types.Type]bool) error {
 	defer delete(path, t)
 	switch v := t.Underlying().(type) {
 	case *types.Pointer:
-		return u.FunctionInput(v.Elem(), path)
+		return u.functionInput(v.Elem(), path)
 	case *types.Struct:
 		for i := range v.NumFields() {
-			if err := u.FunctionInput(u.Mark(t, []int{i}), path); err != nil {
+			if err := u.functionInput(u.mark(t, []int{i}), path); err != nil {
 				return fmt.Errorf("field %s: %w", v.Field(i).Name(), err)
 			}
 		}
 	case *types.Array:
-		return u.FunctionInput(v.Elem(), path)
+		return u.functionInput(v.Elem(), path)
 	case *types.Basic:
 	default:
 		return fmt.Errorf("cannot snapshot reachable %s", t)
@@ -113,11 +107,11 @@ func (u FieldUses) FunctionInput(t types.Type, path map[types.Type]bool) error {
 	return nil
 }
 
-// Whole recursively marks every field of t if t's underlying type is a struct.
-func (u FieldUses) Whole(t types.Type) {
+// whole recursively marks every field of t if t's underlying type is a struct.
+func (u FieldUses) whole(t types.Type) {
 	if st, ok := t.Underlying().(*types.Struct); ok {
 		for i := range st.NumFields() {
-			u.Whole(u.Mark(st, []int{i}))
+			u.whole(u.mark(st, []int{i}))
 		}
 	}
 }

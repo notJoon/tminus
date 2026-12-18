@@ -21,6 +21,7 @@ var BinaryOps = map[token.Token]ir.Op{
 }
 
 // AssignOp maps a compound assignment token (e.g. +=) to its corresponding IR operator.
+// Compound assignment tokens have the same relative order as their binary operators.
 func AssignOp(tok token.Token) ir.Op {
 	return BinaryOps[tok-token.ADD_ASSIGN+token.ADD]
 }
@@ -34,8 +35,8 @@ func IsString(t types.Type) bool {
 	return ok && b.Info()&types.IsString != 0
 }
 
-// CheckNodeOps rejects unsupported string operations even inside constant-folded expressions.
-func CheckNodeOps(pkg *frontend.TypedPackage, node ast.Node) error {
+// checkNodeOps rejects unsupported string operations even inside constant-folded expressions.
+func checkNodeOps(pkg *frontend.TypedPackage, node ast.Node) error {
 	info := pkg.Info
 	var op ir.Op
 	var spelling string
