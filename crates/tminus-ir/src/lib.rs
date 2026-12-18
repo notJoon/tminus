@@ -36,7 +36,7 @@ pub mod vc;
 
 mod validate;
 
-pub use validate::{CheckedProgram, parse_program, validate};
+pub use validate::{CheckedProgram, parse_program};
 pub use vc::*;
 
 /// Errors produced while parsing or statically validating an IR [`ir::Program`].

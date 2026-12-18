@@ -43,10 +43,7 @@ impl Replay {
         if ob.kind == ObligationKind::LoopExhaustion {
             return Err("verification loop bound exceeded".into());
         }
-        let func = program
-            .funcs
-            .get(spec.harness.0 as usize)
-            .ok_or("missing harness function in IR")?;
+        let func = program.func(spec.harness).map_err(|e| e.to_string())?;
         let args = build_go_args(program, func, model)?;
         let panic_site = match (ob.kind, ob.origin.span) {
             (ObligationKind::Trap(TrapKind::Panic), Some(span)) => program

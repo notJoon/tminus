@@ -82,7 +82,7 @@ impl TermEncoder<'_> {
         let mut witnesses = Vec::with_capacity(obligations.len());
 
         for (id, expr) in obligations {
-            let ob = &vc.obligations[id.0 as usize];
+            let ob = &vc.obligations[id.index()];
             visited.fill(false);
             let (mut models, mut names) = (Vec::new(), BTreeSet::new());
             pending.extend([ob.guard, ob.predicate]);
@@ -102,7 +102,7 @@ impl TermEncoder<'_> {
                     pending.extend(extra);
                 }
                 if let TermOp::Raw(raw) = node.op {
-                    for (bind, &arg) in vc.raws[raw.0 as usize].binds.iter().zip(&node.args) {
+                    for (bind, &arg) in vc.raws[raw.index()].binds.iter().zip(&node.args) {
                         if bind.referenced {
                             pending.push(arg);
                             if !matches!(

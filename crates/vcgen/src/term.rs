@@ -278,11 +278,11 @@ impl Terms {
             }
             _ => return self.intern(op, ty, args),
         };
+
         if matches!(ty, Ty::Int { bits: 1.., .. } | Ty::MathInt) {
-            self.int_lit(value, ty)
-        } else {
-            self.intern(op, ty, args)
+            return self.int_lit(value, ty);
         }
+        self.intern(op, ty, args)
     }
 
     /// Lowers an IR `Op` into canonical `TermOp`s, eliding no-op widenings and folding constants.

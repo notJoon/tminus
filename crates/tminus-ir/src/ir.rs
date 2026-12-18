@@ -73,7 +73,7 @@ pub struct Program {
 impl Program {
     /// Runs [`Program::check`] and wraps `self` in a [`CheckedProgram`].
     pub fn validate(self) -> Result<CheckedProgram, IrError> {
-        crate::validate(self)
+        crate::validate::validate(self)
     }
 
     /// Checks the wire version, spec harness IDs, contract references, and selected

@@ -27,12 +27,6 @@ impl Deref for CheckedProgram {
     }
 }
 
-impl AsRef<Program> for CheckedProgram {
-    fn as_ref(&self) -> &Program {
-        &self.0
-    }
-}
-
 /// Parses and validates a lowered program JSON payload.
 ///
 /// A stale IR version is reported as [`IrError::UnsupportedVersion`] before any schema mismatch
@@ -78,13 +72,13 @@ fn known_zero_size(program: &Program, id: TypeId) -> Result<Option<bool>, IrErro
 }
 
 /// Checks semantic invariants at the IR boundary and returns a [`CheckedProgram`].
-pub fn validate(program: Program) -> Result<CheckedProgram, IrError> {
+pub(crate) fn validate(program: Program) -> Result<CheckedProgram, IrError> {
     check(&program)?;
     Ok(CheckedProgram(program))
 }
 
 /// Checks semantic invariants on a borrowed [`Program`] without taking ownership.
-pub fn check(program: &Program) -> Result<(), IrError> {
+pub(crate) fn check(program: &Program) -> Result<(), IrError> {
     if program.version != VERSION {
         return Err(IrError::UnsupportedVersion(program.version));
     }
@@ -145,7 +139,7 @@ pub fn check(program: &Program) -> Result<(), IrError> {
         }
     }
     for (i, spec) in program.specs.iter().enumerate() {
-        if program.funcs.get(spec.harness.index()).is_none() {
+        if program.func(spec.harness).is_err() {
             return invalid_ir!("specs[{i}].harness: FuncId {} out of range", spec.harness.0);
         }
         for id in spec.contracts.keys() {

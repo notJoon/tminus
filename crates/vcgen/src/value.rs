@@ -38,32 +38,12 @@ pub(crate) enum Choice<'b> {
     },
 }
 
-enum PointerPolicy {
-    Reject(&'static str),
-    AliasPool { input_only: bool },
-    Nil,
-}
-
 impl Choice<'_> {
     fn child(&self) -> Choice<'static> {
         if matches!(self, Self::Input { .. }) {
-            Choice::Input { root: false }
-        } else {
-            Choice::Component
+            return Choice::Input { root: false };
         }
-    }
-
-    fn pointer_policy(&self, from_call: bool) -> PointerPolicy {
-        if from_call {
-            PointerPolicy::Reject("symbolic pointer result")
-        } else {
-            match self {
-                Self::Declaration => PointerPolicy::Reject("symbolic pointer"),
-                Self::Payload => PointerPolicy::AliasPool { input_only: false },
-                Self::Input { root: true } => PointerPolicy::AliasPool { input_only: true },
-                _ => PointerPolicy::Nil,
-            }
-        }
+        Choice::Component
     }
 }
 
@@ -131,12 +111,14 @@ impl<'a> ReportSink<'a> {
         else {
             return Ok(());
         };
+
         if !self
             .seen_implementors
             .insert((ty, site.span, site.spec.clone()))
         {
             return Ok(());
         }
+
         let candidates: Vec<_> = implementors
             .iter()
             .map(|&id| program.type_label(id))
@@ -210,22 +192,23 @@ impl<'a> Executor<'a> {
         ctx: &CreationContext<'a>,
     ) -> Result<Val, VcError> {
         let ty = self.program.underlying(id)?;
-        if let Choice::Input { root } = choice
-            && !matches!(
-                ty,
+        if let Choice::Input { root } = choice {
+            match ty {
                 Type::Bool
-                    | Type::Int { .. }
-                    | Type::String
-                    | Type::Struct { .. }
-                    | Type::Array { .. }
-            )
-            && !(root && matches!(ty, Type::Pointer { .. }))
-        {
-            return unsupported!("symbolic harness input {ty:?}");
+                | Type::Int { .. }
+                | Type::String
+                | Type::Struct { .. }
+                | Type::Array { .. } => {}
+                Type::Pointer { .. } if root => {}
+                _ => return unsupported!("symbolic harness input {ty:?}"),
+            }
         }
         if matches!(choice, Choice::Payload)
-            && matches!(ty, Type::Struct { .. } | Type::Pointer { .. })
-            && !(ctx.call.is_some() && matches!(ty, Type::Pointer { .. }))
+            && match ty {
+                Type::Struct { .. } => true,
+                Type::Pointer { .. } => ctx.call.is_none(),
+                _ => false,
+            }
             && let Some(path) = nested_pointer_path(self.program, id)?
         {
             let created = if ctx.call.is_some() {
@@ -282,25 +265,28 @@ impl<'a> Executor<'a> {
                     .map(|f| self.fresh_val(f.ty, choice.child(), ctx))
                     .collect::<Result<_, _>>()?,
             )),
-            Type::Pointer { elem, .. } => match choice.pointer_policy(ctx.call.is_some()) {
-                PointerPolicy::Reject(msg) => unsupported!("{msg}"),
-                PointerPolicy::Nil => self.zero_val(id),
-                PointerPolicy::AliasPool { input_only } => {
-                    let data = self.fresh_val(*elem, choice.child(), ctx)?;
-                    // Address-taken locals already have storage, but callers can only alias other inputs.
-                    let fresh = self.storage.alloc(*elem, data);
-                    self.storage.objects[fresh].input = input_only;
-                    let mut ptr = self.terms.math_int(0);
-                    for (j, obj) in self.storage.objects.iter().enumerate() {
-                        if obj.ty == *elem && (!input_only || obj.input) {
-                            let sel = self.terms.fresh_var(Ty::Bool);
-                            let obj_id = self.terms.math_int(j + 1);
-                            ptr = self.terms.ite(sel, obj_id, ptr);
-                        }
+            Type::Pointer { elem, .. } => {
+                let input_only = match (ctx.call.is_some(), &choice) {
+                    (true, _) => return unsupported!("symbolic pointer result"),
+                    (_, Choice::Declaration) => return unsupported!("symbolic pointer"),
+                    (_, Choice::Payload) => false,
+                    (_, Choice::Input { root: true }) => true,
+                    _ => return self.zero_val(id),
+                };
+                let data = self.fresh_val(*elem, choice.child(), ctx)?;
+                // Address-taken locals already have storage, but callers can only alias other inputs.
+                let fresh = self.storage.alloc(*elem, data);
+                self.storage.objects[fresh].input = input_only;
+                let mut ptr = self.terms.math_int(0);
+                for (j, obj) in self.storage.objects.iter().enumerate() {
+                    if obj.ty == *elem && (!input_only || obj.input) {
+                        let sel = self.terms.fresh_var(Ty::Bool);
+                        let obj_id = self.terms.math_int(j + 1);
+                        ptr = self.terms.ite(sel, obj_id, ptr);
                     }
-                    Ok(Val::Ptr(ptr))
                 }
-            },
+                Ok(Val::Ptr(ptr))
+            }
             Type::Slice { .. } if matches!(choice, Choice::Component) && ctx.call.is_none() => {
                 self.zero_val(id)
             }
@@ -425,6 +411,7 @@ impl<'a> Executor<'a> {
             }
             return Ok(matched);
         }
+
         let lit = self.terms.math_int(ty.0 + 1);
         Ok(self.terms.eq(tag, lit))
     }

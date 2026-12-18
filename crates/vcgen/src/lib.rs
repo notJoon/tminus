@@ -51,13 +51,15 @@ pub enum VcError {
 }
 
 pub(crate) fn at<'v, T>(v: &'v [T], id: u32, what: &str) -> Result<&'v T, VcError> {
-    v.get(id as usize)
-        .ok_or_else(|| VcError::Ir(IrError::InvalidIr(format!("{what} {id} out of range"))))
+    v.get(id as usize).ok_or_else(|| out_of_range(id, what))
 }
 
 pub(crate) fn at_mut<'v, T>(v: &'v mut [T], id: u32, what: &str) -> Result<&'v mut T, VcError> {
-    v.get_mut(id as usize)
-        .ok_or_else(|| VcError::Ir(IrError::InvalidIr(format!("{what} {id} out of range"))))
+    v.get_mut(id as usize).ok_or_else(|| out_of_range(id, what))
+}
+
+fn out_of_range(id: u32, what: &str) -> VcError {
+    IrError::InvalidIr(format!("{what} {id} out of range")).into()
 }
 
 /// Lowers a scalar or 1D scalar-array IR type into its symbolic [`Ty`].

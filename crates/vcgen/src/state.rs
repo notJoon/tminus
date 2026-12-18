@@ -60,9 +60,8 @@ pub(crate) struct Frame {
     pub dispatch_span: Option<Span>,
     pub locals: Vec<Val>,
     pub addresses: HashMap<LocalId, usize>,
-    values: Vec<Option<Val>>,
-    /// Frozen backing arrays captured when harness SSA values hold slices.
-    slice_snapshots: HashMap<ValueId, TermId>,
+    /// SSA values, each with the frozen backing array captured when a harness value holds a slice.
+    values: Vec<Option<(Val, Option<TermId>)>>,
     pub defined_values: Vec<ValueId>,
     pub path: TermId,
     pub returned: TermId,
@@ -92,7 +91,6 @@ impl Frame {
             locals,
             addresses,
             values: vec![None; func.values.len()],
-            slice_snapshots: HashMap::new(),
             defined_values: Vec::new(),
             path,
             returned: FALSE,
@@ -126,23 +124,21 @@ impl Frame {
     }
 
     pub fn value(&self, id: ValueId) -> Result<&Val, VcError> {
-        at(&self.values, id.0, "ValueId")?.as_ref().ok_or_else(|| {
-            VcError::Ir(tminus_ir::IrError::InvalidIr(format!(
-                "ValueId {} used before definition",
-                id.0
-            )))
-        })
+        Ok(&self.slot(id)?.0)
     }
 
     pub fn slice_snapshot(&self, id: ValueId) -> Result<(&SliceHeader, TermId), VcError> {
-        let Val::Slice(header) = self.value(id)? else {
-            return invalid_ir!("missing slice snapshot");
-        };
-        let &backing = self
-            .slice_snapshots
-            .get(&id)
-            .ok_or_else(|| tminus_ir::IrError::InvalidIr("missing slice snapshot".into()))?;
-        Ok((header, backing))
+        match self.slot(id)? {
+            (Val::Slice(header), Some(backing)) => Ok((header, *backing)),
+            _ => invalid_ir!("missing slice snapshot"),
+        }
+    }
+
+    fn slot(&self, id: ValueId) -> Result<&(Val, Option<TermId>), VcError> {
+        match at(&self.values, id.0, "ValueId")? {
+            Some(slot) => Ok(slot),
+            None => invalid_ir!("ValueId {} used before definition", id.0),
+        }
     }
 
     pub fn define(
@@ -155,10 +151,7 @@ impl Frame {
         if slot.is_some() {
             return invalid_ir!("ValueId {} defined more than once", id.0);
         }
-        *slot = Some(value);
-        if let Some(backing) = slice_snapshot {
-            self.slice_snapshots.insert(id, backing);
-        }
+        *slot = Some((value, slice_snapshot));
         self.defined_values.push(id);
         Ok(())
     }
@@ -166,7 +159,6 @@ impl Frame {
     pub fn clear_values_since(&mut self, mark: usize) {
         for id in self.defined_values.drain(mark..) {
             self.values[id.index()] = None;
-            self.slice_snapshots.remove(&id);
         }
     }
 
@@ -175,24 +167,18 @@ impl Frame {
         for (y, n) in yes.locals.iter().zip(&mut self.locals) {
             *n = Val::mux(terms, c, y, n)?;
         }
-        for (i, (y, n)) in yes.values.into_iter().zip(&mut self.values).enumerate() {
-            let id = ValueId(i as u32);
-            match (y, n.as_ref()) {
-                (Some(y), Some(v)) => {
-                    *n = Some(Val::mux(terms, c, &y, v)?);
-                    match (yes.slice_snapshots.get(&id), self.slice_snapshots.get(&id)) {
-                        (Some(&yb), Some(&nb)) => {
-                            self.slice_snapshots.insert(id, terms.ite(c, yb, nb));
-                        }
-                        (None, None) => {}
+        for (y, n) in yes.values.into_iter().zip(&mut self.values) {
+            *n = match (y, n.take()) {
+                (Some((y, yb)), Some((v, nb))) => {
+                    let backing = match (yb, nb) {
+                        (Some(yb), Some(nb)) => Some(terms.ite(c, yb, nb)),
+                        (None, None) => None,
                         _ => return invalid_ir!("inconsistent slice snapshot across branches"),
-                    }
+                    };
+                    Some((Val::mux(terms, c, &y, &v)?, backing))
                 }
-                _ => {
-                    *n = None;
-                    self.slice_snapshots.remove(&id);
-                }
-            }
+                _ => None,
+            };
         }
         if self.results.is_empty() {
             self.results = yes.results;

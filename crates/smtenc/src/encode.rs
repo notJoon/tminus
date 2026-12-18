@@ -212,8 +212,7 @@ impl<'a> TermEncoder<'a> {
 
     pub(crate) fn term_at(&self, id: TermId) -> Result<&'a Term, EncodeError> {
         self.vc
-            .terms
-            .get(id)
+            .term(id)
             .ok_or_else(|| EncodeError::InvalidVc(format!("TermId {} out of range", id.0)))
     }
 

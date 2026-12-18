@@ -42,16 +42,6 @@ impl VerificationConditions {
         self.terms.get(id)
     }
 
-    /// Looks up an [`Obligation`] by [`ObligationId`].
-    pub fn obligation(&self, id: ObligationId) -> Option<&Obligation> {
-        self.obligations.get(id.index())
-    }
-
-    /// Looks up an [`Assumption`] by [`AssumptionId`].
-    pub fn assumption(&self, id: AssumptionId) -> Option<&Assumption> {
-        self.assumptions.get(id.index())
-    }
-
     /// Looks up a [`RawSmt`] escape by [`RawId`].
     pub fn raw(&self, id: RawId) -> Option<&RawSmt> {
         self.raws.get(id.index())

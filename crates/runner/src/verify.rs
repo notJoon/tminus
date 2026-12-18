@@ -163,11 +163,12 @@ pub fn worker(index: usize, opts: WorkerOptions, timeout: Duration) -> io::Resul
     let mut raw = Vec::new();
     io::stdin().read_to_end(&mut raw)?;
     let program = tminus_ir::parse_program(&raw).map_err(io::Error::other)?;
-    program
+    let spec = program
         .spec(index)
         .map_err(|_| io::Error::other("invalid spec index"))?;
     let result = verify(
         &program,
+        spec,
         index,
         timeout.saturating_sub(start.elapsed()),
         opts,
@@ -263,12 +264,12 @@ impl VerificationMode<'_> {
 
 fn verify(
     program: &CheckedProgram,
+    spec: &Spec,
     spec_index: usize,
     timeout: Duration,
     opts: WorkerOptions,
 ) -> WorkerResult {
     let start = Instant::now();
-    let spec = &program.specs[spec_index];
     let base = IndexedSpec::new(spec, None).into_row();
     let vc = match generate(program, spec_index) {
         Ok(vc) => vc,
@@ -287,7 +288,7 @@ fn verify(
             );
         }
     };
-    let names = (!opts.raw_model).then_some(program.as_ref());
+    let names = (!opts.raw_model).then_some(&**program);
     let (verdict, error, outcome) = match solve(
         opts.query,
         &vc,
@@ -421,7 +422,7 @@ fn report_obligations(
             let model = models.remove(&id);
             let predicate = match (&ob.kind, &vc.terms[ob.predicate].op) {
                 (ObligationKind::Postcondition, TermOp::Raw(id)) if model.is_some() => {
-                    Some(vc.raws[id.index()].text.clone())
+                    vc.raw(*id).map(|raw| raw.text.clone())
                 }
                 _ => None,
             };
