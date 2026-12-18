@@ -319,9 +319,21 @@ impl<'a> Executor<'a> {
                 let dst_ty = self.program.term_ty(func.value_ty(*dst)?)?;
                 let mut bindings = Vec::with_capacity(binds.len());
                 for b in binds {
+                    let ty = self.operand_type(frame, &b.val)?;
+                    if !b.referenced
+                        && matches!(
+                            self.program.underlying(ty)?,
+                            Type::Pointer {
+                                zero_size: true,
+                                ..
+                            }
+                        )
+                    {
+                        continue;
+                    }
                     let term = self.binding(frame, &b.val, &b.name)?;
                     let bind = RawBind {
-                        ty: Some(self.operand_type(frame, &b.val)?),
+                        ty: Some(ty),
                         name: b.name.clone(),
                         role: b.role,
                         referenced: b.referenced,
@@ -528,7 +540,7 @@ impl<'a> Executor<'a> {
         frame: &Frame,
         ptr: &Operand,
     ) -> Result<(TermId, TypeId), VcError> {
-        let Type::Pointer { elem } = self.program.ty(self.operand_type(frame, ptr)?)? else {
+        let Type::Pointer { elem, .. } = self.program.ty(self.operand_type(frame, ptr)?)? else {
             return invalid_ir!("deref requires pointer");
         };
         let Val::Ptr(id) = self.eval_operand(frame, ptr)? else {

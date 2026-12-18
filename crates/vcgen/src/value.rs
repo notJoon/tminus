@@ -80,7 +80,7 @@ fn nested_pointer_path(program: &Program, id: TypeId) -> Result<Option<String>, 
         }
     }
     let elem = match program.underlying(id)? {
-        Type::Pointer { elem } => *elem,
+        Type::Pointer { elem, .. } => *elem,
         _ => id,
     };
     walk(program, elem, &program.type_label(elem))
@@ -200,7 +200,7 @@ impl<'a> Executor<'a> {
             Type::Pointer { .. } if matches!(choice, Choice::Declaration) => {
                 return unsupported!("symbolic pointer");
             }
-            Type::Pointer { elem }
+            Type::Pointer { elem, .. }
                 if matches!(choice, Choice::Payload | Choice::Input { root: true }) =>
             {
                 let data = self.fresh_val(*elem, component(), ctx)?;
@@ -414,7 +414,7 @@ impl<'a> Executor<'a> {
         let label = format!("pre_{}", decl.name);
         let scope = crate::WitnessScope::Reachable;
         match (val, self.program.underlying(decl.ty)?) {
-            (Val::Ptr(ptr), Type::Pointer { elem }) => {
+            (Val::Ptr(ptr), Type::Pointer { elem, .. }) => {
                 let value = self.deref(*ptr, *elem)?;
                 let label = if matches!(value, Val::Struct(_)) {
                     label
@@ -439,7 +439,7 @@ impl<'a> Executor<'a> {
     ) -> Result<(), VcError> {
         let scope = crate::WitnessScope::Input;
         self.record_value(scope, &format!("input {name}"), "", active, ty, val)?;
-        if let (Val::Ptr(ptr), Type::Pointer { elem }) = (val, self.program.underlying(ty)?) {
+        if let (Val::Ptr(ptr), Type::Pointer { elem, .. }) = (val, self.program.underlying(ty)?) {
             let data = self.deref(*ptr, *elem)?;
             let zero = self.terms.math_int(0);
             let nil = self.terms.eq(*ptr, zero);
@@ -459,6 +459,11 @@ impl<'a> Executor<'a> {
     ) -> Result<TermId, VcError> {
         let ty = self.operand_type(frame, op)?;
         match self.program.underlying(ty)? {
+            Type::Pointer {
+                zero_size: true, ..
+            } if matches!(op, Operand::Value { .. }) => {
+                unsupported!("binding {name}: raw SMT cannot observe pointers to zero-size type")
+            }
             Type::Slice { elem } if frame.func == self.spec.harness => {
                 let empty = self.empty_slice_array(*elem)?;
                 match op {
@@ -552,7 +557,15 @@ impl<'a> Executor<'a> {
                     "whole struct snapshot with string field: observe the field directly"
                 );
             }
-            (Type::Pointer { elem }, Val::Ptr(ptr)) => {
+            (
+                Type::Pointer {
+                    zero_size: true, ..
+                },
+                _,
+            ) if pointees.is_none() => {
+                return unsupported!("whole struct snapshot with pointers to zero-size type");
+            }
+            (Type::Pointer { elem, .. }, Val::Ptr(ptr)) => {
                 out.push(*ptr);
                 if let Some(path) = pointees {
                     if path.contains(&ty) {

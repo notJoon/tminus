@@ -33,8 +33,14 @@ fn tminus_cli_outputs_and_rejections() {
         "{reason}"
     );
 
+    let old = QUOTIENT_GOLDEN.replace("\"version\": 5", "\"version\": 4");
+    assert!(matches!(
+        vcgen::parse_program(old.as_bytes()),
+        Err(vcgen::VcError::UnsupportedVersion(4))
+    ));
+
     // Reject program with no specs.
-    let empty_prog = r#"{"version":4,"files":[],"types":[],"funcs":[{"name":"global_init","params":null,"results":null,"locals":null,"values":null,"labels":0,"body":null}],"globals":null,"global_init":0,"init_funcs":null,"specs":[]}"#;
+    let empty_prog = r#"{"version":5,"files":[],"types":[],"funcs":[{"name":"global_init","params":null,"results":null,"locals":null,"values":null,"labels":0,"body":null}],"globals":null,"global_init":0,"init_funcs":null,"specs":[]}"#;
     fs::write(&scratch, empty_prog).unwrap();
     let empty = Command::new(bin).arg(&scratch).output().unwrap();
     assert_eq!(empty.status.code(), Some(1));
@@ -1380,4 +1386,65 @@ fn timeout_stops_vc_generation_and_continues_with_the_next_spec() {
     assert_ne!(hash, previous_hash);
     assert_eq!(rows[0]["ir_drift"]["previous_hash"], previous_hash);
     assert_eq!(rows[1]["verdict"], "sat");
+}
+
+#[test]
+fn zero_size_pointer_identity() {
+    let spec = "testdata/structs/zero_size.spec.json";
+    let (_, rows) = spec_report(spec);
+    assert_eq!(rows[0]["verdict"], "unsat");
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut suite: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(spec)).unwrap()).unwrap();
+    let predicate = "(distinct post_a post_b)";
+    suite["package_dir"] = serde_json::json!(root.join("testdata/structs"));
+    suite["specs"][0]["postconditions"][0] = predicate.into();
+    let path =
+        std::env::temp_dir().join(format!("tminus-zero-size-{}.spec.json", std::process::id()));
+    fs::write(&path, suite.to_string()).unwrap();
+    let out = Command::new("go")
+        .current_dir(&root)
+        .args(["run", "./cmd/tminus-lower", "-spec"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    fs::remove_file(path).unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("pointers to zero-size type"));
+
+    // Direct IR bypasses ircheck. Exercise both the raw binder and Eq.
+    let mut wire: serde_json::Value = serde_json::from_slice(&lower_spec(spec)).unwrap();
+    let mut raw_wire = wire.clone();
+    let harness = wire["specs"][0]["harness"].as_u64().unwrap() as usize;
+    let raw = raw_wire["funcs"][harness]["body"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["kind"] == "raw")
+        .unwrap();
+    raw["text"] = predicate.into();
+    for bind in raw["binds"].as_array_mut().unwrap() {
+        bind["referenced"] = (bind["name"] == "post_a" || bind["name"] == "post_b").into();
+    }
+    let rejected = |wire: &serde_json::Value| {
+        let program = vcgen::parse_program(wire.to_string().as_bytes()).unwrap();
+        assert!(
+            matches!(vcgen::generate(&program, &program.specs[0]), Err(vcgen::VcError::Unsupported(msg)) if msg.contains("pointers to zero-size type"))
+        );
+    };
+    rejected(&raw_wire);
+    let eq = wire["funcs"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["name"] == "FreshIsNil")
+        .unwrap()["body"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["op"] == "eq")
+        .unwrap();
+    eq["args"][1] = eq["args"][0].clone();
+    rejected(&wire);
 }

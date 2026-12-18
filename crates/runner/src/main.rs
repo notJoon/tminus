@@ -51,7 +51,7 @@ struct Cli {
 #[derive(clap::Subcommand)]
 enum CommandMode {
     #[command(hide = true)]
-    ReadIr { path: PathBuf },
+    ReadIr { path: Option<PathBuf> },
     #[command(hide = true)]
     Worker {
         index: usize,
@@ -475,7 +475,7 @@ fn main() -> ExitCode {
     let timeout = Duration::from_secs(cli.timeout);
     let inputs = match cli.command {
         Some(CommandMode::ReadIr { path }) => {
-            return match verify::read_ir(&path) {
+            return match verify::read_ir(path.as_deref()) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
                     eprintln!("{e}");
@@ -543,6 +543,7 @@ fn main() -> ExitCode {
                     report.rows.push(SpecResult {
                         id: path.display().to_string(),
                         verdict: "timeout".into(),
+                        elapsed_ms: started.elapsed().as_millis(),
                         error: Some(BuildError {
                             stage: "input".into(),
                             message: e.to_string(),

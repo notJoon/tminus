@@ -182,6 +182,21 @@ impl Executor<'_> {
         args: &[Operand],
         ty: TypeId,
     ) -> Result<TermId, VcError> {
+        if matches!(op, Op::Eq | Op::Ne) {
+            let mut zero_size = false;
+            let mut nil = false;
+            for arg in args {
+                if let Type::Pointer { zero_size: z, .. } =
+                    self.program.underlying(self.operand_type(frame, arg)?)?
+                {
+                    zero_size |= z;
+                    nil |= matches!(arg, Operand::Const { .. });
+                }
+            }
+            if zero_size && !nil {
+                return unsupported!("comparison of pointers to zero-size type");
+            }
+        }
         let res_ty = self.program.term_ty(ty)?;
         let term_args = args
             .iter()

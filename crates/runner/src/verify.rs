@@ -27,9 +27,15 @@ fn spec_index(raw: &[u8]) -> io::Result<Vec<SpecResult>> {
     Ok(program.specs.iter().map(base_result).collect())
 }
 
-pub fn read_ir(path: &Path) -> io::Result<()> {
-    let raw = std::fs::read(path)
-        .map_err(|e| io::Error::other(format!("read {}: {e}", path.display())))?;
+pub fn read_ir(path: Option<&Path>) -> io::Result<()> {
+    let raw = if let Some(path) = path {
+        std::fs::read(path)
+            .map_err(|e| io::Error::other(format!("read {}: {e}", path.display())))?
+    } else {
+        let mut raw = Vec::new();
+        io::stdin().read_to_end(&mut raw)?;
+        raw
+    };
     let specs = spec_index(&raw)?;
     // Send one snapshot plus a single-line index. The parent never reparses the input.
     let mut out = io::stdout().lock();
@@ -41,34 +47,29 @@ pub fn read_ir(path: &Path) -> io::Result<()> {
 
 impl ProgramInput<'_> {
     pub fn load(self, timeout: Duration) -> io::Result<(Vec<u8>, Vec<SpecResult>)> {
-        match self {
-            Self::Lowered(raw) => {
-                let specs = spec_index(&raw)?;
-                Ok((raw, specs))
-            }
+        let mut cmd = Command::new(env::current_exe()?);
+        cmd.arg("read-ir");
+        let input = match self {
+            Self::Lowered(raw) => raw,
             Self::Direct(path) => {
-                let output = crate::process::output(
-                    Command::new(env::current_exe()?)
-                        .args(["read-ir", "--"])
-                        .arg(path),
-                    &[],
-                    timeout,
-                )?;
-                if !output.status.success() {
-                    return Err(io::Error::other(
-                        String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-                    ));
-                }
-                let mut raw = output.stdout;
-                let split = raw
-                    .iter()
-                    .rposition(|&byte| byte == b'\n')
-                    .ok_or_else(|| io::Error::other("missing IR index"))?;
-                let specs = serde_json::from_slice(&raw[split + 1..])?;
-                raw.truncate(split);
-                Ok((raw, specs))
+                cmd.arg("--").arg(path);
+                Vec::new()
             }
+        };
+        let output = crate::process::output(&mut cmd, &input, timeout)?;
+        if !output.status.success() {
+            return Err(io::Error::other(
+                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            ));
         }
+        let mut raw = output.stdout;
+        let split = raw
+            .iter()
+            .rposition(|&byte| byte == b'\n')
+            .ok_or_else(|| io::Error::other("missing IR index"))?;
+        let specs = serde_json::from_slice(&raw[split + 1..])?;
+        raw.truncate(split);
+        Ok((raw, specs))
     }
 }
 
@@ -103,8 +104,12 @@ pub fn worker(
     Ok(())
 }
 
-fn hash_line(stdout: &[u8]) -> Option<(&str, &str)> {
-    std::str::from_utf8(stdout).ok()?.split_once('\n')
+fn hash_line(stdout: &[u8]) -> Option<(&str, &[u8])> {
+    let split = stdout.iter().position(|&b| b == b'\n')?;
+    Some((
+        std::str::from_utf8(&stdout[..split]).ok()?,
+        &stdout[split + 1..],
+    ))
 }
 
 pub enum VerificationMode<'a> {
@@ -152,7 +157,7 @@ impl VerificationMode<'_> {
             if hash {
                 let (hash, json) = hash_line(&output.stdout)
                     .ok_or_else(|| io::Error::other("missing worker IR hash"))?;
-                let (mut row, plan): WorkerResult = serde_json::from_str(json)?;
+                let (mut row, plan): WorkerResult = serde_json::from_slice(json)?;
                 row.ir_hash = Some(hash.to_owned());
                 return Ok((row, plan));
             }
@@ -416,5 +421,24 @@ fn verdict_label(v: &Verdict) -> String {
         Verdict::Timeout => "timeout".into(),
         Verdict::Unknown(r) => format!("unknown({r})"),
         Verdict::Error(_) => "error".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hash_survives_partial_utf8_in_body() {
+        assert_eq!(hash_line(b"hash\n\xc3"), Some(("hash", &b"\xc3"[..])));
+    }
+
+    #[test]
+    fn lowered_parse_obeys_expired_budget() {
+        let err = ProgramInput::Lowered(b"invalid".to_vec())
+            .load(Duration::ZERO)
+            .err()
+            .unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
     }
 }
