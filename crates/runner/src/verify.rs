@@ -215,7 +215,7 @@ impl VerificationMode<'_> {
                 cmd.arg("--scan");
             }
             if opts.plan_playback {
-                cmd.arg("--playback");
+                cmd.arg("--plan-playback");
             }
             if opts.raw_model {
                 cmd.arg("--raw-model");

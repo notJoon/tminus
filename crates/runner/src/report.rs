@@ -7,7 +7,7 @@ pub fn indexed<T: DeserializeOwned>(
 ) -> Result<BTreeMap<String, T>, Box<dyn std::error::Error>> {
     let rows: Vec<T> =
         serde_json::from_slice(&fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+            .map_err(|e| format!("{}: invalid JSON report: {e}", path.display()))?;
     let mut map = BTreeMap::new();
     for row in rows {
         let key = id(&row).to_owned();

@@ -18,6 +18,7 @@ use verify::{QueryKind, VerificationMode, WorkerOptions};
 
 #[derive(Parser)]
 #[command(
+    name = "tminus",
     subcommand_negates_reqs = true,
     version,
     about = "Verify specs and report counterexamples"
@@ -28,8 +29,8 @@ struct Cli {
     /// Print raw solver values in counterexamples
     #[arg(global = true, long)]
     raw_model: bool,
-    /// Verify only the spec with this ID
-    #[arg(global = true, long, value_name = "ID")]
+    /// Verify only the spec with this ID (scan: Function or Type.Method)
+    #[arg(global = true, long, value_name = "ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     only: Option<String>,
     /// Wall-clock timeout per spec in seconds
     #[arg(global = true, long, value_name = "SECS", default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..))]
@@ -65,6 +66,8 @@ enum CommandMode {
         millis: u64,
         #[arg(long)]
         scan: bool,
+        #[arg(long)]
+        plan_playback: bool,
     },
     /// Discover and verify Go harnesses and JSON specs
     Test {
@@ -72,7 +75,10 @@ enum CommandMode {
         patterns: Vec<PathBuf>,
     },
     /// Check runtime safety of exported Go functions and methods
-    Scan { package: PathBuf },
+    Scan {
+        /// Go package directory to scan
+        package: PathBuf,
+    },
 }
 
 fn exit(result: io::Result<()>) -> ExitCode {
@@ -142,11 +148,18 @@ impl Run {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let discover = matches!(cli.command, Some(CommandMode::Test { .. }));
+    if cli.playback && !discover {
+        eprintln!(
+            "--playback replays Go harness counterexamples and is only supported by tminus test"
+        );
+        return ExitCode::from(2);
+    }
     let baseline = if let Some(path) = &cli.baseline {
         match indexed(path, |row: &SpecResult| &row.id) {
             Ok(rows) => rows,
             Err(e) => {
-                eprintln!("read baseline: {e}");
+                eprintln!("read baseline {e}");
                 return ExitCode::from(2);
             }
         }
@@ -154,12 +167,21 @@ fn main() -> ExitCode {
         BTreeMap::new()
     };
     let scan = matches!(cli.command, Some(CommandMode::Scan { .. }));
-    let discover = matches!(cli.command, Some(CommandMode::Test { .. }));
     if cli.command.is_some() && !cli.paths.is_empty() {
         eprintln!("pass the package path after the subcommand");
         return ExitCode::from(2);
     }
     let timeout = Duration::from_secs(cli.timeout);
+    let paths = match &cli.command {
+        Some(CommandMode::Test { patterns }) => patterns.as_slice(),
+        Some(CommandMode::Scan { package }) => std::slice::from_ref(package),
+        _ => &cli.paths,
+    };
+    let locations = paths
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
     let inputs = match cli.command {
         Some(CommandMode::ReadIr { path, hash }) => {
             return exit(verify::read_ir(path.as_deref(), hash));
@@ -168,6 +190,7 @@ fn main() -> ExitCode {
             index,
             millis,
             scan,
+            plan_playback,
         }) => {
             let opts = WorkerOptions {
                 query: if scan {
@@ -175,24 +198,42 @@ fn main() -> ExitCode {
                 } else {
                     QueryKind::Check
                 },
-                plan_playback: cli.playback,
+                plan_playback,
                 raw_model: cli.raw_model,
             };
             return exit(verify::worker(index, opts, Duration::from_millis(millis)));
         }
         Some(CommandMode::Test { patterns }) => input::discover(patterns, timeout),
-        Some(CommandMode::Scan { package }) => Inputs {
-            ready: vec![(package, timeout)],
-            errors: vec![],
-        },
+        Some(CommandMode::Scan { package }) => {
+            if package.ends_with("...") {
+                eprintln!(
+                    "scan takes one package directory, not a pattern: {locations} (use tminus test for patterns)"
+                );
+                return ExitCode::from(2);
+            }
+            if !package.is_dir() {
+                eprintln!("scan takes one package directory: {locations}");
+                return ExitCode::from(2);
+            }
+            Inputs {
+                ready: vec![(package, timeout)],
+                errors: vec![],
+            }
+        }
         None => input::collect(cli.paths, timeout),
     };
     let mut run = Run::default();
     let inputs = run.record_inputs(inputs);
     if inputs.is_empty() && !run.incomplete_search {
-        eprintln!("no input specs found");
+        let detail = if discover {
+            "looked for *.spec.json files and VerifyXxx functions in *_tminus_test.go files"
+        } else {
+            "looked for *.spec.json files; use tminus test to also run Go harnesses"
+        };
+        eprintln!("no input specs found in {locations} ({detail})");
         return ExitCode::from(2);
     }
+    let mut list_dirs = Vec::new();
     let hash = cli.json.is_some() || cli.baseline.is_some();
     for (path, timeout) in inputs {
         let mode = if scan {
@@ -205,6 +246,9 @@ fn main() -> ExitCode {
         let started = Instant::now();
         let programs = run.record_inputs(mode.load(&path, cli.only.as_deref(), timeout));
         let budget = timeout.saturating_sub(started.elapsed());
+        if cli.only.is_some() && mode != LowerMode::Spec && programs.is_empty() {
+            list_dirs.push((mode, path.clone(), budget));
+        }
         for input in programs {
             let parsing = Instant::now();
             let (raw, specs) = match input.load(hash, budget) {
@@ -235,12 +279,28 @@ fn main() -> ExitCode {
             }
         }
     }
-    if let Some(id) = cli.only
-        && !run.incomplete_search
-        && !run.spec_ids.contains(&id)
-    {
-        run.report
-            .input_error(id.clone(), format!("no spec matched {id}"));
+    let unmatched = cli
+        .only
+        .filter(|id| !run.incomplete_search && !run.spec_ids.contains(id));
+    if let Some(id) = &unmatched {
+        let suffix = format!(".{id}");
+        let folded = id.to_lowercase();
+        // Go's frontend.FuncName qualifies method IDs as Type.Method.
+        let mut suggestions: Vec<_> = list_dirs
+            .into_iter()
+            .filter_map(|(mode, path, timeout)| mode.list(&path, timeout).ok())
+            .flatten()
+            .filter(|name| name.ends_with(&suffix) || name.to_lowercase() == folded)
+            .collect();
+        suggestions.sort();
+        suggestions.dedup();
+        suggestions.truncate(5);
+        let hint = if suggestions.is_empty() {
+            String::new()
+        } else {
+            format!(" (did you mean {}?)", suggestions.join(", "))
+        };
+        eprintln!("no spec matched {id} in {locations}{hint}");
     }
     let mut report = run.report;
     if scan {
@@ -248,7 +308,7 @@ fn main() -> ExitCode {
     }
     let markdown = report.to_markdown(scan);
     print!("{markdown}");
-    let mut exit = if run.missing_lower {
+    let mut exit = if run.missing_lower || unmatched.is_some() {
         2
     } else {
         u8::from(!report.all_passed())
@@ -260,7 +320,7 @@ fn main() -> ExitCode {
     for (path, bytes) in outputs.into_iter().flatten() {
         if let Err(err) = fs::write(&path, bytes) {
             eprintln!("write {}: {err}", path.display());
-            exit = exit.max(1);
+            exit = 2;
         }
     }
     ExitCode::from(exit)
