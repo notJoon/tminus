@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -120,11 +121,6 @@ func selectRoots(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, root *ty
 		}
 	}
 
-	for _, ctx := range s.sel.contexts {
-		for _, lit := range s.sel.tables {
-			copyTableInfo(ctx.Info, pkg.Info, lit)
-		}
-	}
 	for obj := range s.all {
 		s.sel.Decls = append(s.sel.Decls, obj)
 	}
@@ -494,6 +490,10 @@ func (ss *specSelector) visitLive(n ast.Node) ast.Visitor {
 			}
 		}
 		ss.visit(obj)
+		// Only a specialization reading the table needs its initializer's type facts.
+		if lit := ss.sel.tables[obj]; lit != nil && info.TypeOf(lit) == nil {
+			copyTableInfo(info, ss.selector.pkg.Info, lit)
+		}
 	case *ast.SelectorExpr:
 		if sel := info.Selections[n]; sel != nil {
 			if _, ok := sel.Recv().Underlying().(*types.Interface); ok && sel.Kind() == types.MethodVal {
@@ -726,19 +726,31 @@ func initDependencies(pkg *frontend.TypedPackage, nodes map[types.Object]ast.Nod
 	return byGlobal
 }
 
+// Match only directives with an unambiguous verb boundary. A malformed
+// directive can consume a different number of bytes before the next percent.
+var formatDirective = regexp.MustCompile(`^([-+# 0-9.*]|\[[0-9]+\])*[a-zA-Z]`)
+
+// Only consume a percent after ordered flags, width and precision. In
+// "%*+%w" the '+' is already a verb, so the next percent starts a new verb.
+var percentDirective = regexp.MustCompile(`^[-+# 0]*([0-9]+|\*)?(\.([0-9]+|\*)?)?%`)
+
 func mayWrapFormat(format string) bool {
 	for {
 		_, tail, ok := strings.Cut(format, "%")
 		if !ok {
 			return false
 		}
-		tail = strings.TrimLeft(tail, "+-# 0.123456789*[]")
-		if strings.HasPrefix(tail, "w") {
+		if percent := percentDirective.FindString(tail); percent != "" {
+			format = tail[len(percent):]
+			continue
+		}
+		directive := formatDirective.FindString(tail)
+		if directive == "" {
+			return strings.Contains(tail, "w")
+		}
+		if strings.HasSuffix(directive, "w") {
 			return true
 		}
-		if tail == "" {
-			return false
-		}
-		format = tail[1:]
+		format = tail[len(directive):]
 	}
 }

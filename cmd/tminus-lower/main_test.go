@@ -124,6 +124,12 @@ func VerifySample(){ var v any = Local(1); _ = fmt.Errorf("%w", fmt.Errorf("inne
 	check(`import "fmt"
 func VerifySample(){ var v any = fmt.Errorf("literal %%w"); _, ok := v.(interface{Unwrap() error}); proof.Assert(!ok) }`, "")
 	check(`import "fmt"
+func VerifySample(){ var err any = fmt.Errorf("disk %d%5% writable", 95); _, ok := err.(interface{Unwrap() error}); proof.Assert(!ok) }`, "")
+	for _, args := range []string{`"%]%w", 1`, `"%*+%w", 1, 2`} {
+		check(`import ("fmt"; "errors")
+func VerifySample(){ var err any = fmt.Errorf(`+args+`, errors.New("x")); _, ok := err.(interface{Unwrap() error}); proof.Assert(!ok) }`, "opaque errors do not model Unwrap")
+	}
+	check(`import "fmt"
 func VerifySample(format string){ var v any = fmt.Errorf(format, fmt.Errorf("inner")); _, ok := v.(interface{Unwrap() error}); proof.Assert(!ok) }`, "opaque errors do not model Unwrap")
 	for _, result := range []string{"error", "[]error"} {
 		check(`import "fmt"

@@ -16,7 +16,7 @@ type WorkerResult = (SpecResult, Option<Result<Replay, String>>);
 
 pub enum ProgramInput<'a> {
     Direct(&'a Path),
-    Lowered(Vec<u8>),
+    Lowered { id: String, raw: Vec<u8> },
 }
 
 fn spec_index(raw: &[u8]) -> io::Result<Vec<SpecResult>> {
@@ -46,17 +46,38 @@ pub fn read_ir(path: Option<&Path>) -> io::Result<()> {
 }
 
 impl ProgramInput<'_> {
-    pub fn load(self, timeout: Duration) -> io::Result<(Vec<u8>, Vec<SpecResult>)> {
+    pub fn failure(self, error: io::Error, elapsed: Duration) -> SpecResult {
+        SpecResult {
+            id: match self {
+                Self::Direct(path) => path.display().to_string(),
+                Self::Lowered { id, .. } => id,
+            },
+            verdict: if error.kind() == io::ErrorKind::TimedOut {
+                "timeout"
+            } else {
+                "error"
+            }
+            .into(),
+            elapsed_ms: elapsed.as_millis(),
+            error: Some(BuildError {
+                stage: "input".into(),
+                message: error.to_string(),
+            }),
+            ..Default::default()
+        }
+    }
+
+    pub fn load(&self, timeout: Duration) -> io::Result<(Vec<u8>, Vec<SpecResult>)> {
         let mut cmd = Command::new(env::current_exe()?);
         cmd.arg("read-ir");
         let input = match self {
-            Self::Lowered(raw) => raw,
+            Self::Lowered { raw, .. } => raw.as_slice(),
             Self::Direct(path) => {
                 cmd.arg("--").arg(path);
-                Vec::new()
+                &[]
             }
         };
-        let output = crate::process::output(&mut cmd, &input, timeout)?;
+        let output = crate::process::output(&mut cmd, input, timeout)?;
         if !output.status.success() {
             return Err(io::Error::other(
                 String::from_utf8_lossy(&output.stderr).trim().to_owned(),
@@ -434,11 +455,22 @@ mod tests {
     }
 
     #[test]
-    fn lowered_parse_obeys_expired_budget() {
-        let err = ProgramInput::Lowered(b"invalid".to_vec())
-            .load(Duration::ZERO)
-            .err()
-            .unwrap();
-        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    fn lowered_parse_timeouts_keep_distinct_baseline_ids() {
+        let rows = ["First", "Second"].map(|id| {
+            let input = ProgramInput::Lowered {
+                id: id.into(),
+                raw: b"invalid".to_vec(),
+            };
+            let err = input.load(Duration::ZERO).err().unwrap();
+            let row = input.failure(err, Duration::ZERO);
+            assert_eq!(row.verdict, "timeout");
+            row
+        });
+        let path = env::temp_dir().join(format!("tminus-parse-{}.json", std::process::id()));
+        std::fs::write(&path, serde_json::to_vec(&rows).unwrap()).unwrap();
+        let baseline = runner::report::indexed(&path, |row: &SpecResult| &row.id);
+        std::fs::remove_file(path).unwrap();
+        let baseline = baseline.unwrap();
+        assert!(baseline.contains_key("First") && baseline.contains_key("Second"));
     }
 }

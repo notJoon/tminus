@@ -288,7 +288,10 @@ impl Report {
             }
         };
         if mode == LowerMode::Spec {
-            return Ok(vec![ProgramInput::Lowered(stdout)]);
+            return Ok(vec![ProgramInput::Lowered {
+                id: path.display().to_string(),
+                raw: stdout,
+            }]);
         }
         #[derive(serde::Deserialize)]
         struct LowerRow {
@@ -305,7 +308,10 @@ impl Report {
             if let Some(error) = row.error {
                 self.input_error(row.id, error);
             } else if let Some(program) = row.program {
-                programs.push(ProgramInput::Lowered(program.get().as_bytes().to_vec()));
+                programs.push(ProgramInput::Lowered {
+                    id: row.id,
+                    raw: program.get().as_bytes().to_vec(),
+                });
             } else {
                 return Err(format!("missing {flag} result for {}", row.id));
             }
@@ -539,24 +545,12 @@ fn main() -> ExitCode {
             let parsing = Instant::now();
             let (raw, specs) = match input.load(budget) {
                 Ok(program) => program,
-                Err(e) if e.kind() == io::ErrorKind::TimedOut => {
-                    report.rows.push(SpecResult {
-                        id: path.display().to_string(),
-                        verdict: "timeout".into(),
-                        elapsed_ms: started.elapsed().as_millis(),
-                        error: Some(BuildError {
-                            stage: "input".into(),
-                            message: e.to_string(),
-                        }),
-                        ..Default::default()
-                    });
-                    continue;
-                }
                 Err(e) => {
-                    report.input_error(path.display().to_string(), e.to_string());
+                    report.rows.push(input.failure(e, started.elapsed()));
                     continue;
                 }
             };
+            drop(input);
             let verification = if scan {
                 VerificationMode::Scan
             } else if cli.playback && mode == LowerMode::Harness {

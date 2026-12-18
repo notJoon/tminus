@@ -104,6 +104,42 @@ fn empty_iface(open: bool, implementors: Vec<TypeId>) -> Type {
 }
 
 #[test]
+fn validates_pointer_size_from_direct_ir() {
+    use serde_json::json;
+
+    let mut wire = json!({
+        "version": vcgen::ir::VERSION, "files": [], "types": [
+            {"kind":"int", "bits":64, "signed":true},
+            {"kind":"array", "len":0, "elem":0},
+            {"kind":"named", "name":"Empty", "underlying":1},
+            {"kind":"pointer", "elem":2}
+        ],
+        "funcs":[], "global_init":0, "globals":[], "init_funcs":[], "specs":[]
+    });
+    let check = |wire: &serde_json::Value| vcgen::parse_program(&serde_json::to_vec(wire).unwrap());
+    let reject = |wire: &serde_json::Value| {
+        assert!(
+            matches!(check(wire), Err(vcgen::VcError::InvalidIr(msg)) if msg.contains("zero_size"))
+        );
+    };
+    reject(&wire);
+    wire["types"][3]["elem"] = 1.into();
+    wire["types"][3]["zero_size"] = false.into();
+    reject(&wire);
+    wire["types"][3]["zero_size"] = true.into();
+    check(&wire).unwrap();
+    wire["types"][1]["len"] = 1.into();
+    reject(&wire);
+    wire["types"][1] = json!({"kind":"struct","fields":[{"name":"X", "type":0}]});
+    reject(&wire);
+    wire["types"][1] = json!({"kind":"struct","fields":[]});
+    // An empty projection may hide a nonzero field.
+    check(&wire).unwrap();
+    wire["types"][3]["zero_size"] = false.into();
+    check(&wire).unwrap();
+}
+
+#[test]
 fn validates_concrete_candidates_after_deserialization() {
     let mut p = quotient();
     p.types.extend([
