@@ -60,20 +60,20 @@ func VerifyIsUntypedNilSentinelSat(ty ir.TypeID) {
 	tm.Assert(!got)
 }
 
-// Verifies lowerer.isHarnessRoot checks both rootMode == rootHarness and pointer identity f == l.root.
+// Verifies lowerer.isHarnessRoot checks both rootMode == rootHarness and pointer identity f == l.sel.root.
 func VerifyIsHarnessRootModeAndPointer(mode rootMode) {
 	root := &types.Func{}
 	other := &types.Func{}
-	l := lowerer{root: root, rootMode: mode}
+	l := lowerer{sel: Selection{root: root, rootMode: mode}}
 	tm.Assert(l.isHarnessRoot(root) == (mode == rootHarness))
 	tm.Assert(!l.isHarnessRoot(other))
 	tm.Assert(!l.isHarnessRoot(nil))
 }
 
-// Counterexample + playback: when l.root is nil and mode == rootHarness (1), isHarnessRoot(nil) is true.
+// Counterexample + playback: when l.sel.root is nil and mode == rootHarness (1), isHarnessRoot(nil) is true.
 func VerifyIsHarnessRootZeroReceiverNilMatchSat(mode rootMode) {
 	tm.Expect("sat")
-	l := lowerer{rootMode: mode}
+	l := lowerer{sel: Selection{rootMode: mode}}
 	matched := l.isHarnessRoot(nil)
 	tm.Assert(!matched)
 }

@@ -31,6 +31,7 @@ type typeTable struct {
 	fields           fieldUses
 	methods          methodUses
 	worlds           worldCache
+	opaque           opaqueErrors
 }
 
 func newTypeTable(pkg *frontend.TypedPackage, selection Selection) typeTable {
@@ -49,6 +50,7 @@ func newTypeTable(pkg *frontend.TypedPackage, selection Selection) typeTable {
 		fields:           maps.Clone(selection.fields),
 		methods:          selection.methods,
 		worlds:           worlds,
+		opaque:           selection.opaque,
 	}
 }
 

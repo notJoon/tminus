@@ -10,6 +10,11 @@
         "preconditions": ["(= pre_s \"a\")"],
         "postconditions": ["(= post_v \"ab\")"],
         "expect": "unsat"
+      }, {
+        "id": "Symbolic_concat_wrong",
+        "preconditions": ["(= pre_s \"a\")"],
+        "postconditions": ["(= post_v \"ac\")"],
+        "expect": "sat"
       }]
     },
     {

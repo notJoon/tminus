@@ -15,47 +15,84 @@ import (
 // LowerHarness lowers one Go harness and its dependencies.
 func LowerHarness(pkg *frontend.TypedPackage, decl *ast.FuncDecl) (*ir.Program, error) {
 	f := pkg.Info.Defs[decl.Name].(*types.Func)
-	if err := checkInputs(f); err != nil {
+	if err := checkInputs(pkg.Fset, f); err != nil {
 		return nil, err
 	}
 	return lowerRoot(pkg, f, rootHarness)
 }
 
-func intrinsic(f *types.Func) string {
-	if f != nil && f.Pkg() != nil && f.Pkg().Path() == "github.com/notJoon/tminus/tm" && f.Pkg().Scope().Lookup(f.Name()) == f {
-		switch f.Name() {
-		case "Assume", "Assert", "Expect", "LoopFuel":
-			return f.Name()
-		}
+type intrinsicKind uint8
+
+const (
+	intrinsicNone intrinsicKind = iota
+	intrinsicAssume
+	intrinsicAssert
+	intrinsicExpect
+	intrinsicLoopFuel
+)
+
+func (k intrinsicKind) String() string {
+	switch k {
+	case intrinsicAssume:
+		return "Assume"
+	case intrinsicAssert:
+		return "Assert"
+	case intrinsicExpect:
+		return "Expect"
+	case intrinsicLoopFuel:
+		return "LoopFuel"
+	default:
+		return ""
 	}
-	return ""
 }
 
-func (fb *funcBuilder) harnessStatement(stmt ast.Stmt) (string, ast.Expr, error) {
+func (k intrinsicKind) argType() *types.Basic {
+	switch k {
+	case intrinsicLoopFuel:
+		return types.Typ[types.Int]
+	case intrinsicExpect:
+		return types.Typ[types.String]
+	default:
+		return types.Typ[types.Bool]
+	}
+}
+
+func intrinsic(f *types.Func) intrinsicKind {
+	if f != nil && f.Pkg() != nil && f.Pkg().Path() == "github.com/notJoon/tminus/tm" && f.Pkg().Scope().Lookup(f.Name()) == f {
+		switch f.Name() {
+		case "Assume":
+			return intrinsicAssume
+		case "Assert":
+			return intrinsicAssert
+		case "Expect":
+			return intrinsicExpect
+		case "LoopFuel":
+			return intrinsicLoopFuel
+		}
+	}
+	return intrinsicNone
+}
+
+func (fb *funcBuilder) harnessStatement(stmt ast.Stmt) (intrinsicKind, ast.Expr, error) {
 	expr, ok := stmt.(*ast.ExprStmt)
 	if !ok {
-		return "", nil, nil
+		return intrinsicNone, nil, nil
 	}
 	call, ok := expr.X.(*ast.CallExpr)
 	if !ok {
-		return "", nil, nil
+		return intrinsicNone, nil, nil
 	}
 	f, _ := calleeFunc(fb.l.pkg.Info, call.Fun)
-	name := intrinsic(f)
-	if name == "" {
-		return "", nil, nil
+	kind := intrinsic(f)
+	if kind == intrinsicNone {
+		return intrinsicNone, nil, nil
 	}
-	want := types.Typ[types.Bool]
-	if name == "LoopFuel" {
-		want = types.Typ[types.Int]
-	} else if name == "Expect" {
-		want = types.Typ[types.String]
-	}
+	want := kind.argType()
 	params := f.Type().(*types.Signature).Params()
 	if len(call.Args) != 1 || params.Len() != 1 || !types.Identical(params.At(0).Type(), want) {
-		return "", nil, fmt.Errorf("%s: %s requires one %s argument", fb.l.pos(call), name, want)
+		return intrinsicNone, nil, fmt.Errorf("%s: %s requires one %s argument", fb.l.pos(call), kind, want)
 	}
-	return name, call.Args[0], nil
+	return kind, call.Args[0], nil
 }
 
 func harnessScalar(t types.Type) bool {
@@ -120,7 +157,7 @@ func (fb *funcBuilder) lowerHarness(decl *ast.FuncDecl, spec *ir.Spec) error {
 			return err
 		}
 		switch kind {
-		case "LoopFuel":
+		case intrinsicLoopFuel:
 			value := fb.l.pkg.Info.Types[arg].Value
 			if i != fuelPosition || value == nil {
 				return fmt.Errorf("%s: LoopFuel requires one leading constant", fb.l.pos(stmt))
@@ -130,7 +167,7 @@ func (fb *funcBuilder) lowerHarness(decl *ast.FuncDecl, spec *ir.Spec) error {
 				return fmt.Errorf("%s: invalid LoopFuel", fb.l.pos(stmt))
 			}
 			spec.LoopFuel = int(n)
-		case "Expect":
+		case intrinsicExpect:
 			if i != 0 {
 				return fmt.Errorf("%s: Expect must be the first harness statement", fb.l.pos(stmt))
 			}
@@ -143,7 +180,7 @@ func (fb *funcBuilder) lowerHarness(decl *ast.FuncDecl, spec *ir.Spec) error {
 			if spec.Expect != "sat" && spec.Expect != "unsat" && spec.Expect != "vacuous" {
 				return fmt.Errorf("%s: Expect requires \"sat\" or \"unsat\" or \"vacuous\", got %q", fb.l.pos(arg), spec.Expect)
 			}
-		case "Assume":
+		case intrinsicAssume:
 			if started {
 				return fmt.Errorf("%s: Assume must precede the harness body", fb.l.pos(stmt))
 			}

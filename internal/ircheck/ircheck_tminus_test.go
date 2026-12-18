@@ -275,3 +275,10 @@ func VerifyGenericRange(id ir.TypeID, index int, n int) {
 	tm.Assert(inRange(id, n) == (id >= 0 && int(id) < n))
 	tm.Assert(inRange[int](index, n) == (index >= 0 && index < n))
 }
+
+func VerifyImportedBitsSignature(name string) {
+	addSig, addOK := ir.BitsSignature("bits.Add64")
+	tm.Assert(addOK && addSig.Width == 64 && addSig.Args == 3 && addSig.Results == 2 && !addSig.SignedResult)
+	sig, ok := ir.BitsSignature(name)
+	tm.Assert(!ok || (sig.Width == 32 || sig.Width == 64))
+}

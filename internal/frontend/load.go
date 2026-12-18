@@ -23,14 +23,16 @@ import (
 	"strings"
 )
 
-// TypedPackage is the frontend output. AST nodes and types.Info keys are only
-// valid inside this Go process and never cross the IR boundary.
+// TypedPackage is the frontend output and owns the unified go/types.Info across
+// Pkg and every source-loaded dependency in Sources (including dependency-ordered
+// InitOrder). AST nodes and types.Info keys stay inside this Go process and never
+// cross the IR boundary.
 type TypedPackage struct {
 	Sources map[*types.Package]bool
 	Fset    *token.FileSet
-	Files   []*ast.File // in file order
+	Files   []*ast.File // root package files first, then dependency files in import order
 	Pkg     *types.Package
-	Info    *types.Info // Defs, Uses, Types and Selections drive lowering
+	Info    *types.Info // Defs, Uses, Types, Selections, Instances and InitOrder drive lowering
 }
 
 type casesPresent bool
@@ -242,6 +244,7 @@ func load(dir string, files []string, root string, stdlib, harness bool) (*Typed
 	})}
 	sources := map[*types.Package]bool{}
 	var dependencies []*ast.File
+	var initOrder []*types.Initializer
 	if harness {
 		gc := conf.Importer
 		loaded := map[string]*types.Package{}
@@ -278,6 +281,9 @@ func load(dir string, files []string, root string, stdlib, harness bool) (*Typed
 			if local {
 				sources[pkg] = true
 				dependencies = append(dependencies, files...)
+				// go/types overwrites Info.InitOrder on each Check call; accumulate
+				// imported source packages in topological import order.
+				initOrder = append(initOrder, info.InitOrder...)
 			}
 			return pkg, nil
 		})
@@ -285,6 +291,9 @@ func load(dir string, files []string, root string, stdlib, harness bool) (*Typed
 	pkg, err := conf.Check(parsed[0].Name.Name, fset, parsed, info)
 	if err != nil {
 		return nil, fmt.Errorf("type-check %s: %w", dir, err)
+	}
+	if len(initOrder) > 0 {
+		info.InitOrder = append(initOrder, info.InitOrder...)
 	}
 	sources[pkg] = true
 	return &TypedPackage{Sources: sources, Fset: fset, Files: append(parsed, dependencies...), Pkg: pkg, Info: info}, nil

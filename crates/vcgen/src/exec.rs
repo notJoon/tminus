@@ -178,7 +178,7 @@ impl<'a> Executor<'a> {
         if frame.jumped.iter().any(Option::is_some) {
             return invalid_ir!("unresolved jump in {}", func.name);
         }
-        if !func.results.is_empty() && falls_through(&func.body, &mut HashSet::new(), &mut false) {
+        if !func.results.is_empty() && falls_through(&func.body) {
             return invalid_ir!("function {} finished without returning", func.name);
         }
         if frame.results.is_empty() {
@@ -804,49 +804,99 @@ impl<'a> Executor<'a> {
     }
 }
 
-/// Conservative static check for whether control can reach the end of `block` without returning or panicking.
-fn falls_through(block: &[Stmt], jumps: &mut HashSet<LabelId>, broke: &mut bool) -> bool {
-    let mut live = true;
-    for stmt in block {
-        match stmt {
-            Stmt::Label { target, .. } => live |= jumps.remove(target),
-            Stmt::Jump { target, .. } if live => {
-                jumps.insert(*target);
-                live = false;
+/// Pure control-flow exit summary of an IR block.
+#[derive(Clone, Default)]
+struct BlockExit {
+    live: bool,
+    broke: bool,
+    jumps: HashSet<LabelId>,
+}
+
+fn union_jumps<const N: usize>(sets: [HashSet<LabelId>; N]) -> HashSet<LabelId> {
+    sets.into_iter().flatten().collect()
+}
+
+/// Conservative static check for whether control can reach the end of `body`
+/// without returning or unconditionally panicking. Keep in sync with `ircheck`.
+fn falls_through(body: &[Stmt]) -> bool {
+    let exit = eval_block_exit(body, HashSet::new());
+    exit.live || !exit.jumps.is_empty()
+}
+
+fn eval_block_exit(block: &[Stmt], pending: HashSet<LabelId>) -> BlockExit {
+    let init = BlockExit {
+        live: true,
+        broke: false,
+        jumps: pending,
+    };
+    block.iter().fold(init, |mut flow, stmt| match stmt {
+        Stmt::Label { target, .. } => {
+            let resumed = flow.jumps.remove(target);
+            BlockExit {
+                live: flow.live || resumed,
+                ..flow
             }
-            Stmt::Return { .. }
-            | Stmt::Trap {
-                trap: TrapKind::Panic,
-                cond: Operand::Const { bool: true, .. },
-                ..
-            } => live = false,
-            Stmt::If { then, els, .. } if live => {
-                let y = falls_through(then, jumps, broke);
-                let n = falls_through(els, jumps, broke);
-                live = y || n;
-            }
-            Stmt::Break { .. } if live => {
-                *broke = true;
-                live = false;
-            }
-            Stmt::Continue { .. } => live = false,
-            Stmt::Loop {
-                head,
-                cond,
-                body,
-                post,
-                ..
-            } if live => {
-                let mut exits = false;
-                falls_through(head, jumps, &mut exits);
-                falls_through(body, jumps, &mut exits);
-                falls_through(post, jumps, &mut exits);
-                live = exits || !matches!(cond, Operand::Const { bool: true, .. });
-            }
-            _ => {}
         }
-    }
-    live
+        _ if !flow.live => flow,
+        Stmt::Jump { target, .. } => {
+            flow.jumps.insert(*target);
+            BlockExit {
+                live: false,
+                ..flow
+            }
+        }
+        Stmt::Return { .. }
+        | Stmt::Continue { .. }
+        | Stmt::Trap {
+            trap: TrapKind::Panic,
+            cond: Operand::Const { bool: true, .. },
+            ..
+        } => BlockExit {
+            live: false,
+            ..flow
+        },
+        Stmt::Break { .. } => BlockExit {
+            live: false,
+            broke: true,
+            ..flow
+        },
+        Stmt::Unwind { body, .. } => {
+            let inner = eval_block_exit(body, flow.jumps);
+            BlockExit {
+                live: inner.live,
+                broke: flow.broke || inner.broke,
+                jumps: inner.jumps,
+            }
+        }
+        Stmt::If { then, els, .. } => {
+            let yes = eval_block_exit(then, HashSet::new());
+            let no = eval_block_exit(els, HashSet::new());
+            BlockExit {
+                live: yes.live || no.live,
+                broke: flow.broke || yes.broke || no.broke,
+                jumps: union_jumps([flow.jumps, yes.jumps, no.jumps]),
+            }
+        }
+        Stmt::Loop {
+            head,
+            cond,
+            body,
+            post,
+            ..
+        } => {
+            let h = eval_block_exit(head, HashSet::new());
+            let b = eval_block_exit(body, h.jumps);
+            let p = eval_block_exit(post, b.jumps);
+            let exits = h.broke || b.broke || p.broke;
+            let infinite = matches!(cond, Operand::Const { bool: true, .. });
+            BlockExit {
+                live: exits || !infinite,
+                broke: flow.broke,
+                jumps: union_jumps([flow.jumps, p.jumps]),
+            }
+        }
+        _ => flow,
+    })
 }
 
 #[cfg(test)]

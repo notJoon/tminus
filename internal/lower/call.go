@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"slices"
 
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
@@ -56,54 +55,6 @@ func (fb *funcBuilder) evalMutexReceiver(c *ast.CallExpr, sel *ast.SelectorExpr)
 	}
 	want := selection.Obj().Type().(*types.Signature).Recv().Type()
 	return fb.evalReceiver(c, sel, want)
-}
-
-func errorConstructor(f *types.Func) bool {
-	if f == nil || f.Pkg() == nil || f.Pkg().Scope().Lookup(f.Name()) != f {
-		return false
-	}
-	return f.Pkg().Path() == "errors" && f.Name() == "New" || f.Pkg().Path() == "fmt" && f.Name() == "Errorf"
-}
-
-// Error constructors expose nilness only. Keep the payload distinct from every source type.
-func opaqueErrorType() *types.Named {
-	t := types.NewNamed(types.NewTypeName(token.NoPos, nil, "$opaqueError", nil), types.Typ[types.Bool], nil)
-	recv := types.NewVar(token.NoPos, nil, "", t)
-	result := types.NewVar(token.NoPos, nil, "", types.Typ[types.String])
-	t.AddMethod(types.NewFunc(token.NoPos, nil, "Error", types.NewSignatureType(recv, nil, nil, nil, types.NewTuple(result), false)))
-	return t
-}
-
-func (fb *funcBuilder) lowerError(c *ast.CallExpr, f *types.Func) ([]ir.Operand, error) {
-	info := fb.l.pkg.Info
-	if f.Pkg().Path() == "fmt" {
-		if _, multi := info.TypeOf(c.Args[0]).(*types.Tuple); multi {
-			return nil, fmt.Errorf("%s: unsupported multi-result formatting call", fb.l.pos(c))
-		}
-		for _, arg := range c.Args[1:] {
-			ty := info.TypeOf(arg)
-			if safeFormatArg(ty) || info.Types[arg].IsNil() {
-				continue
-			}
-			if types.Identical(ty, errorType) {
-				world, _ := fb.l.types.worlds.implementors(ty)
-				// The inferred world includes both the named type and its pointer.
-				if len(world) == 2 && slices.Contains(world, types.Type(fb.l.opaqueError)) {
-					continue
-				}
-			}
-			return nil, fmt.Errorf("%s: unsupported formatting of %s: may invoke user methods", fb.l.pos(arg), ty)
-		}
-	}
-	if _, err := fb.exprList(c.Args); err != nil {
-		return nil, err
-	}
-	payload, err := fb.l.types.lower(fb.l.opaqueError)
-	if err != nil {
-		return nil, err
-	}
-	v, err := fb.coerceAt(c, ir.Const{Type: payload, Bool: true}, info.TypeOf(c))
-	return []ir.Operand{v}, err
 }
 
 func isPanicFormatCall(f *types.Func) bool {
@@ -203,7 +154,7 @@ func (fb *funcBuilder) callee(c *ast.CallExpr) (*types.Func, *ast.SelectorExpr) 
 	info := fb.l.pkg.Info
 	f, sel := calleeFunc(info, c.Fun)
 	if f != nil && f.Type().(*types.Signature).TypeParams().Len() > 0 {
-		if target := fb.l.targets[info.TypeOf(c.Fun)]; target != nil {
+		if target := fb.l.sel.targets[info.TypeOf(c.Fun)]; target != nil {
 			f = target
 		}
 	}
@@ -236,7 +187,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		return nil, fmt.Errorf("%s: unsupported call target", fb.l.pos(c))
 	}
 	// A false premise in an ordinary call panics, as it does in Go.
-	if intrinsic(f) == "Assume" {
+	if intrinsic(f) == intrinsicAssume {
 		if len(c.Args) != 1 {
 			return nil, fmt.Errorf("%s: Assume requires one bool argument", fb.l.pos(c))
 		}
@@ -248,7 +199,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		fb.emit(ir.Trap{Origin: fb.at(c), Kind: ir.TrapPanic, Cond: bad})
 		return nil, nil
 	}
-	if intrinsic(f) != "" || fb.l.isHarnessRoot(f) {
+	if intrinsic(f) != intrinsicNone || fb.l.isHarnessRoot(f) {
 		return nil, fmt.Errorf("%s: %s can only be used as a harness entry point or top-level verification statement", fb.l.pos(c), f.FullName())
 	}
 	callee, err := fb.callTarget(c, f, sel, false)
@@ -403,10 +354,10 @@ func (fb *funcBuilder) callTarget(c *ast.CallExpr, f *types.Func, sel *ast.Selec
 	}
 
 	if callee.Kind == ir.CalleeIface || callee.Kind == ir.CalleeExtern {
-		if (fb.l.rootMode == rootHarness || fb.l.rootMode == rootHarnessCallee) && callee.Func == 0 {
+		if (fb.l.sel.rootMode == rootHarness || fb.l.sel.rootMode == rootHarnessCallee) && callee.Func == 0 {
 			return ir.Callee{}, fmt.Errorf("%s: Go harness requires a modeled body for %s", fb.l.pos(c), f.FullName())
 		}
-		callee.Contract = fb.l.contractIDs[f.Origin()]
+		callee.Contract = fb.l.sel.contractIDs[f.Origin()]
 	}
 	return callee, nil
 }
@@ -464,7 +415,7 @@ func (fb *funcBuilder) prepareDeferredCall(s *ast.DeferStmt) (func() error, erro
 	if f == nil {
 		return nil, fmt.Errorf("%s: unsupported deferred call target", fb.l.pos(c))
 	}
-	if intrinsic(f) != "" || fb.l.isHarnessRoot(f) {
+	if intrinsic(f) != intrinsicNone || fb.l.isHarnessRoot(f) {
 		return nil, fmt.Errorf("%s: unsupported deferred call to %s", fb.l.pos(c), f.FullName())
 	}
 	callee, err := fb.callTarget(c, f, sel, true)

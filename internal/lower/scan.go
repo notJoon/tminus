@@ -13,26 +13,27 @@ import (
 // LowerScan selects one function independently so an unsupported sibling cannot
 // hide its result or extend its interface candidate set.
 func LowerScan(pkg *frontend.TypedPackage, f *types.Func) (*ir.Program, error) {
-	if err := checkInputs(f); err != nil {
+	if err := checkInputs(pkg.Fset, f); err != nil {
 		return nil, err
 	}
 	return lowerRoot(pkg, f, rootScan)
 }
 
-func checkInputs(f *types.Func) error {
+func checkInputs(fset *token.FileSet, f *types.Func) error {
 	name := LocalFuncName(f)
 	var pointee types.Type
 	for _, p := range scanParams(f) {
 		if p.Name() == "" || p.Name() == "_" {
 			continue
 		}
+		pos := fset.PositionFor(p.Pos(), false)
 		if !scanInput(p.Type(), true) {
-			return fmt.Errorf("%s: unsupported symbolic input %s (%s)", name, p.Name(), p.Type())
+			return fmt.Errorf("%s: %s: unsupported symbolic input %s (%s)", pos, name, p.Name(), p.Type())
 		}
 		if ptr, ok := p.Type().Underlying().(*types.Pointer); ok {
 			// Separate heap objects cannot represent overlapping fields or array windows.
 			if pointee != nil && (!harnessScalar(ptr.Elem()) || !types.Identical(pointee, ptr.Elem())) {
-				return fmt.Errorf("%s: multiple symbolic pointers require the same scalar element type", name)
+				return fmt.Errorf("%s: %s: multiple symbolic pointers require the same scalar element type", pos, name)
 			}
 			pointee = ptr.Elem()
 		}
@@ -54,7 +55,7 @@ func (l *lowerer) addScanHarness(f *types.Func, decl *ast.FuncDecl) error {
 	name := LocalFuncName(f)
 	target := l.funcIDs[f]
 	fn := &l.prog.Funcs[target]
-	b := funcBuilder{irBuilder: l.newIRBuilder("$scan."+name, fn.Span), locals: make(map[*types.Var]ir.LocalID), order: newEffectAnalyzer(l.pkg, decl.Body)}
+	b := funcBuilder{irBuilder: l.newIRBuilder("$scan."+name, fn.Span), locals: make(map[*types.Var]ir.LocalID), order: newEffectAnalyzer(l.pkg, &l.sel.worlds, decl.Body)}
 	params := scanParams(f)
 	var premises []ast.Expr
 	for _, stmt := range decl.Body.List {
@@ -62,7 +63,7 @@ func (l *lowerer) addScanHarness(f *types.Func, decl *ast.FuncDecl) error {
 		if err != nil {
 			return err
 		}
-		if kind != "Assume" {
+		if kind != intrinsicAssume {
 			break
 		}
 		var impure bool

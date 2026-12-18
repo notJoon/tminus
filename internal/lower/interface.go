@@ -132,7 +132,7 @@ func (tt *typeTable) lowerInterface(t types.Type, iface *types.Interface) (ir.Ty
 	world, configured := tt.worlds.implementors(t)
 	out := ir.InterfaceType{Inferred: !configured, MethodCount: iface.NumMethods()}
 	out.Open, out.ExceededLimit = worldPolicy(world)
-	if out.Inferred && iface.Empty() {
+	if out.Inferred && (iface.Empty() || tt.opaque.implements(iface)) {
 		out.Open, out.ExceededLimit = true, 0
 	}
 	tt.list = append(tt.list, out)
@@ -300,37 +300,10 @@ func (b *irBuilder) assertedValue(n ast.Node, v ir.Operand, target ir.TypeID) ir
 	return b.emitEval(n, ir.OpTypeAssert, target, v)
 }
 
-// A fmt.Errorf wrapper exposes Error and one of two Unwrap signatures.
-func observesUnwrap(t types.Type) bool {
-	iface, ok := t.Underlying().(*types.Interface)
-	if !ok {
-		return false
-	}
-	unwrap := false
-	for method := range iface.Methods() {
-		sig := method.Type().(*types.Signature)
-		if sig.Params().Len() != 0 || sig.Results().Len() != 1 {
-			return false
-		}
-		result := sig.Results().At(0).Type()
-		switch method.Name() {
-		case "Error":
-			if !types.Identical(result, types.Typ[types.String]) {
-				return false
-			}
-		case "Unwrap":
-			unwrap = types.Identical(result, errorType) || types.Identical(result, types.NewSlice(errorType))
-		default:
-			return false
-		}
-	}
-	return unwrap
-}
-
 func (b *irBuilder) checkAssertion(n ast.Node, v ir.Operand, target ir.TypeID) error {
 	source := b.operandType(v)
 	sourceIface, ok := b.l.types.goType(source).Underlying().(*types.Interface)
-	if b.l.mayWrap && ok && observesUnwrap(b.l.types.goType(target)) && types.Implements(b.l.opaqueError, sourceIface) {
+	if ok && b.l.sel.opaque.rejectsUnwrap(b.l.types.goType(target), sourceIface) {
 		return fmt.Errorf("%s: opaque errors do not model Unwrap", b.l.pos(n))
 	}
 	iface := b.l.types.base(source).(ir.InterfaceType)
@@ -364,6 +337,9 @@ func (fb *funcBuilder) assertion(e *ast.TypeAssertExpr, comma bool) ([]ir.Operan
 // and recursion cutoffs follow the static call path.
 func (l *lowerer) dispatch(c *ast.CallExpr, sel *types.Selection) (ir.Callee, error) {
 	t := sel.Recv()
+	if recvIface, _ := t.Underlying().(*types.Interface); l.sel.opaque.implements(recvIface) {
+		return ir.Callee{}, fmt.Errorf("%s: opaque errors do not model %s", l.pos(c), sel.Obj().Name())
+	}
 	iface, err := l.types.lower(t)
 	if err != nil {
 		return ir.Callee{}, err

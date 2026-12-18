@@ -60,9 +60,8 @@ func lowerRoot(pkg *frontend.TypedPackage, f *types.Func, mode rootMode) (*ir.Pr
 // LowerSelected translates the declarations selected for a validated suite.
 func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, selection Selection) (*ir.Program, error) {
 	l := &lowerer{
-		root:     selection.root,
-		rootMode: selection.rootMode,
-		pkg:      pkg,
+		sel: selection,
+		pkg: pkg,
 		prog: ir.Program{
 			Version:         ir.Version,
 			ContractTargets: selection.contractTargets,
@@ -71,11 +70,6 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 		types:       newTypeTable(pkg, selection),
 		fileIDs:     make(map[*token.File]ir.FileID, len(pkg.Files)),
 		funcIDs:     make(map[*types.Func]ir.FuncID),
-		contractIDs: selection.contractIDs,
-		targets:     selection.targets,
-		tables:      selection.tables,
-		opaqueError: selection.opaqueError,
-		mayWrap:     selection.mayWrap,
 		dispatchIDs: make(map[dispatchKey]ir.FuncID),
 	}
 
@@ -133,22 +127,17 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 }
 
 func (l *lowerer) isHarnessRoot(f *types.Func) bool {
-	return l.rootMode == rootHarness && f == l.root
+	return l.sel.rootMode == rootHarness && f == l.sel.root
 }
 
+// lowerer translates a read-only Selection into an ir.Program.
 type lowerer struct {
-	root        *types.Func
-	rootMode    rootMode
+	sel         Selection
 	pkg         *frontend.TypedPackage
 	prog        ir.Program
 	types       typeTable
 	fileIDs     map[*token.File]ir.FileID
 	funcIDs     map[*types.Func]ir.FuncID
-	opaqueError *types.Named
-	mayWrap     bool
-	tables      map[types.Object]*ast.CompositeLit
-	targets     map[types.Type]*types.Func
-	contractIDs map[*types.Func]*ir.ContractID
 	dispatchIDs map[dispatchKey]ir.FuncID
 	dispatchers []ir.Func
 }
@@ -210,9 +199,9 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 		labels:      make(map[string]ir.LabelID),
 		resultTypes: sig.Results(),
 	}
-	fb.fn.Contract = l.contractIDs[obj.Origin()]
+	fb.fn.Contract = l.sel.contractIDs[obj.Origin()]
 	if body {
-		fb.order = newEffectAnalyzer(l.pkg, decl.Body)
+		fb.order = newEffectAnalyzer(l.pkg, &l.sel.worlds, decl.Body)
 	}
 
 	fields := decl.Type.Params.List

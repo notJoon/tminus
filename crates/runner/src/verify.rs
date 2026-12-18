@@ -1,4 +1,5 @@
-//! Run one spec, then project its typed obligations and solver outcome into the report.
+//! Per-spec verification pipeline: index IR in an isolated subprocess, run VC
+//! generation and SMT solving under a wall-clock budget, and project results.
 use crate::playback::{Replay, run_playback};
 use runner::report::{BuildError, ReportedAssumption, ReportedObligation, SpecResult};
 use runner::{SolverOutcome, Verdict, run_safety_scan, run_with_model};
@@ -12,6 +13,45 @@ use vcgen::ir::{Expect, Program, Spec};
 use vcgen::{CallTarget, ObligationId, ObligationKind, VerificationConditions, generate};
 
 type WorkerResult = (SpecResult, Option<Result<Replay, String>>);
+
+/// Solver goal strategy for a worker invocation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum QueryKind {
+    Check,
+    Scan,
+}
+
+/// Immutable configuration passed to an isolated verification worker.
+#[derive(Clone, Copy)]
+pub struct WorkerOptions {
+    pub query: QueryKind,
+    pub plan_playback: bool,
+    pub raw_model: bool,
+}
+
+/// Wire framing shared exclusively between `read_ir` and `ProgramInput::load`.
+/// Appending a trailing JSON index newline-delimited after raw IR bytes avoids
+/// base64/JSON-escaping multi-megabyte lowered programs over IPC.
+mod indexed_ir {
+    use super::*;
+
+    pub fn write(mut out: impl Write, raw: &[u8], specs: &[SpecResult]) -> io::Result<()> {
+        out.write_all(raw)?;
+        out.write_all(b"\n")?;
+        serde_json::to_writer(out, specs)?;
+        Ok(())
+    }
+
+    pub fn read(mut framed: Vec<u8>) -> io::Result<(Vec<u8>, Vec<SpecResult>)> {
+        let split = framed
+            .iter()
+            .rposition(|&byte| byte == b'\n')
+            .ok_or_else(|| io::Error::other("missing IR index"))?;
+        let specs = serde_json::from_slice(&framed[split + 1..])?;
+        framed.truncate(split);
+        Ok((framed, specs))
+    }
+}
 
 pub enum ProgramInput<'a> {
     Direct(&'a Path),
@@ -27,7 +67,7 @@ impl ProgramInput<'_> {
     }
 
     /// Reads and indexes the program in a child so a blocked read or slow parse
-    /// still honours the timeout. The child echoes the bytes it read.
+    /// still honours the timeout.
     pub fn load(&self, hash: bool, timeout: Duration) -> io::Result<(Vec<u8>, Vec<SpecResult>)> {
         let mut cmd = Command::new(env::current_exe()?);
         cmd.arg("read-ir");
@@ -41,18 +81,21 @@ impl ProgramInput<'_> {
                 &[]
             }
         };
-        let mut raw = crate::process::checked_output(&mut cmd, input, timeout)?;
-        let split = raw
-            .iter()
-            .rposition(|&byte| byte == b'\n')
-            .ok_or_else(|| io::Error::other("missing IR index"))?;
-        let specs = serde_json::from_slice(&raw[split + 1..])?;
-        raw.truncate(split);
-        Ok((raw, specs))
+        let framed = crate::process::checked_output(&mut cmd, input, timeout)?;
+        indexed_ir::read(framed)
     }
 }
 
-/// Builds the row every stage reports when `err` stopped it.
+/// Constructs a placeholder row for an input or target that failed before a spec
+/// expectation could be loaded (`expect` stays empty so Markdown omits `ms`).
+pub fn unrun_row(id: impl Into<String>) -> SpecResult {
+    SpecResult {
+        id: id.into(),
+        ..Default::default()
+    }
+}
+
+/// Projects a stage failure or timeout onto an existing `SpecResult` header.
 pub fn error_row(base: SpecResult, stage: &str, err: &io::Error) -> SpecResult {
     SpecResult {
         verdict: if err.kind() == io::ErrorKind::TimedOut {
@@ -74,40 +117,41 @@ fn spec_index(raw: &[u8], hash: bool) -> io::Result<Vec<SpecResult>> {
     if program.specs.is_empty() {
         return Err(io::Error::other("program contains no specs"));
     }
-    let mut specs: Vec<_> = program.specs.iter().map(base_result).collect();
-    if hash {
-        let ir = serde_json::from_slice(raw)?;
-        for (index, spec) in specs.iter_mut().enumerate() {
-            spec.ir_hash = Some(crate::drift::ir_hash(&ir, index).map_err(io::Error::other)?);
-        }
-    }
-    Ok(specs)
+    let ir_json = hash
+        .then(|| serde_json::from_slice::<serde_json::Value>(raw))
+        .transpose()?;
+    program
+        .specs
+        .iter()
+        .enumerate()
+        .map(|(index, spec)| {
+            let ir_hash = ir_json
+                .as_ref()
+                .map(|ir| crate::drift::ir_hash(ir, index).map_err(io::Error::other))
+                .transpose()?;
+            Ok(SpecResult {
+                ir_hash,
+                ..base_result(spec)
+            })
+        })
+        .collect()
 }
 
 pub fn read_ir(path: Option<&Path>, hash: bool) -> io::Result<()> {
-    let raw = if let Some(path) = path {
-        std::fs::read(path)
-            .map_err(|e| io::Error::other(format!("read {}: {e}", path.display())))?
-    } else {
-        let mut raw = Vec::new();
-        io::stdin().read_to_end(&mut raw)?;
-        raw
+    let raw = match path {
+        Some(path) => std::fs::read(path)
+            .map_err(|e| io::Error::other(format!("read {}: {e}", path.display())))?,
+        None => {
+            let mut buf = Vec::new();
+            io::stdin().read_to_end(&mut buf)?;
+            buf
+        }
     };
     let specs = spec_index(&raw, hash)?;
-    let mut out = io::stdout().lock();
-    out.write_all(&raw)?;
-    out.write_all(b"\n")?;
-    serde_json::to_writer(out, &specs)?;
-    Ok(())
+    indexed_ir::write(io::stdout().lock(), &raw, &specs)
 }
 
-pub fn worker(
-    index: usize,
-    scan: bool,
-    playback: bool,
-    raw_model: bool,
-    timeout: Duration,
-) -> io::Result<()> {
+pub fn worker(index: usize, opts: WorkerOptions, timeout: Duration) -> io::Result<()> {
     let start = Instant::now();
     let mut raw = Vec::new();
     io::stdin().read_to_end(&mut raw)?;
@@ -120,9 +164,7 @@ pub fn worker(
         &program,
         spec,
         timeout.saturating_sub(start.elapsed()),
-        raw_model,
-        scan,
-        playback,
+        opts,
     );
     serde_json::to_writer(io::stdout().lock(), &result)?;
     Ok(())
@@ -135,6 +177,18 @@ pub enum VerificationMode<'a> {
 }
 
 impl VerificationMode<'_> {
+    fn worker_options(&self, raw_model: bool) -> WorkerOptions {
+        WorkerOptions {
+            query: if matches!(self, Self::Scan) {
+                QueryKind::Scan
+            } else {
+                QueryKind::Check
+            },
+            plan_playback: matches!(self, Self::Playback(_)),
+            raw_model,
+        }
+    }
+
     pub fn verify(
         &self,
         raw: &[u8],
@@ -144,18 +198,19 @@ impl VerificationMode<'_> {
         raw_model: bool,
     ) -> SpecResult {
         let start = Instant::now();
-        let run = || -> io::Result<WorkerResult> {
+        let opts = self.worker_options(raw_model);
+        let invoke_worker = || -> io::Result<WorkerResult> {
             let mut cmd = Command::new(env::current_exe()?);
             cmd.arg("worker")
                 .arg(index.to_string())
                 .arg(timeout.as_millis().min(u64::MAX.into()).to_string());
-            if matches!(self, Self::Scan) {
+            if opts.query == QueryKind::Scan {
                 cmd.arg("--scan");
             }
-            if matches!(self, Self::Playback(_)) {
+            if opts.plan_playback {
                 cmd.arg("--playback");
             }
-            if raw_model {
+            if opts.raw_model {
                 cmd.arg("--raw-model");
             }
             let stdout =
@@ -167,17 +222,30 @@ impl VerificationMode<'_> {
                 })?;
             Ok(serde_json::from_slice(&stdout)?)
         };
-        match run() {
-            Ok((mut row, plan)) => {
-                row.ir_hash = base.ir_hash;
-                if let (Self::Playback(dir), Some(plan)) = (self, plan) {
-                    let result = run_playback(dir, plan, timeout.saturating_sub(start.elapsed()));
-                    if result.status == "timeout" {
-                        row.verdict = "timeout".into();
+
+        match invoke_worker() {
+            Ok((row, plan)) => {
+                let row = SpecResult {
+                    ir_hash: base.ir_hash,
+                    ..row
+                };
+                match (self, plan) {
+                    (Self::Playback(dir), Some(plan)) => {
+                        let pb = run_playback(dir, plan, timeout.saturating_sub(start.elapsed()));
+                        let verdict = if pb.status == "timeout" {
+                            "timeout".into()
+                        } else {
+                            row.verdict
+                        };
+                        SpecResult {
+                            verdict,
+                            playback: Some(pb),
+                            elapsed_ms: start.elapsed().as_millis(),
+                            ..row
+                        }
                     }
-                    row.playback = Some(result);
+                    _ => row,
                 }
-                row
             }
             Err(err) => SpecResult {
                 elapsed_ms: start.elapsed().as_millis(),
@@ -196,14 +264,7 @@ fn base_result(spec: &Spec) -> SpecResult {
     }
 }
 
-fn verify(
-    program: &Program,
-    spec: &Spec,
-    timeout: Duration,
-    raw_model: bool,
-    scan: bool,
-    playback: bool,
-) -> WorkerResult {
+fn verify(program: &Program, spec: &Spec, timeout: Duration, opts: WorkerOptions) -> WorkerResult {
     let start = Instant::now();
     let base = base_result(spec);
     let vc = match generate(program, spec) {
@@ -223,12 +284,13 @@ fn verify(
             );
         }
     };
+    let names = (!opts.raw_model).then_some(program);
     let (verdict, error, outcome) = match solve(
-        scan,
+        opts.query,
         &vc,
         spec,
         timeout.saturating_sub(start.elapsed()),
-        (!raw_model).then_some(program),
+        names,
     ) {
         Ok(result) => {
             let (verdict, error) = reported_verdict(&result);
@@ -243,17 +305,33 @@ fn verify(
             None,
         ),
     };
-    let playback = match (playback, &outcome) {
-        (true, Some(result))
-            if result.verdict == Verdict::Sat && result.witness_error.is_none() =>
-        {
-            Some(plan_playback(program, spec, &vc, result))
-        }
-        _ => None,
-    };
+    let playback = outcome
+        .as_ref()
+        .filter(|result| {
+            opts.plan_playback && result.verdict == Verdict::Sat && result.witness_error.is_none()
+        })
+        .map(|result| plan_playback(program, spec, &vc, result));
     let obligations = report_obligations(program, &vc, outcome);
-    let assumptions: Vec<_> = vc
-        .call_assumptions
+    let assumptions = report_assumptions(program, vc.call_assumptions);
+    (
+        SpecResult {
+            verdict,
+            error,
+            obligations,
+            conditional: !assumptions.is_empty(),
+            assumptions,
+            elapsed_ms: start.elapsed().as_millis(),
+            ..base
+        },
+        playback,
+    )
+}
+
+fn report_assumptions(
+    program: &Program,
+    sites: Vec<vcgen::CallAssumption>,
+) -> Vec<ReportedAssumption> {
+    sites
         .into_iter()
         .map(|site| ReportedAssumption {
             kind: site.kind.into(),
@@ -265,24 +343,11 @@ fn verify(
             predicate: site.predicate,
             location: site.origin.location(&program.files),
         })
-        .collect();
-    let elapsed_ms = start.elapsed().as_millis();
-    (
-        SpecResult {
-            verdict,
-            error,
-            obligations,
-            conditional: !assumptions.is_empty(),
-            assumptions,
-            elapsed_ms,
-            ..base
-        },
-        playback,
-    )
+        .collect()
 }
 
 fn solve(
-    scan: bool,
+    query_kind: QueryKind,
     vc: &VerificationConditions,
     spec: &Spec,
     timeout: Duration,
@@ -296,10 +361,9 @@ fn solve(
         },
     )?;
     let remaining = timeout.saturating_sub(start.elapsed());
-    Ok(if scan {
-        run_safety_scan(&mut query, spec.expect, remaining, names)
-    } else {
-        run_with_model(&query, spec.expect, remaining, names)
+    Ok(match query_kind {
+        QueryKind::Scan => run_safety_scan(&mut query, spec.expect, remaining, names),
+        QueryKind::Check => run_with_model(&query, spec.expect, remaining, names),
     })
 }
 
@@ -423,11 +487,7 @@ mod tests {
                 raw: b"invalid".to_vec(),
             };
             let err = input.load(false, Duration::ZERO).err().unwrap();
-            let base = SpecResult {
-                id: input.id(),
-                ..Default::default()
-            };
-            let row = error_row(base, "input", &err);
+            let row = error_row(unrun_row(input.id()), "input", &err);
             assert_eq!(row.verdict, "timeout");
             row
         });

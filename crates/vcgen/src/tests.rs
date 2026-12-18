@@ -129,3 +129,20 @@ fn later_assumption_cannot_hide_an_earlier_trap() {
     assert_eq!(term.op, TermOp::Implies);
     assert_eq!(term.args[0], vc.obligations[0].predicate);
 }
+
+#[test]
+fn unwind_jumping_past_return_is_rejected_as_falling_through() {
+    let mut wire = quotient_json();
+    wire["funcs"][1]["labels"] = 1.into();
+    wire["funcs"][1]["body"] = json!([
+        {"kind": "unwind", "stmt": 0, "body": [{"kind": "jump", "stmt": 1, "target": 0}]},
+        {"kind": "return", "stmt": 2, "vals": [{"kind": "const", "type": 0, "int": "1"}]},
+        {"kind": "label", "stmt": 3, "target": 0}
+    ]);
+    let program: Program = serde_json::from_value(wire).unwrap();
+    let err = generate(&program, &program.specs[0]).unwrap_err();
+    assert!(
+        matches!(err, VcError::InvalidIr(ref msg) if msg.contains("finished without returning")),
+        "{err}"
+    );
+}

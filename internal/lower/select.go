@@ -8,7 +8,6 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -36,11 +35,11 @@ type specSelection struct {
 	reserved    map[string]bool // All predicate symbols, including contract-local binders.
 }
 
-// Selection lists source declarations and their required initializers in execution order.
+// Selection owns the immutable reachability, specialization, constant-table,
+// and interface-world facts computed before IR emission.
 type Selection struct {
 	tables          map[types.Object]*ast.CompositeLit
-	opaqueError     *types.Named
-	mayWrap         bool
+	opaque          opaqueErrors
 	targets         map[types.Type]*types.Func
 	contexts        map[types.Object]*frontend.TypedPackage
 	root            *types.Func
@@ -463,16 +462,7 @@ func (ss *specSelector) visitLive(n ast.Node) ast.Visitor {
 			}
 		}
 		f, _ := calleeFunc(info, n.Fun)
-		if errorConstructor(f) {
-			if ss.sel.opaqueError == nil {
-				ss.sel.opaqueError = opaqueErrorType()
-				ss.pendingTypes = append(ss.pendingTypes, ss.sel.opaqueError)
-			}
-			if f.Name() == "Errorf" {
-				format := info.Types[n.Args[0]].Value
-				ss.sel.mayWrap = ss.sel.mayWrap || format == nil || mayWrapFormat(constant.StringVal(format))
-			}
-		}
+		ss.sel.opaque.observeCall(info, n, f)
 		if f != nil && len(ss.spec.Contracts) > 0 {
 			ss.markContract(f)
 		}
@@ -480,7 +470,7 @@ func (ss *specSelector) visitLive(n ast.Node) ast.Visitor {
 		obj := info.Uses[n]
 		if f, ok := obj.(*types.Func); ok && ss.sel.nodes[f] != nil && f.Type().(*types.Signature).TypeParams().Len() > 0 {
 			if inst, ok := info.Instances[n]; ok {
-				concrete, err := ss.specialize(f, inst)
+				concrete, err := ss.specialize(n.Pos(), f, inst)
 				if err != nil {
 					ss.err = err
 					return nil
@@ -729,33 +719,4 @@ func initDependencies(pkg *frontend.TypedPackage, nodes map[types.Object]ast.Nod
 		walk(init)
 	}
 	return byGlobal
-}
-
-// Match only directives with an unambiguous verb boundary. A malformed
-// directive can consume a different number of bytes before the next percent.
-var formatDirective = regexp.MustCompile(`^([-+# 0-9.*]|\[[0-9]+\])*[a-zA-Z]`)
-
-// Only consume a percent after ordered flags, width and precision. In
-// "%*+%w" the '+' is already a verb, so the next percent starts a new verb.
-var percentDirective = regexp.MustCompile(`^[-+# 0]*([0-9]+|\*)?(\.([0-9]+|\*)?)?%`)
-
-func mayWrapFormat(format string) bool {
-	for {
-		_, tail, ok := strings.Cut(format, "%")
-		if !ok {
-			return false
-		}
-		if percent := percentDirective.FindString(tail); percent != "" {
-			format = tail[len(percent):]
-			continue
-		}
-		directive := formatDirective.FindString(tail)
-		if directive == "" {
-			return strings.Contains(tail, "w")
-		}
-		if strings.HasSuffix(directive, "w") {
-			return true
-		}
-		format = tail[len(directive):]
-	}
 }

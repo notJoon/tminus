@@ -83,7 +83,7 @@ func (s *selector) constantTable(v *types.Var) *ast.CompositeLit {
 
 func (fb *funcBuilder) table(e *ast.IndexExpr) *ast.CompositeLit {
 	id, _ := e.X.(*ast.Ident)
-	return fb.l.tables[fb.l.pkg.Info.Uses[id]]
+	return fb.l.sel.tables[fb.l.pkg.Info.Uses[id]]
 }
 
 func (fb *funcBuilder) tableLookup(e *ast.IndexExpr, lit *ast.CompositeLit) ([]ir.Operand, error) {

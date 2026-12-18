@@ -95,10 +95,10 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 			if err != nil {
 				return err
 			}
-			if kind == "Assert" {
+			if kind == intrinsicAssert {
 				return fb.lowerAssert(s, arg)
 			}
-			if kind != "" {
+			if kind != intrinsicNone {
 				return fmt.Errorf("%s: %s requires a leading harness statement", fb.l.pos(s), kind)
 			}
 		}

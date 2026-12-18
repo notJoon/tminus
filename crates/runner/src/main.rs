@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 use std::{env, fs, io};
-use verify::{ProgramInput, VerificationMode, error_row};
+use verify::{ProgramInput, QueryKind, VerificationMode, WorkerOptions, error_row, unrun_row};
 
 #[derive(Parser)]
 #[command(
@@ -108,13 +108,6 @@ fn exit(result: io::Result<()>) -> ExitCode {
     }
 }
 
-fn named(id: String) -> SpecResult {
-    SpecResult {
-        id,
-        ..Default::default()
-    }
-}
-
 fn lower_output(
     path: &Path,
     flag: &str,
@@ -177,16 +170,38 @@ fn lower_output(
     ))
 }
 
+/// Owns the accumulated verification rows and enforces unique row/spec IDs
+/// so every saved JSON report satisfies `runner::report::indexed` on reload.
 #[derive(Default)]
 struct Report {
     rows: Vec<SpecResult>,
+    row_ids: HashSet<String>,
+    spec_ids: HashSet<String>,
     missing_lower: bool,
 }
 
 impl Report {
+    fn unique_row_id(&mut self, preferred: String) -> String {
+        if self.row_ids.insert(preferred.clone()) {
+            return preferred;
+        }
+        (2..)
+            .map(|n| format!("{preferred}#{n}"))
+            .find(|candidate| self.row_ids.insert(candidate.clone()))
+            .expect("unbounded duplicate suffix sequence")
+    }
+
+    fn push_unrun(&mut self, id: String, stage: &str, err: &io::Error, elapsed: Option<Duration>) {
+        let id = self.unique_row_id(id);
+        let row = error_row(unrun_row(id), stage, err);
+        self.rows.push(SpecResult {
+            elapsed_ms: elapsed.map_or(0, |d| d.as_millis()),
+            ..row
+        });
+    }
+
     fn input_error(&mut self, id: String, message: String) {
-        self.rows
-            .push(error_row(named(id), "input", &io::Error::other(message)));
+        self.push_unrun(id, "input", &io::Error::other(message), None);
     }
 
     fn lower_failure(&mut self, path: &Path, failure: io::Error) {
@@ -196,11 +211,49 @@ impl Report {
         } else {
             "input"
         };
-        self.rows.push(error_row(
-            named(path.display().to_string()),
-            stage,
-            &failure,
-        ));
+        self.push_unrun(path.display().to_string(), stage, &failure, None);
+    }
+
+    fn load_failure(&mut self, id: String, elapsed: Duration, err: &io::Error) {
+        self.push_unrun(id, "input", err, Some(elapsed));
+    }
+
+    fn register_spec(&mut self, path: &Path, id: &str) -> bool {
+        if self.spec_ids.insert(id.to_owned()) {
+            return true;
+        }
+        self.input_error(
+            id.to_owned(),
+            format!("{}: duplicate spec id {id}", path.display()),
+        );
+        false
+    }
+
+    fn push_verified(&mut self, row: SpecResult, baseline: &BTreeMap<String, SpecResult>) {
+        let ir_drift =
+            row.ir_hash
+                .as_ref()
+                .zip(baseline.get(&row.id))
+                .and_then(|(current, previous)| {
+                    previous
+                        .ir_hash
+                        .as_ref()
+                        .filter(|old| *old != current)
+                        .map(|old| IrDrift {
+                            previous_hash: old.clone(),
+                            previous_verdict: previous.verdict.clone(),
+                        })
+                });
+        let id = self.unique_row_id(row.id);
+        self.rows.push(SpecResult {
+            id,
+            ir_drift,
+            ..row
+        });
+    }
+
+    fn has_matched_spec(&self) -> bool {
+        !self.spec_ids.is_empty()
     }
 
     fn discover_inputs(
@@ -325,7 +378,9 @@ impl Report {
         for row in serde_json::Deserializer::from_slice(&stdout).into_iter::<LowerRow>() {
             let row = row.map_err(|e| e.to_string())?;
             if let Some(error) = row.error {
-                self.input_error(row.id, error);
+                if self.register_spec(path, &row.id) {
+                    self.input_error(row.id, error);
+                }
             } else if let Some(program) = row.program {
                 programs.push(ProgramInput::Lowered {
                     id: row.id,
@@ -518,13 +573,16 @@ fn main() -> ExitCode {
             millis,
             scan,
         }) => {
-            return exit(verify::worker(
-                index,
-                scan,
-                cli.playback,
-                cli.raw_model,
-                Duration::from_millis(millis),
-            ));
+            let opts = WorkerOptions {
+                query: if scan {
+                    QueryKind::Scan
+                } else {
+                    QueryKind::Check
+                },
+                plan_playback: cli.playback,
+                raw_model: cli.raw_model,
+            };
+            return exit(verify::worker(index, opts, Duration::from_millis(millis)));
         }
         Some(CommandMode::Test { patterns }) => report.discover_inputs(patterns, timeout),
         Some(CommandMode::Scan { package }) => vec![(package, timeout)],
@@ -540,7 +598,6 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let hash = cli.json.is_some() || cli.baseline.is_some();
-    let mut ids = HashSet::new();
     for (path, timeout) in inputs {
         let mode = if scan {
             LowerMode::Scan
@@ -557,10 +614,7 @@ fn main() -> ExitCode {
             let (raw, specs) = match input.load(hash, budget) {
                 Ok(program) => program,
                 Err(e) => {
-                    report.rows.push(SpecResult {
-                        elapsed_ms: started.elapsed().as_millis(),
-                        ..error_row(named(input.id()), "input", &e)
-                    });
+                    report.load_failure(input.id(), started.elapsed(), &e);
                     continue;
                 }
             };
@@ -577,30 +631,16 @@ fn main() -> ExitCode {
                 if cli.only.as_ref().is_some_and(|id| *id != spec.id) {
                     continue;
                 }
-                if !ids.insert(spec.id.clone()) {
-                    report.input_error(
-                        spec.id.clone(),
-                        format!("{}: duplicate spec id {}", path.display(), spec.id),
-                    );
+                if !report.register_spec(&path, &spec.id) {
                     continue;
                 }
-                let mut row = verification.verify(&raw, index, spec, remaining, cli.raw_model);
-                if let Some(current) = &row.ir_hash
-                    && let Some(previous) = baseline.get(&row.id)
-                    && let Some(old) = &previous.ir_hash
-                    && old != current
-                {
-                    row.ir_drift = Some(IrDrift {
-                        previous_hash: old.clone(),
-                        previous_verdict: previous.verdict.clone(),
-                    });
-                }
-                report.rows.push(row);
+                let row = verification.verify(&raw, index, spec, remaining, cli.raw_model);
+                report.push_verified(row, &baseline);
             }
         }
     }
     if let Some(id) = cli.only
-        && ids.is_empty()
+        && !report.has_matched_spec()
         && !report
             .rows
             .iter()
@@ -684,5 +724,37 @@ mod tests {
     fn formats_only_negative_integer_literals() {
         assert_eq!(model_value("(- 10)"), "-10");
         assert_eq!(model_value("(- (/ 1 2))"), "(- (/ 1 2))");
+    }
+
+    #[test]
+    fn report_keeps_row_ids_unique_across_duplicate_specs_and_errors() {
+        use super::{Path, Report, SpecResult, indexed};
+        use std::collections::BTreeMap;
+
+        let mut report = Report::default();
+        let pkg = Path::new("pkg");
+        assert!(report.register_spec(pkg, "VerifyDup"));
+        report.push_verified(
+            SpecResult {
+                id: "VerifyDup".into(),
+                expect: "unsat".into(),
+                verdict: "unsat".into(),
+                ..Default::default()
+            },
+            &BTreeMap::new(),
+        );
+        assert!(!report.register_spec(pkg, "VerifyDup"));
+        report.input_error("bad.json".into(), "first failure".into());
+        report.input_error("bad.json".into(), "second failure".into());
+
+        let path =
+            std::env::temp_dir().join(format!("tminus-unique-report-{}.json", std::process::id()));
+        std::fs::write(&path, serde_json::to_vec(&report.rows).unwrap()).unwrap();
+        let loaded = indexed(&path, |row: &SpecResult| &row.id);
+        std::fs::remove_file(path).unwrap();
+        let loaded = loaded.expect("all emitted report rows must have unique IDs");
+        assert_eq!(loaded.len(), 4);
+        assert!(loaded.contains_key("VerifyDup") && loaded.contains_key("VerifyDup#2"));
+        assert!(loaded.contains_key("bad.json") && loaded.contains_key("bad.json#2"));
     }
 }

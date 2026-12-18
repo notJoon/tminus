@@ -192,9 +192,9 @@ Adding an empty string preserves the other operand. Queries with symbolic concat
 
 **Slices.** Slices with scalar elements support symbolic lengths and capacities. A two-index reslice checks an explicit upper bound against capacity and defaults to the current length when omitted. In a predicate, `(select post_s 0)` reads the first element of the captured window. A named return captures the elements when the call returns. An observed field captures them at the corresponding snapshot. Indices outside the window yield the element type’s zero value. The predicate binding represents contents only, so nil and empty slices have the same binding.
 
-**Pointers.** A pointer binds to an integer object ID. Zero denotes nil, and equal nonzero IDs denote aliases. For zero-size pointees, Go code can compare a pointer with nil. Raw SMT predicates cannot bind its object ID because distinct allocations may compare equal. Each top-level pointer declaration allocates a distinct non-nil object with a symbolic pointee. Passing the same declaration twice passes the same pointer. Assignments can establish aliases later.
+**Pointers.** A pointer binds to an integer object ID. Zero denotes nil, and equal nonzero IDs denote aliases. For zero-size pointees, Go code can compare a pointer with nil; comparing two non-nil zero-size pointers is rejected because Go leaves their runtime addresses unspecified. Raw SMT predicates, call contracts, and whole-struct snapshots cannot observe a zero-size pointer’s object ID. Each top-level pointer declaration allocates a distinct non-nil object with a symbolic pointee. Passing the same declaration twice passes the same pointer. Assignments can establish aliases later.
 
-**Structs.** Scalar and array fields start symbolic, and pointer fields start nil. Whole-struct snapshots compare by value as integer arrays in field declaration and array-index order. Boolean leaves encode as 0 or 1. Structs with string fields require individual field observation.
+**Structs.** Scalar and array fields start symbolic, and pointer fields start nil. Whole-struct snapshots compare by value as integer arrays in field declaration and array-index order. Boolean leaves encode as 0 or 1. Structs with string fields or pointers to zero-size types require individual field observation.
 
 ## Outcomes
 
@@ -212,7 +212,7 @@ Panic arguments are evaluated in Go order. An explicit panic preserves completed
 
 ### Abstraction rules
 
-Imported calls other than modeled intrinsics, explicitly opaque calls, open interface dispatch, and recursive calls beyond the [configured depth](#verification-bounds) are abstracted. Each abstract call assumes normal return and an unchanged heap, including memory reachable through arguments. Symbolic pointer results and slice headers are unsupported at these boundaries.
+Imported calls other than modeled intrinsics (`math/bits` operations and nilness-only `errors.New` / `fmt.Errorf`), explicitly opaque calls, open interface dispatch, and recursive calls beyond the [configured depth](#verification-bounds) are abstracted. `errors.New` and `fmt.Errorf` evaluate their arguments and return a non-nil opaque error without closing an inferred `error` interface; calling `Error()` on an interface that may hold an opaque error, or asserting an `Unwrap()` interface when `fmt.Errorf` may wrap (`%w`), is rejected. Each abstract call assumes normal return and an unchanged heap, including memory reachable through arguments. Symbolic pointer results and slice headers are unsupported at these boundaries.
 
 ### Opaque calls
 
@@ -262,7 +262,7 @@ Each failing check includes its source or Case location and relevant values. Arr
 
 ### Go frontend
 
-Selected package variables and execution of selected package `init` functions are unsupported. By default, selection follows relevant init functions for referenced globals. With `skip_init: true`, selection skips those init dependencies. A referenced package variable can still cause lowering to fail. The mere presence of unrelated globals or init functions in a package does not reject every Case.
+Selected mutable package variables and execution of selected package `init` functions are unsupported; unexported package-level map literals with constant keys that are never reassigned or mutated are folded as read-only lookup tables, and concrete calls to generic functions with source bodies are specialized per instantiation. By default, selection follows relevant init functions for referenced globals. With `skip_init: true`, selection skips those init dependencies. A referenced non-table package variable causes lowering to fail. The mere presence of unrelated globals or init functions in a package does not reject every Case.
 
 String ordering, indexing, slicing, and iteration are unsupported. The frontend rejects opaque panic formatting for aggregates, interfaces, and arguments that may invoke user methods. It rejects evaluation orders it cannot preserve across calls, receivers, and assignments with interfering reads and writes.
 

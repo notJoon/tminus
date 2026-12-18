@@ -17,7 +17,7 @@ type specialization struct {
 
 // Recheck the body with concrete type names so local inference, operations and
 // nested generic calls use the same type information as ordinary functions.
-func (s *selector) specialize(f *types.Func, inst types.Instance) (*types.Func, error) {
+func (s *selector) specialize(callPos token.Pos, f *types.Func, inst types.Instance) (*types.Func, error) {
 	args := inst.TypeArgs
 outer:
 	for _, prev := range s.instances[f] {
@@ -30,7 +30,7 @@ outer:
 	}
 	decl := s.sel.nodes[f].(*ast.FuncDecl)
 	if decl.Body == nil {
-		return nil, fmt.Errorf("generic function %s has no body", f)
+		return nil, fmt.Errorf("%s: generic function %s has no body", s.pkg.Fset.PositionFor(callPos, false), f)
 	}
 	scopePkg := types.NewPackage(f.Pkg().Path(), f.Pkg().Name())
 	scope := scopePkg.Scope()
@@ -39,7 +39,7 @@ outer:
 		t := args.At(i)
 		name := f.Type().(*types.Signature).TypeParams().At(i).Obj().Name()
 		scope.Insert(types.NewTypeName(token.NoPos, scopePkg, name, t))
-		names[i] = types.TypeString(t, types.RelativeTo(f.Pkg()))
+		names[i] = typeArgLabel(s.pkg.Fset, f.Pkg(), t)
 	}
 	for _, file := range s.pkg.Files {
 		if file.Pos() <= f.Pos() && f.Pos() < file.End() {
@@ -99,4 +99,38 @@ func copyEntry[K comparable, V any](dst, src map[K]V, key K) {
 	if value, ok := src[key]; ok {
 		dst[key] = value
 	}
+}
+
+// typeArgLabel produces a deterministic specialization label. Function-local
+// named types include their declaration position so distinct local declarations
+// sharing an identifier cannot collide in Decls ordering.
+func typeArgLabel(fset *token.FileSet, pkg *types.Package, t types.Type) string {
+	base := types.TypeString(t, types.RelativeTo(pkg))
+	if pos := localNamedPos(t); pos.IsValid() {
+		loc := fset.PositionFor(pos, false)
+		return fmt.Sprintf("%s@%s:%d:%d", base, loc.Filename, loc.Line, loc.Column)
+	}
+	return base
+}
+
+func localNamedPos(t types.Type) token.Pos {
+	switch u := types.Unalias(t).(type) {
+	case *types.Named:
+		obj := u.Obj()
+		if obj.Pkg() != nil && obj.Parent() != nil && obj.Parent() != obj.Pkg().Scope() {
+			return obj.Pos()
+		}
+		for i := range u.TypeArgs().Len() {
+			if p := localNamedPos(u.TypeArgs().At(i)); p.IsValid() {
+				return p
+			}
+		}
+	case *types.Pointer:
+		return localNamedPos(u.Elem())
+	case *types.Slice:
+		return localNamedPos(u.Elem())
+	case *types.Array:
+		return localNamedPos(u.Elem())
+	}
+	return token.NoPos
 }
