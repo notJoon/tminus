@@ -2,7 +2,7 @@
 
 use num_bigint::BigInt;
 use tminus_ir::ir::Op;
-use tminus_ir::term::{Term, TermId, TermOp, TermTable, Ty, int_range};
+use tminus_ir::term::{Term, TermId, TermOp, TermTable, Ty, int_range, is_string_literal_hex};
 
 use crate::VcError;
 
@@ -140,11 +140,7 @@ impl Terms {
     }
 
     pub fn string_literal(&mut self, hex: &str) -> Result<TermId, VcError> {
-        if !hex.len().is_multiple_of(2)
-            || !hex
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
+        if !is_string_literal_hex(hex) {
             return invalid_ir!("string literal requires lowercase hex bytes");
         }
         Ok(self.intern(TermOp::StringLiteral(hex.into()), Ty::Str, []))

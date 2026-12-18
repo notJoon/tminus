@@ -1321,6 +1321,9 @@ fn string_abstractions_and_contract_literals() {
     let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
     assert_eq!(row("Symbolic_concat")["conditional"], false);
     assert_eq!(row("Symbolic_concat")["verdict"], "unsat");
+    let model = &row("Symbolic_concat_wrong")["obligations"][0]["model"];
+    assert_eq!(model["pre_s"], "\"a\"");
+    assert_eq!(model["post_v"], "\"ab\"");
     let bounded = row("Bounded_concat");
     assert_eq!(bounded["conditional"], true);
     assert_eq!(bounded["assumptions"][0]["target"], "$str_concat");

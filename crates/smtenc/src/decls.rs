@@ -1,6 +1,7 @@
 //! SMT-LIB2 symbol generation, declarations, string literal axioms, and body rendering.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt::Write;
 
 use tminus_ir::VerificationConditions;
 use tminus_ir::term::{TermId, TermOp, Ty};
@@ -141,50 +142,58 @@ impl SmtDecls {
             .push(format!("(define-fun {name} () {sort} {expr})"));
     }
 
-    fn render_literal_axioms(&self) -> Vec<String> {
+    fn write_literal_axioms(&self, body: &mut String) {
         if self.byte_sequences {
-            return self
-                .literals
-                .iter()
-                .map(|lit| format!("(assert (= {} {}))", lit.name, format_byte_seq(&lit.hex)))
-                .collect();
+            for lit in &self.literals {
+                write!(body, "(assert (= {} ", lit.name).unwrap();
+                write_byte_seq(body, &lit.hex);
+                body.push_str("))\n");
+            }
+        } else if self.literals.len() > 1 {
+            body.push_str("(assert (distinct");
+            for lit in &self.literals {
+                body.push(' ');
+                body.push_str(&lit.name);
+            }
+            body.push_str("))\n");
         }
-        if self.literals.len() <= 1 {
-            return vec![];
-        }
-        let names: Vec<_> = self.literals.iter().map(|lit| lit.name.as_str()).collect();
-        vec![format!("(assert (distinct {}))", names.join(" "))]
     }
 
-    fn render_len_axioms(
+    fn write_len_axioms(
         &self,
+        body: &mut String,
         vc: &VerificationConditions,
         memo: &[Option<String>],
-    ) -> Vec<String> {
+    ) {
         if !self.functions.contains_key(STRING_LEN) {
-            return vec![];
+            return;
         }
-        let lit_lens = self.literals.iter().map(|lit| {
-            format!(
+        for lit in &self.literals {
+            writeln!(
+                body,
                 "(assert (= ({STRING_LEN} {}) {}))",
                 lit.name,
                 lit.hex.len() / 2
             )
-        });
+            .unwrap();
+        }
         // A model may otherwise assign the default length zero to an unmeasured input.
         let Some(empty) = self.literals.iter().find(|lit| lit.hex.is_empty()) else {
-            return lit_lens.collect();
+            return;
         };
-        let non_empty_vars = vc.terms.iter().zip(memo).filter_map(|((_, term), name)| {
-            let name = name.as_deref()?;
-            (term.ty == Ty::Str && matches!(term.op, TermOp::Var(_))).then(|| {
-                format!(
+        for ((_, term), name) in vc.terms.iter().zip(memo) {
+            if term.ty == Ty::Str
+                && matches!(term.op, TermOp::Var(_))
+                && let Some(name) = name
+            {
+                writeln!(
+                    body,
                     "(assert (or (= {name} {}) (> ({STRING_LEN} {name}) 0)))",
                     empty.name
                 )
-            })
-        });
-        lit_lens.chain(non_empty_vars).collect()
+                .unwrap();
+            }
+        }
     }
 
     pub(crate) fn render_body(
@@ -194,34 +203,25 @@ impl SmtDecls {
         assumption_lines: &[String],
         probe_lines: &[String],
     ) -> String {
-        let sorts = self.sorts.iter().map(|sort| {
+        let mut body = String::new();
+        for sort in &self.sorts {
             if sort == "Str" && self.byte_sequences {
-                return "(define-sort Str () (Seq (_ BitVec 8)))".into();
+                body.push_str("(define-sort Str () (Seq (_ BitVec 8)))\n");
+            } else {
+                writeln!(body, "(declare-sort {sort} 0)").unwrap();
             }
-            format!("(declare-sort {sort} 0)")
-        });
-
-        // xxx: i'm not sure is this the best implementation.
-
-        let decls = self
-            .decls
-            .iter()
-            .chain(&vc.smt_defs)
-            .chain(&self.defs)
-            .cloned();
-        let lines: Vec<String> = sorts
-            .chain(decls)
-            .chain(self.render_literal_axioms())
-            .chain(self.render_len_axioms(vc, memo))
-            .chain(assumption_lines.iter().cloned())
-            .chain(probe_lines.iter().cloned())
-            .collect();
-
-        if lines.is_empty() {
-            return String::new();
         }
-
-        format!("{}\n", lines.join("\n"))
+        for line in self.decls.iter().chain(&vc.smt_defs).chain(&self.defs) {
+            body.push_str(line);
+            body.push('\n');
+        }
+        self.write_literal_axioms(&mut body);
+        self.write_len_axioms(&mut body, vc, memo);
+        for line in assumption_lines.iter().chain(probe_lines) {
+            body.push_str(line);
+            body.push('\n');
+        }
+        body
     }
 }
 
@@ -245,15 +245,16 @@ pub(crate) fn is_valid_smt_ident(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"~!@$%^&*_-+=<>.?/".contains(&b))
 }
 
-fn format_byte_seq(hex: &str) -> String {
+fn write_byte_seq(body: &mut String, hex: &str) {
     if hex.is_empty() {
-        return "(as seq.empty Str)".into();
+        body.push_str("(as seq.empty Str)");
+        return;
     }
-    let units: Vec<_> = (0..hex.len())
-        .step_by(2)
-        .map(|i| format!("(seq.unit #x{})", &hex[i..i + 2]))
-        .collect();
-    format!("(seq.++ (as seq.empty Str) {})", units.join(" "))
+    body.push_str("(seq.++ (as seq.empty Str)");
+    for i in (0..hex.len()).step_by(2) {
+        write!(body, " (seq.unit #x{})", &hex[i..i + 2]).unwrap();
+    }
+    body.push(')');
 }
 
 fn reserved_tokens(text: &str) -> impl Iterator<Item = String> + '_ {

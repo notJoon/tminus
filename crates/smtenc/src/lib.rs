@@ -26,7 +26,7 @@
 //! };
 //!
 //! let query = encode(&vc, EncoderConfig::default()).unwrap();
-//! assert_eq!(query.logic, "ALL");
+//! assert_eq!(query.logic(), Some("ALL"));
 //! assert!(query.witnesses.is_empty());
 //! ```
 
@@ -42,6 +42,7 @@ use tminus_ir::{AssumptionId, ObligationId, RawId};
 
 pub use decls::STRING_LEN;
 pub use encode::encode;
+pub use witness::violation_goal;
 
 /// Configuration controlling how [`encode`] filters obligations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +80,7 @@ impl fmt::Display for ProbeId {
 pub struct StringLiteral {
     /// Declared SMT-LIB2 constant name (e.g. `$lit_3`).
     pub name: String,
-    /// Even-length lowercase/uppercase hex encoding of the Go string bytes.
+    /// Even-length lowercase hex encoding of the Go string bytes.
     pub hex: String,
 }
 
@@ -115,6 +116,11 @@ pub struct SmtQuery {
 }
 
 impl SmtQuery {
+    /// Returns the SMT-LIB2 logic name, or `None` if the name is empty.
+    pub fn logic(&self) -> Option<&str> {
+        (!self.logic.is_empty()).then_some(self.logic.as_str())
+    }
+
     /// Looks up the SMT-LIB2 probe symbol name for `id`.
     pub fn probe(&self, id: ProbeId) -> Option<&str> {
         self.probes.get(id.index()).map(String::as_str)
@@ -125,7 +131,7 @@ impl SmtQuery {
     pub fn filter_witnesses(mut self, keep: impl FnMut(&Witness) -> bool) -> Option<Self> {
         self.witnesses.retain(keep);
         (!self.witnesses.is_empty()).then(|| {
-            self.goal = witness::violation_goal(&self.witnesses, &self.probes);
+            self.goal = violation_goal(self.witnesses.iter(), &self.probes);
             self
         })
     }

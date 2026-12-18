@@ -490,6 +490,13 @@ fn nested_symbolic_bit_ops_stay_in_bitvectors() {
 }
 
 #[test]
+fn empty_query_logic_is_unspecified() {
+    let mut query = TestVc::new().encode().unwrap();
+    query.logic.clear();
+    assert_eq!(query.logic(), None);
+}
+
+#[test]
 fn filter_witnesses_updates_goal_and_probe_lookup() {
     let mut t = TestVc::new();
     let x = t.var("x", I64);
@@ -511,7 +518,7 @@ fn filter_witnesses_updates_goal_and_probe_lookup() {
 
 #[test]
 fn malformed_string_literal_hex_and_bv_arity_return_invalid_vc() {
-    for bad_hex in ["abc", "zz"] {
+    for bad_hex in ["abc", "zz", "6A"] {
         let mut t = TestVc::new();
         let s = t.term(TermOp::StringLiteral(bad_hex.into()), Ty::Str, []);
         t.post_eq(s, s);
@@ -523,4 +530,32 @@ fn malformed_string_literal_hex_and_bv_arity_return_invalid_vc() {
     let bad = t.term(TermOp::BitXor, I64, [x]);
     t.post_eq(bad, x);
     assert!(matches!(t.encode(), Err(EncodeError::InvalidVc(_))));
+}
+
+#[test]
+fn string_literals_require_a_string_type_and_no_arguments() {
+    for (ty, args) in [(Ty::Bool, vec![]), (Ty::Str, vec![TermId(0)])] {
+        let mut t = TestVc::new();
+        let s = t.term(TermOp::StringLiteral("6a".into()), ty, args);
+        t.post_eq(s, s);
+        assert!(matches!(t.encode(), Err(EncodeError::InvalidVc(_))));
+    }
+}
+
+#[test]
+fn concat_renders_empty_and_binary_string_literals_in_byte_order() {
+    let mut t = TestVc::new();
+    let empty = t.term(TermOp::StringLiteral("".into()), Ty::Str, []);
+    let bytes = t.term(TermOp::StringLiteral("006aff".into()), Ty::Str, []);
+    let concat = t.term(TermOp::StringConcat, Ty::Str, [empty, bytes]);
+    t.post_eq(concat, bytes);
+    let q = t.encode().unwrap();
+    assert!(q.body.contains(&format!(
+        "(assert (= $lit_{} (as seq.empty Str)))\n",
+        empty.0
+    )));
+    assert!(q.body.contains(&format!(
+        "(assert (= $lit_{} (seq.++ (as seq.empty Str) (seq.unit #x00) (seq.unit #x6a) (seq.unit #xff))))\n",
+        bytes.0
+    )));
 }

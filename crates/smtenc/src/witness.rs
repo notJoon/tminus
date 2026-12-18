@@ -266,7 +266,7 @@ impl TermEncoder<'_> {
             })
             .collect::<Result<_, _>>()?;
         let (probes, probe_lines) = probes.emit(&mut self.names);
-        let goal = violation_goal(&witnesses, &probes);
+        let goal = violation_goal(witnesses.iter(), &probes);
         Ok(BuiltWitnesses {
             witnesses,
             probes,
@@ -276,9 +276,13 @@ impl TermEncoder<'_> {
     }
 }
 
-pub(crate) fn violation_goal(witnesses: &[Witness], probes: &[String]) -> String {
+/// Builds the assertion that at least one selected witness fails.
+/// Each witness must reference a holds probe in `probes`.
+pub fn violation_goal<'a>(
+    witnesses: impl Iterator<Item = &'a Witness>,
+    probes: &[String],
+) -> String {
     let holds: Vec<_> = witnesses
-        .iter()
         .map(|w| probes[w.holds.index()].as_str())
         .collect();
     format!("(assert (not {}))\n", nary("and", "true", &holds))

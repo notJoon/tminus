@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use tminus_ir::ir::{BindRole, TypeId};
-use tminus_ir::term::{Term, TermId, TermOp, Ty};
+use tminus_ir::term::{Term, TermId, TermOp, Ty, is_string_literal_hex};
 use tminus_ir::{AssumptionId, ObligationId, ObligationKind, RawId, VerificationConditions};
 
 use crate::arith::{BvCache, encode_int_literal, wrap_for_type};
@@ -228,7 +228,13 @@ impl<'a> TermEncoder<'a> {
         let term = self.term_at(id)?;
         let expr = match &term.op {
             TermOp::StringLiteral(hex) => {
-                if hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                if term.ty != Ty::Str || !term.args.is_empty() {
+                    return invalid_vc!(
+                        "term {}: expected a nullary string literal of type Str",
+                        id.0
+                    );
+                }
+                if !is_string_literal_hex(hex) {
                     return invalid_vc!("term {}: invalid hex string literal {hex:?}", id.0);
                 }
                 let name = self.names.fresh(format!("$lit_{}", id.0));

@@ -7,7 +7,7 @@ mod script;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use smtenc::{EncoderConfig, SmtQuery};
+use smtenc::{EncoderConfig, SmtQuery, Witness, violation_goal};
 use tminus_ir::ir::{Expect, Program};
 use tminus_ir::{AssumptionId, ObligationId};
 
@@ -28,11 +28,13 @@ pub enum Verdict {
     Error(String),
 }
 
+type Models = BTreeMap<ObligationId, BTreeMap<String, String>>;
+
 /// Result of one query, collected in spec input order.
 #[derive(Debug)]
 pub struct SolverOutcome {
     pub spec: String,
-    pub models: BTreeMap<ObligationId, BTreeMap<String, String>>,
+    pub models: Models,
     pub verdict: Verdict,
     pub witness_error: Option<String>,
     pub solver_note: Option<String>,
@@ -55,44 +57,26 @@ pub fn run_with_model(
     timeout: Duration,
     program: Option<&Program>,
 ) -> SolverOutcome {
-    let mut result = solve_with_model(query, expected, timeout, program);
-    if result.verdict == Verdict::Unsat && !query.assumptions.is_empty() {
-        let start = Instant::now();
-        result.verdict = match check_body(
-            logic(query),
+    let start = Instant::now();
+    let (verdict, models) =
+        solve_goal(query, &query.goal, query.witnesses.iter(), timeout, program);
+    let verdict = if verdict == Verdict::Unsat && !query.assumptions.is_empty() {
+        match check_body(
+            query.logic(),
             &query.body,
-            timeout.saturating_sub(result.elapsed),
+            timeout.saturating_sub(start.elapsed()),
         ) {
             Verdict::Sat => Verdict::Unsat,
             Verdict::Unsat => Verdict::Vacuous,
             other => other,
-        };
-        result.elapsed += start.elapsed();
-    }
-    result
-}
-
-fn solve_with_model(
-    query: &SmtQuery,
-    expected: Expect,
-    timeout: Duration,
-    program: Option<&Program>,
-) -> SolverOutcome {
-    let start = Instant::now();
-    let mut models = BTreeMap::new();
-    let mut witness_error = None;
-    let full = format!("{}\n{}", query.body, query.goal);
-    let verdict = backend::solve(logic(query), &full, timeout, |solver| {
-        match solver
-            .get_model()
-            .ok_or_else(|| format!("spec {}: Z3 returned sat without a model", query.spec))
-            .and_then(|model| model::extract_witnesses(query, &model, program))
-        {
-            Ok(complete) => models = complete,
-            Err(reason) => witness_error = Some(reason),
         }
-    });
-
+    } else {
+        verdict
+    };
+    let (models, witness_error) = match models {
+        Ok(models) => (models, None),
+        Err(err) => (Models::new(), Some(err)),
+    };
     SolverOutcome {
         models,
         witness_error,
@@ -108,10 +92,27 @@ fn solve_with_model(
     }
 }
 
+fn solve_goal<'a>(
+    query: &SmtQuery,
+    goal: &str,
+    witnesses: impl Iterator<Item = &'a Witness> + Send + Sync,
+    timeout: Duration,
+    program: Option<&Program>,
+) -> (Verdict, Result<Models, String>) {
+    let full = format!("{}\n{goal}", query.body);
+    let mut models = Ok(Models::new());
+    let verdict = backend::solve(query.logic(), &full, timeout, |solver| {
+        models = solver
+            .get_model()
+            .ok_or_else(|| format!("spec {}: Z3 returned sat without a model", query.spec))
+            .and_then(|model| model::extract_witnesses(query, witnesses, &model, program));
+    });
+    (verdict, models)
+}
+
 /// Searches for counterexamples across obligations within one time budget.
-/// Follow-up searches narrow a derived query via [`SmtQuery::filter_witnesses`] without mutating
-/// `query`. The outcome lists the original obligations and retains models found before a
-/// follow-up timeout or solver failure.
+/// Follow-ups use the original premises and select witnesses without a counterexample.
+/// The outcome retains models found before a follow-up timeout or solver failure.
 pub fn run_safety_scan(
     query: &SmtQuery,
     expected: Expect,
@@ -125,31 +126,33 @@ pub fn run_safety_scan(
         return result;
     }
     // A counterexample proved the premises satisfiable, so follow-ups skip the vacuity recheck.
-    let mut current = query.clone();
     let unchecked = loop {
-        let Some(next_query) =
-            current.filter_witnesses(|w| !result.models.contains_key(&w.obligation))
-        else {
+        let pending = query
+            .witnesses
+            .iter()
+            .filter(|w| !result.models.contains_key(&w.obligation));
+        let count = pending.clone().count();
+        if count == 0 {
             break None;
-        };
-        current = next_query;
+        }
         let remaining = timeout.saturating_sub(start.elapsed());
         if remaining.is_zero() {
-            break Some((current.witnesses.len(), "timeout".to_owned()));
+            break Some((count, "timeout".to_owned()));
         }
-        let next = solve_with_model(&current, expected, remaining, program);
-        break match next.verdict {
+        let goal = violation_goal(pending.clone(), &query.probes);
+        let (verdict, models) = solve_goal(query, &goal, pending, remaining, program);
+        break match verdict {
             Verdict::Unsat => None,
-            Verdict::Sat if next.witness_error.is_none() => {
-                result.models.extend(next.models);
-                continue;
-            }
-            Verdict::Sat => next.witness_error.map(|r| (current.witnesses.len(), r)),
-            Verdict::Timeout => Some((current.witnesses.len(), "timeout".to_owned())),
-            Verdict::Unknown(reason) => {
-                Some((current.witnesses.len(), format!("unknown ({reason})")))
-            }
-            Verdict::Error(reason) => Some((current.witnesses.len(), reason)),
+            Verdict::Sat => match models {
+                Ok(models) => {
+                    result.models.extend(models);
+                    continue;
+                }
+                Err(reason) => Some((count, reason)),
+            },
+            Verdict::Timeout => Some((count, "timeout".to_owned())),
+            Verdict::Unknown(reason) => Some((count, format!("unknown ({reason})"))),
+            Verdict::Error(reason) => Some((count, reason)),
             Verdict::Vacuous => unreachable!("follow-up skips the premise recheck"),
         };
     };
@@ -158,10 +161,6 @@ pub fn run_safety_scan(
     }
     result.elapsed = start.elapsed();
     result
-}
-
-fn logic(query: &SmtQuery) -> Option<&str> {
-    Some(query.logic.as_str()).filter(|l| !l.is_empty())
 }
 
 #[cfg(test)]
