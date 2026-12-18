@@ -202,23 +202,25 @@ func (s *selector) indexPackage() {
 					s.initFuncs = append(s.initFuncs, obj)
 				}
 			case *ast.GenDecl:
+				// Implicitly repeated const specs inherit the previous value list.
+				var constValues []ast.Expr
 				for _, spec := range d.Specs {
 					switch sp := spec.(type) {
 					case *ast.TypeSpec:
 						s.sel.nodes[info.Defs[sp.Name]] = sp
 					case *ast.ValueSpec:
-						var constValues []ast.Expr
-						if d.Tok == token.CONST && len(sp.Values) > 0 {
-							constValues = sp.Values
-						}
-						for i, name := range sp.Names {
-							if d.Tok == token.CONST && i < len(constValues) {
+						switch d.Tok {
+						case token.CONST:
+							if len(sp.Values) > 0 {
+								constValues = sp.Values
+							}
+							for i, name := range sp.Names {
 								s.sel.nodes[info.Defs[name]] = constValues[i]
-							} else if sp.Type != nil {
-								// Untyped vars get their RHS via InitOrder.
+							}
+						case token.VAR:
+							// Untyped vars get their RHS via InitOrder.
+							for _, name := range sp.Names {
 								s.sel.nodes[info.Defs[name]] = sp.Type
-							} else {
-								s.sel.nodes[info.Defs[name]] = nil
 							}
 						}
 					}
