@@ -64,6 +64,21 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
         for (name, hex) in &enc.literals {
             writeln!(body, "(assert (= ({STRING_LEN} {name}) {}))", hex.len() / 2).unwrap();
         }
+        // A model may otherwise assign the default length zero to an unmeasured input.
+        if let Some((empty, _)) = enc.literals.iter().find(|(_, hex)| hex.is_empty()) {
+            for (term, name) in vc.terms.iter().zip(&enc.memo) {
+                if term.ty == Ty::Str
+                    && matches!(term.op, TermOp::Var(_))
+                    && let Some(name) = name
+                {
+                    writeln!(
+                        body,
+                        "(assert (or (= {name} {empty}) (> ({STRING_LEN} {name}) 0)))"
+                    )
+                    .unwrap();
+                }
+            }
+        }
     }
     body.push_str(&assertions);
 

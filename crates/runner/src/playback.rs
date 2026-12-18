@@ -4,6 +4,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 use vcgen::ir::{LocalDecl, Program, Spec, TrapKind, Type};
 use vcgen::{Obligation, ObligationKind};
 
@@ -23,6 +24,7 @@ impl Drop for TempFileGuard {
 }
 
 /// Everything native replay needs after the solver and IR have been released.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Replay {
     call: String,
     panic_site: Option<(PathBuf, u32)>,
@@ -56,7 +58,7 @@ impl Replay {
         })
     }
 
-    fn run(&self, pkg_dir: &Path) -> PlaybackResult {
+    fn run(&self, pkg_dir: &Path, timeout: Duration) -> PlaybackResult {
         let Some(pkg_name) = detect_package_name(pkg_dir) else {
             return PlaybackResult {
                 status: "error".into(),
@@ -66,7 +68,7 @@ impl Replay {
                 ),
             };
         };
-        match run_test(pkg_dir, &pkg_name, &self.call) {
+        match run_test(pkg_dir, &pkg_name, &self.call, timeout) {
             Ok(output) => {
                 let combined = format!(
                     "{}\n{}",
@@ -75,6 +77,10 @@ impl Replay {
                 );
                 self.classify(output.status.success(), &combined)
             }
+            Err(err) if err.kind() == io::ErrorKind::TimedOut => PlaybackResult {
+                status: "timeout".into(),
+                detail: "playback timed out".into(),
+            },
             Err(err) => PlaybackResult {
                 status: "error".into(),
                 detail: format!("run playback test: {err}"),
@@ -123,9 +129,13 @@ impl Replay {
     }
 }
 
-pub fn run_playback(pkg_dir: &Path, plan: Result<Replay, String>) -> PlaybackResult {
+pub fn run_playback(
+    pkg_dir: &Path,
+    plan: Result<Replay, String>,
+    timeout: Duration,
+) -> PlaybackResult {
     match plan {
-        Ok(replay) => replay.run(pkg_dir),
+        Ok(replay) => replay.run(pkg_dir, timeout),
         Err(detail) => PlaybackResult {
             status: "skipped".into(),
             detail,
@@ -133,7 +143,12 @@ pub fn run_playback(pkg_dir: &Path, plan: Result<Replay, String>) -> PlaybackRes
     }
 }
 
-fn run_test(pkg_dir: &Path, pkg_name: &str, call: &str) -> io::Result<std::process::Output> {
+fn run_test(
+    pkg_dir: &Path,
+    pkg_name: &str,
+    call: &str,
+    timeout: Duration,
+) -> io::Result<std::process::Output> {
     // An overlay keeps concurrent go test commands from seeing each other's generated files.
     let pkg_dir = pkg_dir.canonicalize()?;
     let mut index = 0;
@@ -153,12 +168,15 @@ fn run_test(pkg_dir: &Path, pkg_name: &str, call: &str) -> io::Result<std::proce
         TempFileGuard::create(pkg_dir.join(format!("_tminus_playback_{id}.json")))?;
     let test = format!("z_tminus_playback_{id}_test.go");
     serde_json::to_writer(config, &serde_json::json!({"Replace": {test: source.0}}))?;
-    Command::new("go")
-        .current_dir(pkg_dir)
-        .args(["test", "-overlay"])
-        .arg(&overlay.0)
-        .args(["-count=1", "-run", &format!("^{name}$"), "."])
-        .output()
+    crate::process::output(
+        Command::new("go")
+            .current_dir(pkg_dir)
+            .args(["test", "-overlay"])
+            .arg(&overlay.0)
+            .args(["-count=1", "-run", &format!("^{name}$"), "."]),
+        &[],
+        timeout,
+    )
 }
 
 fn test_source(pkg_name: &str, name: &str, call: &str) -> String {

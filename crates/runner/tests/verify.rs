@@ -836,6 +836,18 @@ fn go_harness_verdicts_and_witnesses() {
     ] {
         assert!(report.contains(expected), "{report}");
     }
+    for (package, spec) in [
+        ("internal/ir", "VerifyRootFieldChain"),
+        ("internal/ir", "VerifyIntTypeEquality"),
+        ("internal/frontend", "VerifyCasesPresentTransition"),
+    ] {
+        let check = run(&[package, "--only", spec]);
+        assert!(
+            check.status.success(),
+            "{}",
+            String::from_utf8_lossy(&check.stdout)
+        );
+    }
     let diagnostics = run(&["testdata/quotient/testdata/diagnostics"]);
     assert_eq!(diagnostics.status.code(), Some(1));
     let report = String::from_utf8(diagnostics.stdout).unwrap();
@@ -1068,6 +1080,10 @@ func VerifyLength(s, t string) {
     tm.Expect("sat")
     tm.Assert(len(s) != 3 || len(t) != 3 || s == t || s == "aaa" || t == "aaa")
 }
+func VerifyMixedLength(a, b string) {
+    tm.Expect("sat")
+    tm.Assert(len(a) != 3 || b == "")
+}
 func VerifyHuge(s string) {
     tm.Expect("sat")
     tm.Assert(len(s) != 1000000000)
@@ -1112,7 +1128,12 @@ func VerifyLoop() {
     for (status, rows) in reports {
         assert!(status.success(), "{rows:?}");
         let playback = |id: &str| &rows.iter().find(|r| r["id"] == id).unwrap()["playback"];
-        for id in ["VerifyInput", "VerifyLength", "VerifyHelper"] {
+        for id in [
+            "VerifyInput",
+            "VerifyLength",
+            "VerifyMixedLength",
+            "VerifyHelper",
+        ] {
             assert_eq!(playback(id)["status"], "reproduced", "{}", playback(id));
         }
         assert_eq!(playback("VerifyLoop")["status"], "skipped");
@@ -1156,4 +1177,33 @@ fn contract_literals_require_lowercase_hex_bytes() {
         let error = vcgen::generate(&program, &program.specs[index]).unwrap_err();
         assert!(error.to_string().contains("lowercase hex bytes"));
     }
+}
+
+#[test]
+fn timeout_stops_vc_generation_and_continues_with_the_next_spec() {
+    let mut wire: serde_json::Value = serde_json::from_str(QUOTIENT_GOLDEN).unwrap();
+    let harness = wire["specs"][0]["harness"].as_u64().unwrap() as usize;
+    wire["specs"][0]["loop_fuel"] = u32::MAX.into();
+    wire["funcs"][harness]["body"] = serde_json::json!([{
+        "kind": "loop", "stmt": 0, "head": [], "body": [], "post": [],
+        "cond": {"kind": "const", "type": 1, "bool": true}
+    }]);
+    let dir = std::env::temp_dir();
+    let input = dir.join(format!("tminus-slow-{}.json", std::process::id()));
+    let report = input.with_extension("report.json");
+    fs::write(&input, wire.to_string()).unwrap();
+    let start = std::time::Instant::now();
+    let output = Command::new(env!("CARGO_BIN_EXE_tminus"))
+        .args(["--timeout", "1", "--json"])
+        .arg(&report)
+        .arg(&input)
+        .output()
+        .unwrap();
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    fs::remove_file(input).unwrap();
+    fs::remove_file(report).unwrap();
+    assert!(start.elapsed().as_secs() < 10);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(rows[0]["verdict"], "timeout", "{rows:?}");
+    assert_eq!(rows[1]["verdict"], "sat");
 }

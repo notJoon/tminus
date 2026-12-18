@@ -411,6 +411,15 @@ func (ss *specSelector) visitLive(n ast.Node) ast.Visitor {
 	switch n := n.(type) {
 	case *ast.StructType:
 		return nil
+	case *ast.BinaryExpr:
+		if n.Op == token.EQL || n.Op == token.NEQ {
+			ss.sel.fields.whole(info.TypeOf(n.X))
+			ss.sel.fields.whole(info.TypeOf(n.Y))
+		}
+	case *ast.SwitchStmt:
+		if n.Tag != nil {
+			ss.sel.fields.whole(info.TypeOf(n.Tag))
+		}
 	case *ast.IfStmt:
 		if v := info.Types[n.Cond].Value; v != nil {
 			ss.inspect(n.Init)

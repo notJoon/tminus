@@ -81,7 +81,7 @@ func VerifyCasesPresentTransition(initial casesPresent) {
 	seen := initial
 	firstOK := markCasesPresent(&seen)
 	secondOK := markCasesPresent(&seen)
-	tm.Assert(seen == true)
+	tm.Assert(bool(seen))
 	tm.Assert(firstOK == (initial == false))
 	tm.Assert(!secondOK)
 }

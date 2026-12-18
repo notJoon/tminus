@@ -266,3 +266,27 @@ func TestInterfaceConvertSubset(t *testing.T) {
 		}
 	}
 }
+
+func TestResultLoopExits(t *testing.T) {
+	always := ir.Const{Type: 1, Bool: true}
+	for _, tc := range []struct {
+		name          string
+		body          ir.Block
+		missingReturn bool
+	}{
+		{"continue", ir.Block{ir.Continue{}}, false},
+		{"nested break", ir.Block{ir.Loop{Cond: always, Body: ir.Block{ir.Break{}}}}, false},
+		{"conditional break", ir.Block{ir.If{Cond: always, Then: ir.Block{ir.Break{}}}}, true},
+		{"outward jump", ir.Block{ir.Jump{Target: 0}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := validDraft()
+			p.Funcs[1].Labels = 1
+			p.Funcs[1].Body = ir.Block{ir.Loop{Cond: always, Body: tc.body}, ir.Label{Target: 0}}
+			_, err := ircheck.Check(p)
+			if (err != nil) != tc.missingReturn || err != nil && !strings.Contains(err.Error(), "finished without returning") {
+				t.Fatalf("unexpected loop check: %v", err)
+			}
+		})
+	}
+}

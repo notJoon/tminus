@@ -1,5 +1,6 @@
 mod drift;
 mod playback;
+mod process;
 mod verify;
 
 use clap::Parser;
@@ -8,7 +9,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{env, fs, io};
 use verify::VerificationMode;
 
@@ -27,7 +28,7 @@ struct Cli {
     /// Verify only the spec with this ID
     #[arg(global = true, long, value_name = "ID")]
     only: Option<String>,
-    /// Z3 timeout per spec in seconds
+    /// Wall-clock timeout per spec in seconds
     #[arg(global = true, long, value_name = "SECS", default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..))]
     timeout: u64,
     /// Also write the Markdown report to this file
@@ -49,6 +50,13 @@ struct Cli {
 
 #[derive(clap::Subcommand)]
 enum CommandMode {
+    #[command(hide = true)]
+    Worker {
+        index: usize,
+        millis: u64,
+        #[arg(long)]
+        scan: bool,
+    },
     /// Discover and verify Go harnesses and JSON specs
     Test {
         #[arg(default_value = "./...")]
@@ -79,32 +87,33 @@ impl LowerMode {
     }
 }
 
-struct LowerFailure {
-    not_found: bool,
-    message: String,
-}
-
 /// Runs tminus-lower and returns its stdout, or its trimmed stderr on failure.
-fn lower(path: &Path, flag: &str, only: Option<&str>) -> Result<Vec<u8>, LowerFailure> {
-    let output = lower_output(path, flag, only).map_err(|e| LowerFailure {
-        not_found: e.kind() == io::ErrorKind::NotFound,
-        message: e.to_string(),
-    })?;
+fn lower(path: &Path, flag: &str, only: Option<&str>, timeout: Duration) -> io::Result<Vec<u8>> {
+    let output = lower_output(path, flag, only, timeout)?;
     if !output.status.success() {
-        return Err(LowerFailure {
-            not_found: false,
-            message: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        });
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
     }
     Ok(output.stdout)
 }
 
-fn lower_output(path: &Path, flag: &str, only: Option<&str>) -> io::Result<std::process::Output> {
+fn lower_output(
+    path: &Path,
+    flag: &str,
+    only: Option<&str>,
+    timeout: Duration,
+) -> io::Result<std::process::Output> {
+    let start = Instant::now();
     let invoke = |mut cmd: Command, path: &Path| {
         if let Some(id) = only {
             cmd.args(["-spec-id", id]);
         }
-        cmd.arg(flag).arg(path).output()
+        process::output(
+            cmd.arg(flag).arg(path),
+            &[],
+            timeout.saturating_sub(start.elapsed()),
+        )
     };
     if let Some(bin) = env::var_os("TMINUS_LOWER") {
         return invoke(Command::new(&bin), path).map_err(|err| {
@@ -170,6 +179,23 @@ impl Report {
         });
     }
 
+    fn lower_failure(&mut self, path: &Path, failure: io::Error) {
+        self.missing_lower |= failure.kind() == io::ErrorKind::NotFound;
+        if failure.kind() == io::ErrorKind::TimedOut {
+            self.rows.push(SpecResult {
+                id: path.display().to_string(),
+                verdict: "timeout".into(),
+                error: Some(BuildError {
+                    stage: "lower".into(),
+                    message: failure.to_string(),
+                }),
+                ..Default::default()
+            });
+        } else {
+            self.input_error(path.display().to_string(), failure.to_string());
+        }
+    }
+
     fn collect_inputs(&mut self, paths: Vec<PathBuf>) -> Vec<PathBuf> {
         let mut inputs = Vec::new();
         for path in paths {
@@ -209,6 +235,7 @@ impl Report {
         path: &Path,
         mode: LowerMode,
         only: Option<&str>,
+        timeout: Duration,
     ) -> Result<Vec<Vec<u8>>, String> {
         if mode == LowerMode::Spec && !is_spec(path) {
             if path.extension().is_none_or(|ext| ext != "json") {
@@ -219,10 +246,18 @@ impl Report {
                 .map_err(|e| format!("read {}: {e}", path.display()));
         }
         let flag = mode.flag();
-        let stdout = lower(path, flag, only.filter(|_| mode != LowerMode::Spec)).map_err(|e| {
-            self.missing_lower |= e.not_found;
-            e.message
-        })?;
+        let stdout = match lower(
+            path,
+            flag,
+            only.filter(|_| mode != LowerMode::Spec),
+            timeout,
+        ) {
+            Ok(bytes) => bytes,
+            Err(failure) => {
+                self.lower_failure(path, failure);
+                return Ok(vec![]);
+            }
+        };
         if mode == LowerMode::Spec {
             return Ok(vec![stdout]);
         }
@@ -268,7 +303,7 @@ impl Report {
             };
             let id = md_cell(&row.id);
             if row.expect.is_empty() {
-                writeln!(md, "| {id} | | error | fail | |").unwrap();
+                writeln!(md, "| {id} | | {} | fail | |", row.verdict).unwrap();
             } else {
                 writeln!(
                     md,
@@ -398,21 +433,38 @@ fn main() -> ExitCode {
         eprintln!("pass the package path after the subcommand");
         return ExitCode::from(2);
     }
+    let timeout = Duration::from_secs(cli.timeout);
+    let discovery = Instant::now();
     let inputs = match cli.command {
-        Some(CommandMode::Test { pattern }) => {
-            let result = lower(&pattern, "-discover", None)
-                .map_err(|e| e.message)
-                .and_then(|out| {
-                    serde_json::from_slice::<Vec<PathBuf>>(&out).map_err(|e| e.to_string())
-                });
-            match result {
-                Ok(paths) => paths,
+        Some(CommandMode::Worker {
+            index,
+            millis,
+            scan,
+        }) => {
+            return match verify::worker(
+                index,
+                scan,
+                cli.playback,
+                cli.raw_model,
+                Duration::from_millis(millis),
+            ) {
+                Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
-                    report.input_error(pattern.display().to_string(), e);
-                    vec![]
+                    eprintln!("{e}");
+                    ExitCode::FAILURE
                 }
-            }
+            };
         }
+        Some(CommandMode::Test { pattern }) => match lower(&pattern, "-discover", None, timeout) {
+            Ok(out) => serde_json::from_slice::<Vec<PathBuf>>(&out).unwrap_or_else(|e| {
+                report.input_error(pattern.display().to_string(), e.to_string());
+                vec![]
+            }),
+            Err(e) => {
+                report.lower_failure(&pattern, e);
+                vec![]
+            }
+        },
         Some(CommandMode::Scan { package }) => vec![package],
         None => report.collect_inputs(cli.paths),
     };
@@ -420,7 +472,7 @@ fn main() -> ExitCode {
         eprintln!("no input specs found");
         return ExitCode::from(2);
     }
-    let timeout = Duration::from_secs(cli.timeout);
+    let timeout = timeout.saturating_sub(discovery.elapsed());
     let mut ids = HashSet::new();
     for path in inputs {
         let mode = if scan {
@@ -430,14 +482,17 @@ fn main() -> ExitCode {
         } else {
             LowerMode::Spec
         };
-        let programs = match report.load_programs(&path, mode, cli.only.as_deref()) {
+        let started = Instant::now();
+        let programs = match report.load_programs(&path, mode, cli.only.as_deref(), timeout) {
             Ok(programs) => programs,
             Err(message) => {
                 report.input_error(path.display().to_string(), message);
                 continue;
             }
         };
+        let budget = timeout.saturating_sub(started.elapsed());
         for raw in programs {
+            let parsing = Instant::now();
             let program = match vcgen::parse_program(&raw) {
                 Ok(program) if !program.specs.is_empty() => program,
                 Ok(_) => {
@@ -470,6 +525,7 @@ fn main() -> ExitCode {
             } else {
                 VerificationMode::Check
             };
+            let remaining = budget.saturating_sub(parsing.elapsed());
             for (index, spec) in program.specs.iter().enumerate() {
                 if cli.only.as_ref().is_some_and(|id| *id != spec.id) {
                     continue;
@@ -481,6 +537,7 @@ fn main() -> ExitCode {
                     );
                     continue;
                 }
+                let hashing = Instant::now();
                 let hash = match ir.as_ref().map(|ir| drift::ir_hash(ir, index)).transpose() {
                     Ok(hash) => hash,
                     Err(error) => {
@@ -488,7 +545,13 @@ fn main() -> ExitCode {
                         continue;
                     }
                 };
-                let mut row = verification.verify(&program, spec, timeout, cli.raw_model);
+                let mut row = verification.verify(
+                    &raw,
+                    index,
+                    spec,
+                    remaining.saturating_sub(hashing.elapsed()),
+                    cli.raw_model,
+                );
                 if let Some(current) = &hash
                     && let Some(previous) = baseline.get(&row.id)
                     && let Some(old) = &previous.ir_hash
@@ -506,7 +569,10 @@ fn main() -> ExitCode {
     }
     if let Some(id) = cli.only
         && ids.is_empty()
-        && !report.rows.iter().any(|row| row.id == *id)
+        && !report
+            .rows
+            .iter()
+            .any(|row| row.id == *id || row.verdict == "timeout")
     {
         report.input_error(id.clone(), format!("no spec matched {id}"));
     }

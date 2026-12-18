@@ -216,7 +216,9 @@ func (fb *funcBuilder) lowerConversion(c *ast.CallExpr) ([]ir.Operand, error) {
 		}
 		return []ir.Operand{v}, nil
 	}
-	if _, ok := fb.l.types.base(ty).(ir.IntType); !ok && !isString(info.TypeOf(c)) {
+	switch fb.l.types.base(ty).(type) {
+	case ir.IntType, ir.BoolType, ir.StringType:
+	default:
 		return nil, fmt.Errorf("%s: unsupported conversion", fb.l.pos(c))
 	}
 	return []ir.Operand{fb.emitEval(c, ir.OpConvert, ty, v)}, nil

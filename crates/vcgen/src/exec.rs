@@ -64,6 +64,7 @@ fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationCondi
         applied_contracts: BTreeMap::new(),
         boxes: Vec::new(),
         tag_cache: HashMap::new(),
+        unbox_cache: HashMap::new(),
         raws: Vec::new(),
         assumptions: Vec::new(),
         obligations: Vec::new(),
@@ -113,6 +114,7 @@ pub(crate) struct Executor<'a> {
     pub applied_contracts: BTreeMap<ContractId, Vec<(TermId, TermId)>>,
     pub boxes: Vec<IfaceBox<'a>>,
     pub tag_cache: HashMap<(TermId, TypeId), TermId>,
+    pub unbox_cache: HashMap<(TermId, TypeId), Val>,
     raws: Vec<RawSmt>,
     pub assumptions: Vec<Assumption>,
     obligations: Vec<Obligation>,
@@ -176,7 +178,7 @@ impl<'a> Executor<'a> {
         if frame.jumped.iter().any(Option::is_some) {
             return invalid_ir!("unresolved jump in {}", func.name);
         }
-        if !func.results.is_empty() && falls_through(&func.body, true, &mut HashSet::new()) {
+        if !func.results.is_empty() && falls_through(&func.body, &mut HashSet::new(), &mut false) {
             return invalid_ir!("function {} finished without returning", func.name);
         }
         if frame.results.is_empty() {
@@ -791,7 +793,8 @@ impl<'a> Executor<'a> {
 }
 
 /// Conservative static check for whether control can reach the end of `block` without returning or panicking.
-fn falls_through(block: &[Stmt], mut live: bool, jumps: &mut HashSet<LabelId>) -> bool {
+fn falls_through(block: &[Stmt], jumps: &mut HashSet<LabelId>, broke: &mut bool) -> bool {
+    let mut live = true;
     for stmt in block {
         match stmt {
             Stmt::Label { target, .. } => live |= jumps.remove(target),
@@ -806,9 +809,27 @@ fn falls_through(block: &[Stmt], mut live: bool, jumps: &mut HashSet<LabelId>) -
                 ..
             } => live = false,
             Stmt::If { then, els, .. } if live => {
-                let y = falls_through(then, true, jumps);
-                let n = falls_through(els, true, jumps);
+                let y = falls_through(then, jumps, broke);
+                let n = falls_through(els, jumps, broke);
                 live = y || n;
+            }
+            Stmt::Break { .. } if live => {
+                *broke = true;
+                live = false;
+            }
+            Stmt::Continue { .. } => live = false,
+            Stmt::Loop {
+                head,
+                cond,
+                body,
+                post,
+                ..
+            } if live => {
+                let mut exits = false;
+                falls_through(head, jumps, &mut exits);
+                falls_through(body, jumps, &mut exits);
+                falls_through(post, jumps, &mut exits);
+                live = exits || !matches!(cond, Operand::Const { bool: true, .. });
             }
             _ => {}
         }

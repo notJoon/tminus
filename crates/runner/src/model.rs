@@ -141,22 +141,19 @@ impl<'a> Printer<'a> {
             return value.clone();
         }
         let f = z3::FuncDecl::new(smtenc::STRING_LEN, &[&ast.get_sort()], &z3::Sort::int());
-        let length = if self.model.has_interp(&f) {
-            let Some(n) = self
-                .model
-                .eval(&f.apply(&[ast]), false)
-                .and_then(|v| v.as_int()?.as_u64())
-            else {
-                return format!("<string {key}>");
-            };
-            // Leave huge witnesses symbolic to bound output and skip native replay.
-            if n > 4096 {
-                return format!("<string {key}, length {n}>");
-            }
-            Some(n)
-        } else {
-            None
-        };
+        // Unmeasured strings can inherit a negative or already occupied zero default.
+        let length = self
+            .model
+            .has_interp(&f)
+            .then(|| self.model.eval(&f.apply(&[ast]), false))
+            .flatten()
+            .and_then(|v| v.as_int()?.as_u64())
+            .filter(|&n| n != 0 || !strings.values().any(|s| s == "\"\""));
+        if let Some(n) = length
+            && n > 4096
+        {
+            return format!("<string {key}, length {n}>");
+        }
         let candidate = (0..=strings.len())
             .map_while(|i| string_candidate(length, i))
             .find(|s| !strings.values().any(|used| used == s));

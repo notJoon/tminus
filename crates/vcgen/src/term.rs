@@ -389,7 +389,9 @@ impl Terms {
             Op::Rem => (TermOp::Rem, res_ty),
             Op::Convert => {
                 if let [arg] = args.as_slice() {
-                    if matches!(res_ty, Ty::Str | Ty::Sort(_)) && self.ty(*arg) == &res_ty {
+                    if matches!(res_ty, Ty::Bool | Ty::Str | Ty::Sort(_))
+                        && self.ty(*arg) == &res_ty
+                    {
                         return Ok(*arg);
                     }
                     // Widening keeps every value in range, so no wrap is needed.

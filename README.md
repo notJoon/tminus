@@ -28,7 +28,7 @@ tminus [--only <ID>] [--timeout <SECS>] [--out <FILE.md>] [--json <FILE>] <PATH>
 
 * `PATH` accepts spec files or directories searched recursively for specs.
 * `--only <ID>` verifies one spec by ID.
-* `--timeout <SECS>` sets the per-spec Z3 timeout (default 60).
+* `--timeout <SECS>` sets a per-spec wall-clock budget (default 60). Discovery and lowering time count against each spec that shares them. The remaining budget covers VC generation, SMT encoding, solving, and optional playback. A timeout before spec IDs are available is reported against the input path.
 * `--out <FILE.md>` saves the Markdown printed to stdout.
 * `--json <FILE>` saves the JSON report, including an `ir_hash` for each lowered spec.
 * `--baseline <FILE>` compares matching spec IDs against a previous JSON report.

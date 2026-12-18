@@ -347,6 +347,9 @@ impl<'a> Executor<'a> {
     /// Payloads are box IDs or selections between them. Following the selection
     /// structure reuses its conditions and leaves unrelated deferred boxes untouched.
     pub(crate) fn unbox(&mut self, payload: TermId, ty: TypeId) -> Result<Val, VcError> {
+        if let Some(value) = self.unbox_cache.get(&(payload, ty)) {
+            return Ok(value.clone());
+        }
         let node = self.terms.node(payload);
         match (&node.op, node.args.as_slice()) {
             (TermOp::Int(id), []) => {
@@ -361,7 +364,9 @@ impl<'a> Executor<'a> {
             (TermOp::Ite, &[cond, yes, no]) => {
                 let yes = self.unbox(yes, ty)?;
                 let no = self.unbox(no, ty)?;
-                Val::mux(&mut self.terms, cond, &yes, &no)
+                let value = Val::mux(&mut self.terms, cond, &yes, &no)?;
+                self.unbox_cache.insert((payload, ty), value.clone());
+                Ok(value)
             }
             _ => invalid_ir!("invalid interface payload term"),
         }

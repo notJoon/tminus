@@ -262,6 +262,9 @@ func (b *irBuilder) equality(n ast.Node, op ir.Op, result ir.TypeID, a, bOp ir.O
 	case rightIsInterface:
 		a, bOp, left, right, leftIface = bOp, a, right, left, rightIface
 	case !leftIsInterface:
+		if st, ok := types.base(left).(ir.StructType); ok {
+			return b.structEquality(n, op, result, st, a, bOp)
+		}
 		return b.emitEval(n, op, result, a, bOp), nil
 	}
 

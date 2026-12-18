@@ -127,3 +127,24 @@ func VerifyTypeSwitchClosedWorldClassification(bits int, signed bool, arrLen int
 	tm.Assert(typeFixedBitWidth(tEmptyArr) == 0)
 	tm.Assert(typeFixedBitWidth(tNonEmptyArr) == -1)
 }
+
+func fieldChain(p Place, depth int) Place {
+	for i := 0; i < 4; i++ {
+		if i < depth {
+			p = FieldOf{Base: p}
+		}
+	}
+	return p
+}
+
+func VerifyRootFieldChain(id LocalID, depth int) {
+	root := Root(fieldChain(Local{Local: id}, depth))
+	tm.Assert(root.(Local).Local == id)
+}
+
+func VerifyIntTypeEquality(a, b int, x, y bool) {
+	left := IntType{Bits: a, Signed: x}
+	right := IntType{Bits: b, Signed: y}
+	tm.Assert((left == right) == (a == b && x == y))
+	tm.Assert((left != right) == (a != b || x != y))
+}

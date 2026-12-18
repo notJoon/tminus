@@ -274,6 +274,37 @@ func (fb *funcBuilder) structLiteral(e *ast.CompositeLit, ty ir.TypeID, st *type
 	return fb.load(e, ty, dst), nil
 }
 
+func (b *irBuilder) structEquality(n ast.Node, op ir.Op, result ir.TypeID, st ir.StructType, x, y ir.Operand) (ir.Operand, error) {
+	// Keep both evaluated operands stable across all field loads.
+	left, right := b.tempLocal(b.operandType(x)), b.tempLocal(b.operandType(y))
+	b.emit(ir.Assign{Origin: b.at(n), Dst: left, Src: x})
+	b.emit(ir.Assign{Origin: b.at(n), Dst: right, Src: y})
+	var cmp ir.Operand
+	for i, f := range st.Fields {
+		if f.Name == "_" {
+			continue
+		}
+		compare := func() (ir.Operand, error) {
+			a := b.load(n, f.Type, ir.FieldOf{Base: left, Field: i})
+			c := b.load(n, f.Type, ir.FieldOf{Base: right, Field: i})
+			return b.equality(n, op, result, a, c)
+		}
+		var err error
+		if cmp == nil {
+			cmp, err = compare()
+		} else {
+			cmp, err = b.shortCircuit(n, cmp, op == ir.OpNe, compare)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if cmp == nil {
+		return ir.Const{Type: result, Bool: op == ir.OpEq}, nil
+	}
+	return cmp, nil
+}
+
 func (fb *funcBuilder) exprList(es []ast.Expr) ([]ir.Operand, error) {
 	if len(es) == 1 {
 		switch x := ast.Unparen(es[0]).(type) {

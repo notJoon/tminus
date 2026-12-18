@@ -83,6 +83,9 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 				return nil
 			}
 		}
+		if isBool(args[0]) && isBool(dst) {
+			return nil
+		}
 		if !isInt(args[0]) || !isInt(dst) {
 			return fmt.Errorf("convert requires integers")
 		}
@@ -105,6 +108,9 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 			return fmt.Errorf("op %s requires matching integer operand and result type", op)
 		}
 	case ir.OpEq, ir.OpNe:
+		if _, ok := fc.underlying(args[0]).(ir.StructType); ok {
+			return fmt.Errorf("op %s requires field-wise struct comparison", op)
+		}
 		if !sameType(fc.prog, args[0], args[1]) || !isBool(dst) {
 			return fmt.Errorf("op %s requires matching operand types and bool result", op)
 		}

@@ -3,10 +3,39 @@ use crate::playback::{Replay, run_playback};
 use runner::report::{BuildError, ReportedAssumption, ReportedObligation, SpecResult};
 use runner::{SolverOutcome, Verdict, run_safety_scan, run_with_model};
 use smtenc::{EncoderConfig, encode};
+use std::env;
+use std::io::{self, Read};
 use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, Instant};
 use vcgen::ir::{Expect, Program, Spec};
 use vcgen::{CallTarget, ObligationId, ObligationKind, VerificationConditions, generate};
+
+type WorkerResult = (SpecResult, Option<Result<Replay, String>>);
+
+pub fn worker(
+    index: usize,
+    scan: bool,
+    playback: bool,
+    raw_model: bool,
+    timeout: Duration,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let start = Instant::now();
+    let mut raw = Vec::new();
+    io::stdin().read_to_end(&mut raw)?;
+    let program = vcgen::parse_program(&raw)?;
+    let spec = program.specs.get(index).ok_or("invalid spec index")?;
+    let result = verify(
+        &program,
+        spec,
+        timeout.saturating_sub(start.elapsed()),
+        raw_model,
+        scan,
+        playback,
+    );
+    serde_json::to_writer(io::stdout(), &result)?;
+    Ok(())
+}
 
 pub enum VerificationMode<'a> {
     Check,
@@ -17,22 +46,90 @@ pub enum VerificationMode<'a> {
 impl VerificationMode<'_> {
     pub fn verify(
         &self,
-        program: &Program,
+        raw: &[u8],
+        index: usize,
         spec: &Spec,
         timeout: Duration,
         raw_model: bool,
     ) -> SpecResult {
         let start = Instant::now();
-        let base = SpecResult {
-            id: spec.id.clone(),
-            expect: expect_label(spec.expect).into(),
-            check_safety: spec.check_safety,
-            ..Default::default()
+        let run = || -> io::Result<WorkerResult> {
+            let mut cmd = Command::new(env::current_exe()?);
+            cmd.arg("worker")
+                .arg(index.to_string())
+                .arg(timeout.as_millis().min(u64::MAX.into()).to_string());
+            if matches!(self, Self::Scan) {
+                cmd.arg("--scan");
+            }
+            if matches!(self, Self::Playback(_)) {
+                cmd.arg("--playback");
+            }
+            if raw_model {
+                cmd.arg("--raw-model");
+            }
+            let output = crate::process::output(&mut cmd, raw, timeout)?;
+            if !output.status.success() {
+                return Err(io::Error::other(format!(
+                    "worker {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr)
+                )));
+            }
+            Ok(serde_json::from_slice(&output.stdout)?)
         };
-        let vc = match generate(program, spec) {
-            Ok(vc) => vc,
-            Err(e) => {
-                return SpecResult {
+        match run() {
+            Ok((mut row, plan)) => {
+                if let (Self::Playback(dir), Some(plan)) = (self, plan) {
+                    let result = run_playback(dir, plan, timeout.saturating_sub(start.elapsed()));
+                    if result.status == "timeout" {
+                        row.verdict = "timeout".into();
+                    }
+                    row.playback = Some(result);
+                }
+                row
+            }
+            Err(err) => SpecResult {
+                verdict: if err.kind() == io::ErrorKind::TimedOut {
+                    "timeout"
+                } else {
+                    "error"
+                }
+                .into(),
+                error: Some(BuildError {
+                    stage: "verify".into(),
+                    message: err.to_string(),
+                }),
+                elapsed_ms: start.elapsed().as_millis(),
+                ..base_result(spec)
+            },
+        }
+    }
+}
+
+fn base_result(spec: &Spec) -> SpecResult {
+    SpecResult {
+        id: spec.id.clone(),
+        expect: expect_label(spec.expect).into(),
+        check_safety: spec.check_safety,
+        ..Default::default()
+    }
+}
+
+fn verify(
+    program: &Program,
+    spec: &Spec,
+    timeout: Duration,
+    raw_model: bool,
+    scan: bool,
+    playback: bool,
+) -> WorkerResult {
+    let start = Instant::now();
+    let base = base_result(spec);
+    let vc = match generate(program, spec) {
+        Ok(vc) => vc,
+        Err(e) => {
+            return (
+                SpecResult {
                     verdict: "error".into(),
                     error: Some(BuildError {
                         stage: "vc".into(),
@@ -40,48 +137,56 @@ impl VerificationMode<'_> {
                     }),
                     elapsed_ms: start.elapsed().as_millis(),
                     ..base
-                };
-            }
-        };
-        let (verdict, error, outcome) =
-            match self.solve(&vc, spec, timeout, (!raw_model).then_some(program)) {
-                Ok(result) => {
-                    let (verdict, error) = reported_verdict(&result);
-                    (verdict, error, Some(result))
-                }
-                Err(e) => (
-                    "error".into(),
-                    Some(BuildError {
-                        stage: "encode".into(),
-                        message: e.to_string(),
-                    }),
-                    None,
-                ),
-            };
-        let playback = match (self, &outcome) {
-            (Self::Playback(dir), Some(result))
-                if result.verdict == Verdict::Sat && result.witness_error.is_none() =>
-            {
-                Some((dir, plan_playback(program, spec, &vc, result)))
-            }
-            _ => None,
-        };
-        let obligations = report_obligations(program, &vc, outcome);
-        let assumptions: Vec<_> = vc
-            .call_assumptions
-            .into_iter()
-            .map(|site| ReportedAssumption {
-                kind: site.kind.into(),
-                implementor_limit: site.implementor_limit,
-                target: match site.target {
-                    CallTarget::Contract(id) => program.contract_targets[id.0 as usize].clone(),
-                    CallTarget::Named(name) => name,
                 },
-                predicate: site.predicate,
-                location: site.origin.location(&program.files),
-            })
-            .collect();
-        let elapsed_ms = start.elapsed().as_millis();
+                None,
+            );
+        }
+    };
+    let (verdict, error, outcome) = match solve(
+        scan,
+        &vc,
+        spec,
+        timeout.saturating_sub(start.elapsed()),
+        (!raw_model).then_some(program),
+    ) {
+        Ok(result) => {
+            let (verdict, error) = reported_verdict(&result);
+            (verdict, error, Some(result))
+        }
+        Err(e) => (
+            "error".into(),
+            Some(BuildError {
+                stage: "encode".into(),
+                message: e.to_string(),
+            }),
+            None,
+        ),
+    };
+    let playback = match (playback, &outcome) {
+        (true, Some(result))
+            if result.verdict == Verdict::Sat && result.witness_error.is_none() =>
+        {
+            Some(plan_playback(program, spec, &vc, result))
+        }
+        _ => None,
+    };
+    let obligations = report_obligations(program, &vc, outcome);
+    let assumptions: Vec<_> = vc
+        .call_assumptions
+        .into_iter()
+        .map(|site| ReportedAssumption {
+            kind: site.kind.into(),
+            implementor_limit: site.implementor_limit,
+            target: match site.target {
+                CallTarget::Contract(id) => program.contract_targets[id.0 as usize].clone(),
+                CallTarget::Named(name) => name,
+            },
+            predicate: site.predicate,
+            location: site.origin.location(&program.files),
+        })
+        .collect();
+    let elapsed_ms = start.elapsed().as_millis();
+    (
         SpecResult {
             verdict,
             error,
@@ -89,29 +194,32 @@ impl VerificationMode<'_> {
             conditional: !assumptions.is_empty(),
             assumptions,
             elapsed_ms,
-            playback: playback.map(|(dir, plan)| run_playback(dir, plan)),
             ..base
-        }
-    }
+        },
+        playback,
+    )
+}
 
-    fn solve(
-        &self,
-        vc: &VerificationConditions,
-        spec: &Spec,
-        timeout: Duration,
-        names: Option<&Program>,
-    ) -> Result<SolverOutcome, smtenc::EncodeError> {
-        let mut query = encode(
-            vc,
-            EncoderConfig {
-                check_safety: spec.check_safety,
-            },
-        )?;
-        Ok(match self {
-            Self::Scan => run_safety_scan(&mut query, spec.expect, timeout, names),
-            Self::Check | Self::Playback(_) => run_with_model(&query, spec.expect, timeout, names),
-        })
-    }
+fn solve(
+    scan: bool,
+    vc: &VerificationConditions,
+    spec: &Spec,
+    timeout: Duration,
+    names: Option<&Program>,
+) -> Result<SolverOutcome, smtenc::EncodeError> {
+    let start = Instant::now();
+    let mut query = encode(
+        vc,
+        EncoderConfig {
+            check_safety: spec.check_safety,
+        },
+    )?;
+    let remaining = timeout.saturating_sub(start.elapsed());
+    Ok(if scan {
+        run_safety_scan(&mut query, spec.expect, remaining, names)
+    } else {
+        run_with_model(&query, spec.expect, remaining, names)
+    })
 }
 
 fn plan_playback(

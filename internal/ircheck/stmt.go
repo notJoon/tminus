@@ -21,7 +21,58 @@ func checkBody(p *ir.Program, fn *ir.Func, harness bool) error {
 	if err := fc.block(fn.Body); err != nil {
 		return err
 	}
-	return fc.flow.finish(fn.Name)
+	if err := fc.flow.finish(fn.Name); err != nil {
+		return err
+	}
+	// Opaque callees have signatures only.
+	if len(fn.Body) == 0 && slices.ContainsFunc(p.Specs, func(s ir.Spec) bool {
+		return slices.Contains(s.Opaque, fn.Name) || slices.Contains(s.OpaqueFunction, fn.Name)
+	}) {
+		return nil
+	}
+	if len(fn.Results) > 0 && fallsThrough(fn.Body, make(map[ir.LabelID]bool), new(bool)) {
+		return fmt.Errorf("function %s finished without returning", fn.Name)
+	}
+	return nil
+}
+
+// Keep the result-function exit check in sync with vcgen's falls_through.
+func fallsThrough(body ir.Block, jumps map[ir.LabelID]bool, broke *bool) bool {
+	live := true
+	for _, stmt := range body {
+		if label, ok := stmt.(ir.Label); ok {
+			live = live || jumps[label.Target]
+			delete(jumps, label.Target)
+		}
+		if !live {
+			continue
+		}
+		switch s := stmt.(type) {
+		case ir.Jump:
+			jumps[s.Target] = true
+			live = false
+		case ir.Return, ir.Continue:
+			live = false
+		case ir.Break:
+			*broke = true
+			live = false
+		case ir.Trap:
+			c, _ := s.Cond.(ir.Const)
+			live = s.Kind != ir.TrapPanic || !c.Bool
+		case ir.If:
+			yes := fallsThrough(s.Then, jumps, broke)
+			no := fallsThrough(s.Else, jumps, broke)
+			live = yes || no
+		case ir.Loop:
+			var exits bool
+			fallsThrough(s.Head, jumps, &exits)
+			fallsThrough(s.Body, jumps, &exits)
+			fallsThrough(s.Post, jumps, &exits)
+			c, _ := s.Cond.(ir.Const)
+			live = exits || !c.Bool
+		}
+	}
+	return live
 }
 
 type incoming struct {
