@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
+	"go/types"
 	"os/exec"
 	"strings"
 	"unicode"
@@ -61,6 +62,23 @@ func LoadProduction(dir string) (*TypedPackage, error) {
 		return nil, err
 	}
 	return Load(dir, files.GoFiles)
+}
+
+// LoadCoverage shares one type check between the package-only and Go harness
+// views of the same production declarations.
+func LoadCoverage(dir string) (production, harness *TypedPackage, err error) {
+	files, err := lowerableFiles(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	harness, err = load(dir, files.GoFiles, "", false, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	local := *harness
+	local.Files = harness.Files[:len(files.GoFiles)]
+	local.Sources = map[*types.Package]bool{local.Pkg: true}
+	return &local, harness, nil
 }
 
 // LoadHarnesses uses the Go command's active build configuration to select

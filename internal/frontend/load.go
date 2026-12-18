@@ -366,11 +366,9 @@ func importExports(dir string, files []*ast.File, goRoot string, harness bool) (
 	paths = slices.Compact(paths)
 	mod := "-mod=readonly"
 	goBin := "go"
-	env := os.Environ()
 	if goRoot != "" {
 		mod = "-mod=vendor"
 		goBin = filepath.Join(goRoot, "bin", "go")
-		env = append(env, "GOROOT="+goRoot)
 	}
 	args := []string{"list", mod, "-e", "-export"}
 	if harness {
@@ -381,7 +379,11 @@ func importExports(dir string, files []*ast.File, goRoot string, harness bool) (
 	args = append(append(args, "--"), paths...)
 	cmd := exec.Command(goBin, args...)
 	cmd.Dir = dir
-	cmd.Env = append(env, "GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local")
+	// Keep go list's PWD consistent with the module path even through symlinks.
+	cmd.Env = append(cmd.Environ(), "GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local")
+	if goRoot != "" {
+		cmd.Env = append(cmd.Env, "GOROOT="+goRoot)
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

@@ -37,13 +37,14 @@ func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*ir.Program, 
 	return LowerSelected(pkg, suite, selection)
 }
 
-// rootMode says how a single root function selected outside a suite becomes a harness.
+// rootMode describes how a single declaration is lowered outside a suite.
 type rootMode int
 
 const (
-	rootNone    rootMode = iota
-	rootHarness          // the root body is a Go harness
-	rootScan             // a generated harness calls the root with symbolic inputs
+	rootNone          rootMode = iota
+	rootHarness                // the root body is a Go harness
+	rootScan                   // a generated harness calls the root with symbolic inputs
+	rootHarnessCallee          // a Go harness calls the root with arguments of its own
 )
 
 // lowerRoot selects one declaration and its dependencies, isolating it from siblings.

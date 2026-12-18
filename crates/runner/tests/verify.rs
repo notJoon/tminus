@@ -824,10 +824,15 @@ fn go_harness_verdicts_and_witnesses() {
             .output()
             .unwrap()
     };
-    let quotient = run(&["testdata/quotient"]);
+    let quotient = run(&[
+        "testdata/quotient",
+        "internal/frontend",
+        "testdata/quotient/...",
+    ]);
     assert!(quotient.status.success());
     let report = String::from_utf8(quotient.stdout).unwrap();
     for expected in [
+        "| VerifyCasesPresentTransition | unsat | unsat | pass |",
         "| VerifyQuotient | unsat | unsat | pass |",
         "| VerifyWrongQuotient | sat | sat | pass |",
         "| VerifyDivisor | sat | sat | pass |",
@@ -981,6 +986,16 @@ fn safety_scan_reports_each_reachable_failure_and_keeps_unsupported_rows() {
     assert_eq!(out.status.code(), Some(1));
     let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
     let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    let md = String::from_utf8(out.stdout).unwrap();
+    assert!(md.contains("| result | obligations | ms |"), "{md}");
+    assert!(md.contains("| Ignore | unsat | unsat | pass | 0 |"), "{md}");
+    assert!(md.contains("| Branch | unsat | sat | fail | 2 |"), "{md}");
+    assert!(md.contains("| Unsupported | | error | fail | - |"), "{md}");
+    assert!(!rows.iter().any(|r| r["id"] == "hidden.Ignore"));
+    assert_eq!(row("Unnamed")["verdict"], "unsat");
+    let model = &row("Divide")["obligations"][0]["model"];
+    assert_eq!(model["input d"], "0");
+    assert!(model.get("input arg0").is_none());
     let branch = row("Branch")["obligations"].as_array().unwrap();
     assert_eq!(branch.len(), 2);
     assert_eq!(branch[0]["kind"], "no_panic");
@@ -1063,7 +1078,24 @@ fn playback_preserves_files_and_replays_only_concrete_inputs() {
     let dir = root.join(format!("target/playback-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let existing = dir.join("z_tminus_playback_tmp_test.go");
-    fs::write(&existing, "package sample\n// keep me\n").unwrap();
+    let sentinel = r#"package sample
+import (
+    "os"
+    "path/filepath"
+    "testing"
+)
+func TestMain(m *testing.M) {
+    if files, _ := filepath.Glob("_tminus_playback_*"); len(files) > 0 {
+        os.Exit(1)
+    }
+    switch os.Getenv("TMINUS_TEST_REPLAY") {
+    case "spurious": os.Exit(0)
+    case "error": os.Exit(1)
+    }
+    os.Exit(m.Run())
+}
+"#;
+    fs::write(&existing, sentinel).unwrap();
     fs::write(
         dir.join("sample.go"),
         r#"package sample
@@ -1186,10 +1218,24 @@ func VerifyLoop() {
             serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         (status, rows)
     });
+    for status in ["spurious", "error"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_tminus"))
+            .current_dir(&root)
+            .arg("test")
+            .arg(&dir)
+            .args(["--playback", "--only", "VerifyInput"])
+            .env("TMINUS_TEST_REPLAY", status)
+            .output()
+            .unwrap();
+        let md = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{md}");
+        assert!(md.contains("| VerifyInput | sat | sat | fail |"), "{md}");
+        assert!(md.contains(&format!("playback ({status})")), "{md}");
+    }
     let preserved = fs::read_to_string(&existing).ok();
     let files = fs::read_dir(&dir).unwrap().count();
     fs::remove_dir_all(dir).unwrap();
-    assert_eq!(preserved.as_deref(), Some("package sample\n// keep me\n"));
+    assert_eq!(preserved.as_deref(), Some(sentinel));
     assert_eq!(files, 5);
     for (status, rows) in reports {
         assert!(status.success(), "{rows:?}");

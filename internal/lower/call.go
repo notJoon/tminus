@@ -403,7 +403,7 @@ func (fb *funcBuilder) callTarget(c *ast.CallExpr, f *types.Func, sel *ast.Selec
 	}
 
 	if callee.Kind == ir.CalleeIface || callee.Kind == ir.CalleeExtern {
-		if fb.l.rootMode == rootHarness && callee.Func == 0 {
+		if (fb.l.rootMode == rootHarness || fb.l.rootMode == rootHarnessCallee) && callee.Func == 0 {
 			return ir.Callee{}, fmt.Errorf("%s: Go harness requires a modeled body for %s", fb.l.pos(c), f.FullName())
 		}
 		callee.Contract = fb.l.contractIDs[f.Origin()]

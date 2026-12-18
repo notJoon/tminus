@@ -23,6 +23,9 @@ func checkInputs(f *types.Func) error {
 	name := LocalFuncName(f)
 	var pointee types.Type
 	for _, p := range scanParams(f) {
+		if p.Name() == "" || p.Name() == "_" {
+			continue
+		}
 		if !scanInput(p.Type(), true) {
 			return fmt.Errorf("%s: unsupported symbolic input %s (%s)", name, p.Name(), p.Type())
 		}
@@ -40,6 +43,11 @@ func checkInputs(f *types.Func) error {
 // LowerFunction lowers a single declaration and its dependencies without constraining its input types.
 func LowerFunction(pkg *frontend.TypedPackage, f *types.Func) (*ir.Program, error) {
 	return lowerRoot(pkg, f, rootNone)
+}
+
+// LowerHarnessCallee checks a production declaration under Go harness call rules.
+func LowerHarnessCallee(pkg *frontend.TypedPackage, f *types.Func) (*ir.Program, error) {
+	return lowerRoot(pkg, f, rootHarnessCallee)
 }
 
 func (l *lowerer) addScanHarness(f *types.Func, decl *ast.FuncDecl) error {
@@ -77,22 +85,15 @@ func (l *lowerer) addScanHarness(f *types.Func, decl *ast.FuncDecl) error {
 		premises = append(premises, arg)
 	}
 	var args []ir.Operand
-	used := map[string]bool{}
-	for _, param := range fn.Params {
-		used[fn.Locals[param].Name] = true
-	}
 	for i, param := range fn.Params {
 		local := fn.Locals[param]
-		label := local.Name
-		if label == "" || label == "_" {
-			label = fmt.Sprintf("arg%d", i)
-			for used[label] {
-				label += "_"
-			}
-			used[label] = true
+		if local.Name == "" || local.Name == "_" {
+			// The body cannot observe this argument, so its zero value suffices.
+			args = append(args, b.load(decl, local.Type, b.tempLocal(local.Type)))
+			continue
 		}
 		dst := b.allocValue(local.Type)
-		b.emit(ir.Choose{Origin: b.origin(local.Span), Dst: dst, Input: label})
+		b.emit(ir.Choose{Origin: b.origin(local.Span), Dst: dst, Input: local.Name})
 		args = append(args, ir.Value{ID: dst})
 		if len(premises) > 0 {
 			id, err := b.addLocal(params[i], local.Span)

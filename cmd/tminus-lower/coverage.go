@@ -24,8 +24,9 @@ func measureCoverage(dirs []string, out io.Writer) error {
 		Error    string `json:"error"`
 	}
 	type counts struct {
-		Functions int `json:"functions"`
-		Lowered   int `json:"lowered"`
+		Functions      int `json:"functions"`
+		Lowered        int `json:"lowered"`
+		HarnessLowered int `json:"harness_lowered"`
 	}
 	type pkgReport struct {
 		Dir string `json:"dir"`
@@ -38,7 +39,7 @@ func measureCoverage(dirs []string, out io.Writer) error {
 		Reasons  map[string]int `json:"reasons"`
 	}{Reasons: map[string]int{}}
 	for _, dir := range dirs {
-		pkg, err := frontend.LoadProduction(dir)
+		pkg, harness, err := frontend.LoadCoverage(dir)
 		if err != nil {
 			return fmt.Errorf("coverage %s: %w", dir, err)
 		}
@@ -51,6 +52,11 @@ func measureCoverage(dirs []string, out io.Writer) error {
 				}
 				f := pkg.Info.Defs[fd.Name].(*types.Func)
 				row.Functions++
+				if prog, err := lower.LowerHarnessCallee(harness, f); err == nil {
+					if _, err := ircheck.Check(prog); err == nil {
+						row.HarnessLowered++
+					}
+				}
 				prog, err := lower.LowerFunction(pkg, f)
 				if err == nil {
 					_, err = ircheck.Check(prog)
@@ -65,6 +71,7 @@ func measureCoverage(dirs []string, out io.Writer) error {
 		}
 		report.Functions += row.Functions
 		report.Lowered += row.Lowered
+		report.HarnessLowered += row.HarnessLowered
 		report.Packages = append(report.Packages, row)
 	}
 	enc := json.NewEncoder(out)

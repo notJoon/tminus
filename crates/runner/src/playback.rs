@@ -12,7 +12,10 @@ struct TempFileGuard(PathBuf);
 
 impl TempFileGuard {
     fn create(path: PathBuf) -> io::Result<(fs::File, Self)> {
-        let file = fs::File::create_new(&path)?;
+        let mut options = fs::File::options();
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options.write(true).create_new(true).open(&path)?;
         Ok((file, Self(path)))
     }
 }
@@ -150,11 +153,11 @@ fn run_test(
     timeout: Duration,
 ) -> io::Result<std::process::Output> {
     // An overlay keeps concurrent go test commands from seeing each other's generated files.
-    let pkg_dir = pkg_dir.canonicalize()?;
+    let temp = std::env::temp_dir().canonicalize()?;
     let mut index = 0;
     let (id, mut file, source) = loop {
         let id = format!("{}_{index}", std::process::id());
-        let path = pkg_dir.join(format!("_tminus_playback_{id}.src"));
+        let path = temp.join(format!("_tminus_playback_{id}.src"));
         match TempFileGuard::create(path) {
             Ok((file, source)) => break (id, file, source),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => index += 1,
@@ -165,7 +168,7 @@ fn run_test(
     file.write_all(test_source(pkg_name, &name, call).as_bytes())?;
     drop(file);
     let (config, overlay) =
-        TempFileGuard::create(pkg_dir.join(format!("_tminus_playback_{id}.json")))?;
+        TempFileGuard::create(temp.join(format!("_tminus_playback_{id}.json")))?;
     let test = format!("z_tminus_playback_{id}_test.go");
     serde_json::to_writer(config, &serde_json::json!({"Replace": {test: source.0}}))?;
     crate::process::output(

@@ -59,8 +59,8 @@ enum CommandMode {
     },
     /// Discover and verify Go harnesses and JSON specs
     Test {
-        #[arg(default_value = "./...")]
-        pattern: PathBuf,
+        #[arg(default_value = "./...", value_name = "PATTERN")]
+        patterns: Vec<PathBuf>,
     },
     /// Check runtime safety of exported Go functions and methods
     Scan { package: PathBuf },
@@ -196,6 +196,33 @@ impl Report {
         }
     }
 
+    fn discover_inputs(
+        &mut self,
+        patterns: Vec<PathBuf>,
+        timeout: Duration,
+    ) -> Vec<(PathBuf, Duration)> {
+        let mut inputs = Vec::new();
+        let mut seen = HashSet::new();
+        for pattern in patterns {
+            let start = Instant::now();
+            let paths = lower(&pattern, "-discover", None, timeout).and_then(|out| {
+                serde_json::from_slice::<Vec<PathBuf>>(&out).map_err(io::Error::other)
+            });
+            match paths {
+                Ok(paths) => {
+                    let remaining = timeout.saturating_sub(start.elapsed());
+                    for path in paths {
+                        if seen.insert(path.clone()) {
+                            inputs.push((path, remaining));
+                        }
+                    }
+                }
+                Err(e) => self.lower_failure(&pattern, e),
+            }
+        }
+        inputs
+    }
+
     fn collect_inputs(&mut self, paths: Vec<PathBuf>) -> Vec<PathBuf> {
         let mut inputs = Vec::new();
         for path in paths {
@@ -284,10 +311,12 @@ impl Report {
         Ok(programs)
     }
 
-    fn to_markdown(&self) -> String {
-        let mut md = String::from(
-            "| spec | expect | verdict | result | ms |\n| --- | --- | --- | --- | ---: |\n",
-        );
+    fn to_markdown(&self, scan: bool) -> String {
+        let mut md = String::from(if scan {
+            "| spec | expect | verdict | result | obligations | ms |\n| --- | --- | --- | --- | ---: | ---: |\n"
+        } else {
+            "| spec | expect | verdict | result | ms |\n| --- | --- | --- | --- | ---: |\n"
+        });
         let (mut pass, mut fail, mut timeout, mut error) = (0, 0, 0, 0);
         for row in &self.rows {
             let result = if passes(row) {
@@ -303,14 +332,22 @@ impl Report {
             };
             let id = md_cell(&row.id);
             if row.expect.is_empty() {
-                writeln!(md, "| {id} | | {} | fail | |", row.verdict).unwrap();
+                write!(md, "| {id} | | {} | fail |", row.verdict).unwrap();
             } else {
-                writeln!(
-                    md,
-                    "| {id} | {} | {} | {result} | {} |",
-                    row.expect, row.verdict, row.elapsed_ms
-                )
-                .unwrap();
+                write!(md, "| {id} | {} | {} | {result} |", row.expect, row.verdict).unwrap();
+            }
+            if scan {
+                if row.obligations.is_empty() && matches!(row.verdict.as_str(), "error" | "timeout")
+                {
+                    md.push_str(" - |");
+                } else {
+                    write!(md, " {} |", row.obligations.len()).unwrap();
+                }
+            }
+            if row.expect.is_empty() {
+                md.push_str(" |\n");
+            } else {
+                writeln!(md, " {} |", row.elapsed_ms).unwrap();
             }
         }
         for row in &self.rows {
@@ -434,7 +471,6 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let timeout = Duration::from_secs(cli.timeout);
-    let discovery = Instant::now();
     let inputs = match cli.command {
         Some(CommandMode::Worker {
             index,
@@ -455,26 +491,21 @@ fn main() -> ExitCode {
                 }
             };
         }
-        Some(CommandMode::Test { pattern }) => match lower(&pattern, "-discover", None, timeout) {
-            Ok(out) => serde_json::from_slice::<Vec<PathBuf>>(&out).unwrap_or_else(|e| {
-                report.input_error(pattern.display().to_string(), e.to_string());
-                vec![]
-            }),
-            Err(e) => {
-                report.lower_failure(&pattern, e);
-                vec![]
-            }
-        },
-        Some(CommandMode::Scan { package }) => vec![package],
-        None => report.collect_inputs(cli.paths),
+        Some(CommandMode::Test { patterns }) => report.discover_inputs(patterns, timeout),
+        Some(CommandMode::Scan { package }) => vec![(package, timeout)],
+        None => {
+            let discovery = Instant::now();
+            let paths = report.collect_inputs(cli.paths);
+            let remaining = timeout.saturating_sub(discovery.elapsed());
+            paths.into_iter().map(|path| (path, remaining)).collect()
+        }
     };
     if inputs.is_empty() && report.rows.is_empty() {
         eprintln!("no input specs found");
         return ExitCode::from(2);
     }
-    let timeout = timeout.saturating_sub(discovery.elapsed());
     let mut ids = HashSet::new();
-    for path in inputs {
+    for (path, timeout) in inputs {
         let mode = if scan {
             LowerMode::Scan
         } else if discover && path.is_dir() {
@@ -597,7 +628,7 @@ fn main() -> ExitCode {
             .rows
             .sort_by_key(|r| r.obligations.first().map_or(2, priority));
     }
-    let markdown = report.to_markdown();
+    let markdown = report.to_markdown(scan);
     print!("{markdown}");
     let mut exit = if report.missing_lower {
         2
@@ -622,6 +653,10 @@ fn main() -> ExitCode {
 /// witness extraction failed on a query that was built.
 fn passes(row: &SpecResult) -> bool {
     row.expect == row.verdict
+        && row
+            .playback
+            .as_ref()
+            .is_none_or(|pb| matches!(pb.status.as_str(), "reproduced" | "skipped"))
         && (row.verdict != "error"
             || row
                 .error
