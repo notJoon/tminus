@@ -4,7 +4,7 @@ use crate::output::error_row;
 use crate::playback::{Replay, run_playback};
 use runner::report::{BuildError, ReportedAssumption, ReportedObligation, SpecResult};
 use smtenc::{EncoderConfig, encode};
-use smtsolve::{SolverOutcome, Verdict, run_safety_scan, run_with_model};
+use smtsolve::{SolverOutcome, Verdict, run_for_spec};
 use std::env;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -369,10 +369,14 @@ fn solve(
         },
     )?;
     let remaining = timeout.saturating_sub(start.elapsed());
-    Ok(match query_kind {
-        QueryKind::Scan => run_safety_scan(&query, spec.expect, remaining, names),
-        QueryKind::Check => run_with_model(&query, spec.expect, remaining, names),
-    })
+    Ok(run_for_spec(
+        &query,
+        spec.expect,
+        remaining,
+        names,
+        Some(vc),
+        query_kind == QueryKind::Scan,
+    ))
 }
 
 fn plan_playback(

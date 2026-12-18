@@ -127,17 +127,13 @@ impl Run {
                 InputError::Lower(path, err) => {
                     self.incomplete_search = true;
                     self.missing_lower |= err.kind() == io::ErrorKind::NotFound;
-                    let stage = if err.kind() == io::ErrorKind::TimedOut {
-                        "lower"
-                    } else {
-                        "input"
-                    };
                     self.report
-                        .push_unrun(path.display().to_string(), stage, &err, None);
+                        .push_unrun(path.display().to_string(), "lower", &err, None);
                 }
                 InputError::Root { path, id, message } => {
                     if self.register_spec(&path, &id) {
-                        self.report.input_error(id, message);
+                        self.report
+                            .push_unrun(id, "lower", &io::Error::other(message), None);
                     }
                 }
             }
@@ -234,6 +230,8 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let mut list_dirs = Vec::new();
+    let mut scan_names = Vec::new();
+    let mut scan_summary = None;
     let hash = cli.json.is_some() || cli.baseline.is_some();
     for (path, timeout) in inputs {
         let mode = if scan {
@@ -246,7 +244,7 @@ fn main() -> ExitCode {
         let started = Instant::now();
         let programs = run.record_inputs(mode.load(&path, cli.only.as_deref(), timeout));
         let budget = timeout.saturating_sub(started.elapsed());
-        if cli.only.is_some() && mode != LowerMode::Spec && programs.is_empty() {
+        if cli.only.is_some() && mode == LowerMode::Harness && programs.is_empty() {
             list_dirs.push((mode, path.clone(), budget));
         }
         for input in programs {
@@ -278,6 +276,18 @@ fn main() -> ExitCode {
                 run.report.push_verified(row, &baseline);
             }
         }
+        if scan {
+            let names = LowerMode::Scan.list(&path, timeout).ok();
+            let total = names.as_ref().map(Vec::len);
+            scan_names = names.unwrap_or_default();
+            scan_summary = Some(output::ScanSummary {
+                total,
+                selected: cli
+                    .only
+                    .as_ref()
+                    .map(|id| usize::from(scan_names.contains(id))),
+            });
+        }
     }
     let unmatched = cli
         .only
@@ -290,6 +300,7 @@ fn main() -> ExitCode {
             .into_iter()
             .filter_map(|(mode, path, timeout)| mode.list(&path, timeout).ok())
             .flatten()
+            .chain(scan_names)
             .filter(|name| name.ends_with(&suffix) || name.to_lowercase() == folded)
             .collect();
         suggestions.sort();
@@ -306,7 +317,7 @@ fn main() -> ExitCode {
     if scan {
         report.sort_for_scan();
     }
-    let markdown = report.to_markdown(scan, cli.timeout);
+    let markdown = report.to_markdown(scan_summary, cli.timeout);
     print!("{markdown}");
     let mut exit = if run.missing_lower || unmatched.is_some() {
         2

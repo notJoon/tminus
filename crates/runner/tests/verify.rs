@@ -1287,7 +1287,7 @@ fn safety_scan_reports_each_reachable_failure_and_keeps_unsupported_rows() {
         row("Overlap")["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("same scalar element type")
+            .contains("symbolic pointer inputs c and p must point to the same scalar type")
     );
     assert!(run(&["--only", "WithPremise"]).status.success());
     assert!(!run(&["--only", "Missing"]).status.success());
@@ -1972,4 +1972,95 @@ fn markdown_and_json_name_opaque_errors() {
     );
     let md = String::from_utf8(out.stdout).unwrap();
     assert!(md.contains("err = $opaqueError(…)"), "{md}");
+}
+
+#[test]
+fn diagnostics_lower_stage() {
+    let run = cli(&[
+        "scan",
+        "./internal/semantics/controlflow",
+        "--only",
+        "Write",
+    ]);
+    let md = String::from_utf8(run.stdout).unwrap();
+    assert!(md.contains("lower: "), "{md}");
+}
+
+#[test]
+fn diagnostics_scan_function_context() {
+    let run = cli(&[
+        "scan",
+        "./internal/semantics/controlflow",
+        "--only",
+        "Write",
+    ]);
+    let md = String::from_utf8(run.stdout).unwrap();
+    assert!(
+        md.contains("func Write: internal/semantics/controlflow/controlflow.go:"),
+        "{md}"
+    );
+}
+
+#[test]
+fn diagnostics_pointer_reason() {
+    let run = cli(&[
+        "scan",
+        "./internal/semantics/controlflow",
+        "--only",
+        "Write",
+    ]);
+    let md = String::from_utf8(run.stdout).unwrap();
+    assert!(
+        md.contains("symbolic pointer inputs a and b point to ")
+            && md.contains("controlflow.Cell, which is not a scalar type"),
+        "{md}"
+    );
+}
+
+#[test]
+fn diagnostics_field_reason() {
+    let run = cli(&["scan", "./testdata/boundaries", "--only", "Record.Read"]);
+    let md = String::from_utf8(run.stdout).unwrap();
+    assert!(
+        md.contains("Scanned 1 of 15 exported functions;")
+            && md.contains("field Other has unsupported type")
+            && md.contains("write a VerifyXxx Go harness"),
+        "{md}"
+    );
+}
+
+#[test]
+fn diagnostics_predicate_source() {
+    let dir = TempDirGuard::temporary("predicate-source");
+    let ir = QUOTIENT_GOLDEN.replace("(= post_r 4)", "(missing_fn post_r)");
+    let path = dir.0.join("program.json");
+    fs::write(&path, ir).unwrap();
+    let run = cli(&["--only", "Quotient_d3_is_4", path.to_str().unwrap()]);
+    let md = String::from_utf8(run.stdout).unwrap();
+    assert!(
+        md.contains("postconditions[0]: (missing_fn post_r):") && md.contains("unknown constant"),
+        "{md}"
+    );
+}
+
+#[test]
+fn diagnostics_empty_scan() {
+    let run = cli(&["scan", "testdata/quotient/testdata/diagnostics"]);
+    let md = String::from_utf8(run.stdout).unwrap();
+    assert!(md.contains("lower: no exported functions"), "{md}");
+    assert!(
+        md.contains("No function could be checked. Scanned 0 exported functions"),
+        "{md}"
+    );
+}
+
+#[test]
+fn diagnostics_scan_list_failure() {
+    let dir = TempDirGuard::temporary("invalid-scan-package");
+    let run = cli(&["scan", dir.0.to_str().unwrap()]);
+    let md = String::from_utf8(run.stdout).unwrap();
+    assert!(
+        md.contains("No function could be checked. Exported functions and methods are scanned;"),
+        "{md}"
+    );
 }

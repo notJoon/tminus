@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use smtenc::{EncoderConfig, SmtQuery, Witness, violation_goal};
 use tminus_ir::ir::{Expect, Program};
-use tminus_ir::{AssumptionId, ObligationId};
+use tminus_ir::{AssumptionId, ObligationId, VerificationConditions};
 
 pub use backend::{Z3_PARAMS, check_body};
 pub use script::{CliScript, ScriptError, split_cli_script};
@@ -57,9 +57,27 @@ pub fn run_with_model(
     timeout: Duration,
     program: Option<&Program>,
 ) -> SolverOutcome {
+    run_for_spec(query, expected, timeout, program, None, false)
+}
+
+/// Runs a query with optional source predicates for diagnosing Z3 load errors.
+pub fn run_for_spec(
+    query: &SmtQuery,
+    expected: Expect,
+    timeout: Duration,
+    program: Option<&Program>,
+    source: Option<&VerificationConditions>,
+    scan: bool,
+) -> SolverOutcome {
     let start = Instant::now();
-    let (verdict, models) =
-        solve_goal(query, &query.goal, query.witnesses.iter(), timeout, program);
+    let (verdict, models) = solve_goal(
+        query,
+        &query.goal,
+        query.witnesses.iter(),
+        timeout,
+        program,
+        source,
+    );
     let verdict = if verdict == Verdict::Unsat && !query.assumptions.is_empty() {
         match check_body(
             query.logic(),
@@ -77,7 +95,7 @@ pub fn run_with_model(
         Ok(models) => (models, None),
         Err(err) => (Models::new(), Some(err)),
     };
-    SolverOutcome {
+    let outcome = SolverOutcome {
         models,
         witness_error,
         solver_note: None,
@@ -89,6 +107,11 @@ pub fn run_with_model(
         config: query.config,
         raw_smt: !query.raws.is_empty(),
         elapsed: start.elapsed(),
+    };
+    if scan {
+        scan_remaining(query, timeout, program, start, outcome)
+    } else {
+        outcome
     }
 }
 
@@ -98,15 +121,22 @@ fn solve_goal<'a>(
     witnesses: impl Iterator<Item = &'a Witness> + Send + Sync,
     timeout: Duration,
     program: Option<&Program>,
+    source: Option<&VerificationConditions>,
 ) -> (Verdict, Result<Models, String>) {
     let full = format!("{}\n{goal}", query.body);
     let mut models = Ok(Models::new());
-    let verdict = backend::solve(query.logic(), &full, timeout, |solver| {
-        models = solver
-            .get_model()
-            .ok_or_else(|| format!("spec {}: Z3 returned sat without a model", query.spec))
-            .and_then(|model| model::extract_witnesses(query, witnesses, &model, program));
-    });
+    let verdict = backend::solve(
+        query.logic(),
+        &full,
+        timeout,
+        source.map(|vc| (vc, query.config)),
+        |solver| {
+            models = solver
+                .get_model()
+                .ok_or_else(|| format!("spec {}: Z3 returned sat without a model", query.spec))
+                .and_then(|model| model::extract_witnesses(query, witnesses, &model, program));
+        },
+    );
     (verdict, models)
 }
 
@@ -119,8 +149,16 @@ pub fn run_safety_scan(
     timeout: Duration,
     program: Option<&Program>,
 ) -> SolverOutcome {
-    let start = Instant::now();
-    let mut result = run_with_model(query, expected, timeout, program);
+    run_for_spec(query, expected, timeout, program, None, true)
+}
+
+fn scan_remaining(
+    query: &SmtQuery,
+    timeout: Duration,
+    program: Option<&Program>,
+    start: Instant,
+    mut result: SolverOutcome,
+) -> SolverOutcome {
     if result.verdict != Verdict::Sat || result.witness_error.is_some() {
         result.elapsed = start.elapsed();
         return result;
@@ -141,8 +179,14 @@ pub fn run_safety_scan(
             break Some((count, "timeout".to_owned()));
         }
         let goal = violation_goal(pending.iter().copied(), &query.probes);
-        let (verdict, models) =
-            solve_goal(query, &goal, pending.iter().copied(), remaining, program);
+        let (verdict, models) = solve_goal(
+            query,
+            &goal,
+            pending.iter().copied(),
+            remaining,
+            program,
+            None,
+        );
         break match verdict {
             Verdict::Unsat => None,
             Verdict::Sat => match models {
