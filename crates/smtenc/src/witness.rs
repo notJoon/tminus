@@ -113,8 +113,12 @@ impl WitnessIndex {
     ) -> Result<(BTreeSet<String>, Vec<usize>), EncodeError> {
         let vc = enc.vc;
         let ob = &vc.obligations[id.index()];
-        visited.fill(false);
-        let mut pending = vec![ob.guard, ob.predicate];
+        let mut pending = Vec::new();
+        // Inputs and claim values are included independently of term reachability.
+        if !vc.raws.is_empty() || !self.model_indices.is_empty() || !self.contracts.is_empty() {
+            visited.fill(false);
+            pending.extend([ob.guard, ob.predicate]);
+        }
         let mut names = BTreeSet::new();
         let mut models = Vec::new();
 
