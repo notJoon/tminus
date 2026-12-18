@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use smtenc::{EncoderConfig, SmtQuery};
-use vcgen::ir::Expect;
-use vcgen::{AssumptionId, ObligationId};
+use tminus_ir::ir::{Expect, Program};
+use tminus_ir::{AssumptionId, ObligationId};
 
 pub use backend::{Z3_PARAMS, check_body};
 pub use script::{CliScript, ScriptError, split_cli_script};
@@ -53,7 +53,7 @@ pub fn run_with_model(
     query: &SmtQuery,
     expected: Expect,
     timeout: Duration,
-    program: Option<&vcgen::ir::Program>,
+    program: Option<&Program>,
 ) -> SolverOutcome {
     let mut result = solve_with_model(query, expected, timeout, program);
     if result.verdict == Verdict::Unsat && !query.assumptions.is_empty() {
@@ -76,7 +76,7 @@ fn solve_with_model(
     query: &SmtQuery,
     expected: Expect,
     timeout: Duration,
-    program: Option<&vcgen::ir::Program>,
+    program: Option<&Program>,
 ) -> SolverOutcome {
     let start = Instant::now();
     let mut models = BTreeMap::new();
@@ -117,7 +117,7 @@ pub fn run_safety_scan(
     query: &mut SmtQuery,
     expected: Expect,
     timeout: Duration,
-    program: Option<&vcgen::ir::Program>,
+    program: Option<&Program>,
 ) -> SolverOutcome {
     let start = Instant::now();
     let mut result = run_with_model(query, expected, timeout, program);
@@ -166,7 +166,7 @@ fn logic(query: &SmtQuery) -> Option<&str> {
 
 #[cfg(test)]
 mod tests {
-    use vcgen::RawId;
+    use tminus_ir::RawId;
 
     use super::*;
 

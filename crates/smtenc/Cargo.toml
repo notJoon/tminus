@@ -8,7 +8,7 @@ rust-version.workspace = true
 indexmap = "2.14.2"
 num-bigint = "0.5.1"
 thiserror = "2.0.21"
-vcgen = { version = "0.1.0", path = "../vcgen" }
+tminus-ir = { version = "0.1.0", path = "../tminus-ir" }
 
 [dev-dependencies]
 z3 = "0.25.0"

@@ -1,116 +1,18 @@
-//! Immutable term DAG and folding builder. A term's index in the table is its TermId.
+//! Constant-folding smart constructors over [`tminus_ir::term::TermTable`].
 
-use indexmap::IndexSet;
 use num_bigint::BigInt;
+use tminus_ir::ir::Op;
+use tminus_ir::term::{Term, TermId, TermOp, TermTable, Ty, int_range};
 
-use crate::ir::Op;
-use crate::{RawId, VcError};
-
-id!(TermId);
+use crate::VcError;
 
 pub(crate) const TRUE: TermId = TermId(0);
 pub(crate) const FALSE: TermId = TermId(1);
-
-/// Append only during one query, so `insert_full` indexes are stable TermIds.
-pub type TermTable = IndexSet<Term>;
-
-/// Returns the TermId of `Term { op, ty, args }`, adding it if new.
-pub fn intern(terms: &mut TermTable, op: TermOp, ty: Ty, args: Vec<TermId>) -> TermId {
-    let (idx, _) = terms.insert_full(Term { op, ty, args });
-    TermId(idx as u32)
-}
-
-/// Modulus 2^bits and half range 2^(bits-1) of an integer width, or None for width 0.
-pub fn int_range(bits: u16) -> Option<(BigInt, BigInt)> {
-    let bits = usize::from(bits.checked_sub(1)?);
-    let half = BigInt::from(1u8) << bits;
-    Some((&half << 1u8, half))
-}
-
-/// Equality key is op, type and children. Origins live on obligations.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Term {
-    pub op: TermOp,
-    pub ty: Ty,
-    pub args: Vec<TermId>,
-}
-
-// Hash these fields in Term's declaration order so a borrowed key finds the owned term.
-impl indexmap::Equivalent<Term> for (&TermOp, &Ty, &[TermId]) {
-    fn equivalent(&self, term: &Term) -> bool {
-        self.0 == &term.op && self.1 == &term.ty && self.2 == term.args
-    }
-}
-
-/// Symbolic term types lowered to SMT `Int`, `Bool`, `Array`, or uninterpreted sorts.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Ty {
-    Str,
-    Bool,
-    /// Arithmetic on this type wraps at `bits`.
-    Int {
-        bits: u16,
-        signed: bool,
-    },
-    /// Unbounded integer, e.g. spec values such as v256.
-    MathInt,
-    Array {
-        index: Box<Ty>,
-        elem: Box<Ty>,
-    },
-    /// Uninterpreted sort such as Bytes32.
-    Sort(String),
-}
 
 pub(crate) const GO_INT: Ty = Ty::Int {
     bits: 64,
     signed: true,
 };
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum TermOp {
-    Int(BigInt),
-    Bool(bool),
-    StringLiteral(String),
-    StringLen,
-    StringConcat,
-    /// Free symbol from Choose or a spec decl.
-    Var(String),
-    Not,
-    And,
-    Or,
-    Implies,
-    Ite,
-    Eq,
-    Lt,
-    Le,
-    Add,
-    Sub,
-    Mul,
-    /// Truncates toward zero like Go.
-    Quo,
-    Rem,
-    Neg,
-    BitAnd,
-    BitOr,
-    BitXor,
-    BitAndNot,
-    BitNot,
-    Shl,
-    Shr,
-    /// From the child's type to this term's type.
-    Convert,
-    ConstArray,
-    /// Snapshot: backing, zero array, offset, length, non-nil.
-    SliceView,
-    /// Overlapping copy: source, destination, from, to, count.
-    SliceCopy,
-    Select,
-    Store,
-    /// Uninterpreted function application, e.g. `$opaque.*` for `opaque_function` calls.
-    Apply(String),
-    Raw(RawId),
-}
 
 /// Owns the interned `TermTable` (pinning `TRUE` at 0 and `FALSE` at 1) and constant-folding smart constructors.
 pub(crate) struct Terms {
@@ -121,8 +23,8 @@ pub(crate) struct Terms {
 impl Terms {
     pub fn new() -> Self {
         let mut table = TermTable::new();
-        let true_id = intern(&mut table, TermOp::Bool(true), Ty::Bool, vec![]);
-        let false_id = intern(&mut table, TermOp::Bool(false), Ty::Bool, vec![]);
+        let true_id = table.intern(TermOp::Bool(true), Ty::Bool, []);
+        let false_id = table.intern(TermOp::Bool(false), Ty::Bool, []);
         debug_assert_eq!(true_id, TRUE);
         debug_assert_eq!(false_id, FALSE);
         Self {
@@ -132,11 +34,11 @@ impl Terms {
     }
 
     pub fn intern(&mut self, op: TermOp, ty: Ty, args: impl Into<Vec<TermId>>) -> TermId {
-        intern(&mut self.table, op, ty, args.into())
+        self.table.intern(op, ty, args)
     }
 
     pub fn node(&self, id: TermId) -> &Term {
-        &self.table[id.0 as usize]
+        &self.table[id]
     }
 
     pub fn ty(&self, id: TermId) -> &Ty {
@@ -289,8 +191,8 @@ impl Terms {
         let len = self.intern(op, GO_INT, [value]);
         let zero = self.int_lit(0.into(), GO_INT);
         let max = self.int_lit(i64::MAX.into(), GO_INT);
-        let non_neg = self.intern(TermOp::Le, Ty::Bool, [zero, len]);
-        let bounded = self.intern(TermOp::Le, Ty::Bool, [len, max]);
+        let non_neg = self.le(zero, len);
+        let bounded = self.le(len, max);
         let empty = self.scalar_zero(self.ty(value).clone())?;
         let is_empty = self.eq(value, empty);
         let zero_len = self.eq(len, zero);
@@ -315,6 +217,10 @@ impl Terms {
         self.fold_op(TermOp::Lt, Ty::Bool, vec![a, b])
     }
 
+    pub fn le(&mut self, a: TermId, b: TermId) -> TermId {
+        self.fold_op(TermOp::Le, Ty::Bool, vec![a, b])
+    }
+
     pub fn select(&mut self, arr: TermId, idx: TermId) -> Result<TermId, VcError> {
         self.array_op(TermOp::Select, &[arr, idx])
     }
@@ -333,8 +239,8 @@ impl Terms {
         } else {
             array
         };
-        if let Some(i) = self.table.get_index_of(&(&op, ty, args)) {
-            return Ok(TermId(i as u32));
+        if let Some(id) = self.table.get_index_of(&op, ty, args) {
+            return Ok(id);
         }
         Ok(self.intern(op, ty.clone(), args))
     }

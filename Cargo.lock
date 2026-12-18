@@ -284,6 +284,7 @@ dependencies = [
  "sha2",
  "smtenc",
  "smtsolve",
+ "tminus-ir",
  "vcgen",
 ]
 
@@ -348,7 +349,7 @@ dependencies = [
  "indexmap",
  "num-bigint",
  "thiserror",
- "vcgen",
+ "tminus-ir",
  "z3",
 ]
 
@@ -358,7 +359,7 @@ version = "0.1.0"
 dependencies = [
  "smtenc",
  "thiserror",
- "vcgen",
+ "tminus-ir",
  "z3",
 ]
 
@@ -400,6 +401,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tminus-ir"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "num-bigint",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -421,11 +433,10 @@ checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 name = "vcgen"
 version = "0.1.0"
 dependencies = [
- "indexmap",
  "num-bigint",
- "serde",
  "serde_json",
  "thiserror",
+ "tminus-ir",
 ]
 
 [[package]]

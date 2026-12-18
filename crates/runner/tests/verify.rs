@@ -1,6 +1,6 @@
 use std::{fs, path::Path, process::Command};
 
-use vcgen::ir::Program;
+use tminus_ir::ir::Program;
 
 const QUOTIENT_GOLDEN: &str =
     include_str!("../../../testdata/quotient/quotient.program.golden.json");
@@ -77,8 +77,8 @@ fn tminus_cli_outputs_and_rejections() {
 
     let old = QUOTIENT_GOLDEN.replace("\"version\": 5", "\"version\": 4");
     assert!(matches!(
-        vcgen::parse_program(old.as_bytes()),
-        Err(vcgen::VcError::UnsupportedVersion(4))
+        tminus_ir::parse_program(old.as_bytes()),
+        Err(tminus_ir::IrError::UnsupportedVersion(4))
     ));
 
     // Reject program with no specs.
@@ -663,22 +663,25 @@ fn abstract_pointer_error_uses_the_source_call_and_unused_contract_is_an_error()
     let mut p: Program =
         serde_json::from_slice(&lower_spec("testdata/witness/diagnostics.spec.json")).unwrap();
     p.specs[0].opaque.push("listPointer".into());
-    let err = vcgen::generate(&p, &p.specs[0]).unwrap_err().to_string();
+    let checked = p.validate().unwrap();
+    let err = vcgen::generate(&checked, 0).unwrap_err().to_string();
     assert!(
         err.contains("lazy.go:46:") && err.contains("listPointer: symbolic pointer result"),
         "{err}"
     );
-    let id = vcgen::ir::ContractId(p.contract_targets.len() as u32);
+    let mut p = checked.into_inner();
+    let id = tminus_ir::ir::ContractId(p.contract_targets.len() as u32);
     p.contract_targets.push("listPointer".into());
     p.specs[1].contracts.insert(
         id,
-        vec![vcgen::ir::Predicate {
+        vec![tminus_ir::ir::Predicate {
             text: "true".into(),
             symbols: Default::default(),
             literals: vec![],
         }],
     );
-    let err = vcgen::generate(&p, &p.specs[1]).unwrap_err().to_string();
+    let checked = p.validate().unwrap();
+    let err = vcgen::generate(&checked, 1).unwrap_err().to_string();
     assert!(
         err.contains("ReadCount_wrong contracts[listPointer]: no predicate applied"),
         "{err}"
@@ -697,13 +700,14 @@ fn contract_without_a_result_binding_still_counts_as_applied() {
     let (&id, predicates) = p.specs[index].contracts.iter_mut().next().unwrap();
     predicates[0].text = "true".into();
     predicates[0].symbols.clear();
-    let vc = vcgen::generate(&p, &p.specs[index]).unwrap();
+    let checked = p.validate().unwrap();
+    let vc = vcgen::generate(&checked, index).unwrap();
     assert!(vc.applied_contracts[&id].is_empty());
     assert!(
         vc.call_assumptions
             .iter()
             .any(|a| a.predicate.as_deref() == Some("true")
-                && matches!(a.target, vcgen::CallTarget::Contract(target) if target == id))
+                && matches!(a.target, tminus_ir::CallTarget::Contract(target) if target == id))
     );
 }
 
@@ -733,7 +737,8 @@ fn abstract_interface_pointer_error_uses_the_source_call() {
     let mut p: Program =
         serde_json::from_slice(&lower_spec("testdata/interfaces/abstract.spec.json")).unwrap();
     p.specs[0].opaque.push("linkResult".into());
-    let err = vcgen::generate(&p, &p.specs[0]).unwrap_err().to_string();
+    let checked = p.validate().unwrap();
+    let err = vcgen::generate(&checked, 0).unwrap_err().to_string();
     assert!(
         err.contains("interfaces.go:106:11: opaque linkResult: symbolic pointer result"),
         "{err}"
@@ -744,28 +749,30 @@ fn abstract_interface_pointer_error_uses_the_source_call() {
 fn shared_dispatch_preserves_call_sites_and_requires_a_selected_method() {
     let mut p: Program =
         serde_json::from_slice(&lower_spec("testdata/interfaces/interfaces.spec.json")).unwrap();
-    let spec = p
+    let index = p
         .specs
-        .iter_mut()
-        .find(|s| s.id == "Depth_correct")
+        .iter()
+        .position(|s| s.id == "Depth_correct")
         .unwrap();
-    spec.opaque.push("Low.Score".into());
-    let spec = p.specs.iter().find(|s| s.id == "Depth_correct").unwrap();
-    let vc = vcgen::generate(&p, spec).unwrap();
+    p.specs[index].opaque.push("Low.Score".into());
+    let checked = p.validate().unwrap();
+    let vc = vcgen::generate(&checked, index).unwrap();
     let score = vc
         .call_assumptions
         .iter()
-        .find(|a| matches!(&a.target, vcgen::CallTarget::Named(name) if name == "Low.Score"))
+        .find(|a| matches!(&a.target, tminus_ir::CallTarget::Named(name) if name == "Low.Score"))
         .unwrap();
     assert_eq!(score.origin.span.unwrap().line, 36);
+    let mut p = checked.into_inner();
     for ty in &mut p.types {
-        if let vcgen::ir::Type::Interface { methods, .. } = ty {
+        if let tminus_ir::ir::Type::Interface { methods, .. } = ty {
             methods.clear();
         }
     }
-    let err = vcgen::generate(&p, spec).unwrap_err();
+    let checked = p.validate().unwrap();
+    let err = vcgen::generate(&checked, index).unwrap_err();
     assert!(
-        matches!(err,vcgen::VcError::InvalidIr(ref reason) if reason.contains("unknown interface method")),
+        matches!(err, vcgen::VcError::Ir(tminus_ir::IrError::InvalidIr(ref reason)) if reason.contains("unknown interface method")),
         "{err}"
     );
 }
@@ -774,21 +781,27 @@ fn shared_dispatch_preserves_call_sites_and_requires_a_selected_method() {
 fn declaration_model_ignores_assignment_location_label() {
     let mut p: Program =
         serde_json::from_slice(&lower_spec("testdata/witness/witness.spec.json")).unwrap();
-    let spec = p.specs.iter().find(|s| s.id == "Summary_free").unwrap();
-    for stmt in &mut p.funcs[spec.harness.0 as usize].body {
-        if let vcgen::ir::Stmt::Assign { origin, .. } = stmt {
+    let index = p
+        .specs
+        .iter()
+        .position(|s| s.id == "Summary_free")
+        .unwrap();
+    let harness = p.specs[index].harness.index();
+    for stmt in &mut p.funcs[harness].body {
+        if let tminus_ir::ir::Stmt::Assign { origin, .. } = stmt {
             origin.spec.as_mut().unwrap().field = "input".into();
         }
     }
-    let vc = vcgen::generate(&p, spec).unwrap();
+    let checked = p.validate().unwrap();
+    let vc = vcgen::generate(&checked, index).unwrap();
     assert!(vc.model_values.iter().any(|v| v.name == "pre_r (type tag)"));
 }
 
 #[test]
 fn model_probes_are_looked_up_by_declaration() {
-    let p: Program = serde_json::from_str(QUOTIENT_GOLDEN).unwrap();
+    let p = tminus_ir::parse_program(QUOTIENT_GOLDEN.as_bytes()).unwrap();
     let spec = &p.specs[1];
-    let mut vc = vcgen::generate(&p, spec).unwrap();
+    let mut vc = vcgen::generate(&p, 1).unwrap();
     vc.smt_defs
         .push("(define-fun |$witness.0| () Int 37)".into());
     let mut query = smtenc::encode(
@@ -803,7 +816,7 @@ fn model_probes_are_looked_up_by_declaration() {
         |q: &smtenc::SmtQuery| runner::run(q, spec.expect, std::time::Duration::from_secs(5));
     let outcome = solve(&query);
     assert_eq!(outcome.verdict, runner::Verdict::Sat);
-    assert_eq!(outcome.models[&vcgen::ObligationId(1)]["post_r"], "4");
+    assert_eq!(outcome.models[&tminus_ir::ObligationId(1)]["post_r"], "4");
 
     let holds = query.witnesses[1].holds;
     query.probes[holds] = "missing_probe".into();
@@ -822,7 +835,7 @@ fn model_probes_are_looked_up_by_declaration() {
 #[test]
 fn safety_scan_keeps_a_model_when_the_remaining_goal_is_unknown() {
     use smtenc::{EncoderConfig, SmtQuery, Witness};
-    use vcgen::{ObligationId, ir::Expect};
+    use tminus_ir::{ObligationId, ir::Expect};
 
     let mut query = SmtQuery {
         spec: "partial".into(),
@@ -1331,8 +1344,10 @@ fn contract_literals_require_lowercase_hex_bytes() {
     for hex in ["f", "FF", "zz"] {
         program.specs[index].contracts.values_mut().next().unwrap()[0].literals[0].string_hex =
             hex.into();
-        let error = vcgen::generate(&program, &program.specs[index]).unwrap_err();
+        let checked = program.validate().unwrap();
+        let error = vcgen::generate(&checked, index).unwrap_err();
         assert!(error.to_string().contains("lowercase hex bytes"));
+        program = checked.into_inner();
     }
 }
 
@@ -1470,9 +1485,9 @@ fn zero_size_pointer_identity() {
         bind["referenced"] = (bind["name"] == "post_a" || bind["name"] == "post_b").into();
     }
     let rejected = |wire: &serde_json::Value| {
-        let program = vcgen::parse_program(wire.to_string().as_bytes()).unwrap();
+        let program = tminus_ir::parse_program(wire.to_string().as_bytes()).unwrap();
         assert!(
-            matches!(vcgen::generate(&program, &program.specs[0]), Err(vcgen::VcError::Unsupported(msg)) if msg.contains("pointers to zero-size type"))
+            matches!(vcgen::generate(&program, 0), Err(vcgen::VcError::Unsupported(msg)) if msg.contains("pointers to zero-size type"))
         );
     };
     rejected(&raw_wire);

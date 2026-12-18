@@ -1,29 +1,33 @@
-//! Function calls, abstract/opaque boundaries, `copy` builtin, and `math/bits` intrinsics.
+//! Function calls, abstract/opaque boundaries, `copy`/`make` builtins, and `math/bits` intrinsics.
 
 use std::collections::HashSet;
 
 use num_bigint::BigInt;
+use tminus_ir::ir::{
+    BindRole, Callee, CalleeKind, ContractId, Func, FuncId, Operand, StmtId, StmtOrigin, TrapKind,
+    Type, TypeId, ValueId,
+};
+use tminus_ir::term::{TermId, TermOp, Ty, int_range};
+use tminus_ir::{
+    Assumption, CallAssumptionKind, ContractWitness, IrError, Origin, RawBind, WitnessScope,
+};
 
 use crate::exec::{Executor, MAX_INLINE_DEPTH};
-use crate::ir::{
-    self, BindRole, Callee, CalleeKind, ContractId, Func, FuncId, Operand, TrapKind, Type, TypeId,
-    ValueId,
-};
 use crate::slice::SliceHeader;
 use crate::state::{Frame, Val};
-use crate::term::{FALSE, GO_INT, TRUE, TermId, TermOp, Ty, int_range};
-use crate::value::{CallMode, Choice, CreationContext};
-use crate::{Assumption, CallAssumption, CallTarget, Origin, RawBind, VcError, at};
+use crate::term::{FALSE, GO_INT, TRUE};
+use crate::value::{Choice, CreationContext};
+use crate::{VcError, at, term_ty};
 
 // Dispatch bodies are shared, but inline-depth accounting follows source call sites.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ActiveCall {
     Function(FuncId),
-    Dispatch(FuncId, ir::StmtId),
+    Dispatch(FuncId, StmtId),
 }
 
 impl<'a> Executor<'a> {
-    /// Dispatches `copy`, `math/bits` intrinsics, abstract/cutoff boundaries, or inlined function calls.
+    /// Dispatches `make`/`copy`, `math/bits` intrinsics, abstract/cutoff boundaries, or inlined calls.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn exec_call(
         &mut self,
@@ -32,7 +36,7 @@ impl<'a> Executor<'a> {
         dsts: &[ValueId],
         callee: &'a Callee,
         args: &[Operand],
-        origin: &'a ir::Origin,
+        origin: &'a StmtOrigin,
         active: TermId,
     ) -> Result<(), VcError> {
         if callee.kind == CalleeKind::Builtin && callee.name == "make" {
@@ -71,7 +75,7 @@ impl<'a> Executor<'a> {
             else {
                 return invalid_ir!("copy requires slices");
             };
-            if self.program.term_ty(func.value_ty(*result)?)? != GO_INT {
+            if term_ty(self.program, func.value_ty(*result)?)? != GO_INT {
                 return invalid_ir!("copy requires int result");
             }
             let count = dst.copy_from(&mut self.terms, &mut self.storage, &src, active)?;
@@ -93,7 +97,7 @@ impl<'a> Executor<'a> {
             return Ok(());
         }
 
-        let mut exceeded_limit = 0;
+        let mut exceeded_limit = None;
         if callee.kind == CalleeKind::Iface {
             let Type::Interface {
                 methods,
@@ -105,28 +109,32 @@ impl<'a> Executor<'a> {
             };
             let index = callee
                 .method
-                .ok_or_else(|| VcError::InvalidIr("missing interface method".into()))?;
+                .ok_or_else(|| IrError::InvalidIr("missing interface method".into()))?;
             let method = methods
                 .iter()
                 .find(|m| m.index == index)
-                .ok_or_else(|| VcError::InvalidIr("unknown interface method".into()))?;
+                .ok_or_else(|| IrError::InvalidIr("unknown interface method".into()))?;
             if args.len() != method.params.len() + 1 || dsts.len() != method.results.len() {
                 return invalid_ir!("interface method arity");
             }
-            exceeded_limit = *limit;
+            exceeded_limit = (*limit > 0).then_some(*limit);
         }
 
         let boundary = match callee.kind {
             CalleeKind::Iface if callee.func.0 == 0 => Some((
-                CallMode::Summary { exceeded_limit },
+                CallAssumptionKind::InterfaceSummary { exceeded_limit },
                 callee.name.as_str(),
                 callee.contract,
             )),
-            CalleeKind::Extern => Some((CallMode::Extern, callee.name.as_str(), callee.contract)),
+            CalleeKind::Extern => Some((
+                CallAssumptionKind::Extern,
+                callee.name.as_str(),
+                callee.contract,
+            )),
             CalleeKind::Func => {
                 let target = self.program.func(callee.func)?;
-                if let Some(&mode) = self.opaque.get(target.name.as_str()) {
-                    Some((mode, target.name.as_str(), target.contract))
+                if let Some(&kind) = self.opaque.get(target.name.as_str()) {
+                    Some((kind, target.name.as_str(), target.contract))
                 } else if self
                     .call_counts
                     .get(&ActiveCall::Function(callee.func))
@@ -134,19 +142,23 @@ impl<'a> Executor<'a> {
                     .unwrap_or(0)
                     > self.spec.recursion_depth.unwrap_or(2)
                 {
-                    Some((CallMode::Cutoff, target.name.as_str(), target.contract))
+                    Some((
+                        CallAssumptionKind::RecursionCutoff,
+                        target.name.as_str(),
+                        target.contract,
+                    ))
                 } else {
                     None
                 }
             }
             _ => None,
         };
-        if let Some((mode, name, contract)) = boundary {
+        if let Some((kind, name, contract)) = boundary {
             return self.abstract_call(
                 frame,
                 args,
                 dsts,
-                (mode, name, callee.func, contract),
+                (kind, name, callee.func, contract),
                 origin,
                 active,
             );
@@ -224,21 +236,21 @@ impl<'a> Executor<'a> {
         frame: &mut Frame,
         args: &[Operand],
         dsts: &[ValueId],
-        (mode, name, target, contract): (CallMode, &'a str, FuncId, Option<ContractId>),
-        origin: &'a ir::Origin,
+        (kind, name, target, contract): (CallAssumptionKind, &'a str, FuncId, Option<ContractId>),
+        origin: &'a StmtOrigin,
         active: TermId,
     ) -> Result<(), VcError> {
         let site = frame.to_origin(origin);
         let loc = site.location(&self.program.files);
-        let kind = mode.name();
+        let kind_name = kind.as_str();
         let suffix = format!(" at {loc}");
-        let inputs = if mode == CallMode::Function && active != FALSE {
+        let inputs = if kind == CallAssumptionKind::OpaqueFunction && active != FALSE {
             let mut inputs = Vec::new();
             for arg in args {
                 let ty = self.operand_type(frame, arg)?;
                 let val = self.eval_operand(frame, arg)?;
                 self.struct_leaves(ty, &val, &mut inputs, Some(&mut Vec::new()))
-                    .map_err(|e| VcError::Unsupported(format!("{loc}: {kind} {name}: {e}")))?;
+                    .map_err(|e| VcError::Unsupported(format!("{loc}: {kind_name} {name}: {e}")))?;
             }
             Some(inputs)
         } else {
@@ -246,7 +258,7 @@ impl<'a> Executor<'a> {
         };
         let creation = CreationContext {
             origin: site.clone(),
-            call: Some((mode, name)),
+            call: Some((kind, name)),
         };
         let mut index = 0;
         self.bind_results(frame, dsts, active, |exec, id| {
@@ -259,8 +271,8 @@ impl<'a> Executor<'a> {
             };
             let value = exec.choose_val(id, choice, &creation)?;
             exec.record_value(
-                crate::WitnessScope::Reachable,
-                &format!("{kind} {name} result{index}"),
+                WitnessScope::Reachable,
+                &format!("{kind_name} {name} result{index}"),
                 &suffix,
                 active,
                 id,
@@ -272,11 +284,13 @@ impl<'a> Executor<'a> {
         if active == FALSE {
             return Ok(());
         }
-        let limit = match mode {
-            CallMode::Summary { exceeded_limit } if exceeded_limit > 0 => Some(exceeded_limit),
-            _ => None,
-        };
-        self.record_call_assumption(&site, kind, (name, contract), None, limit);
+        self.reports.record_call_assumption(
+            &self.program.files,
+            &site,
+            kind,
+            (name, contract),
+            None,
+        );
         if let Some(id) = contract {
             self.apply_contract(frame, args, dsts, (name, id), &site, active)?;
         }
@@ -341,41 +355,29 @@ impl<'a> Executor<'a> {
                 };
                 bindings.push((bind, term));
             }
-            let term = self.raw_term(site.clone(), &p.text, Ty::Bool, bindings);
-            self.applied_contracts
+            let predicate = self.raw_term(site.clone(), &p.text, Ty::Bool, bindings);
+            self.reports
+                .applied_contracts
                 .entry(id)
                 .or_default()
-                .extend(results.into_iter().map(|result| (result, term)));
+                .extend(
+                    results
+                        .into_iter()
+                        .map(|result| ContractWitness { result, predicate }),
+                );
             self.assumptions.push(Assumption {
-                term: self.terms.implies(active, term),
+                term: self.terms.implies(active, predicate),
                 origin: site.clone(),
             });
-            self.record_call_assumption(site, "contract", (name, Some(id)), Some(&p.text), None);
+            self.reports.record_call_assumption(
+                &self.program.files,
+                site,
+                CallAssumptionKind::Contract,
+                (name, Some(id)),
+                Some(&p.text),
+            );
         }
         Ok(())
-    }
-
-    pub(crate) fn record_call_assumption(
-        &mut self,
-        site: &Origin,
-        kind: &'static str,
-        (name, contract): (&'a str, Option<ContractId>),
-        predicate: Option<&'a str>,
-        implementor_limit: Option<usize>,
-    ) {
-        let loc = site.location(&self.program.files);
-        if self.seen_assumptions.insert((loc, kind, name, predicate)) {
-            self.call_assumptions.push(CallAssumption {
-                kind,
-                target: match contract {
-                    Some(id) => CallTarget::Contract(id),
-                    None => CallTarget::Named(name.into()),
-                },
-                origin: site.clone(),
-                predicate: predicate.map(String::from),
-                implementor_limit,
-            });
-        }
     }
 
     /// Encodes `math/bits` 32/64-bit intrinsics and their safety traps over `MathInt`.
@@ -384,7 +386,7 @@ impl<'a> Executor<'a> {
         name: &str,
         args: &[TermId],
         frame: &mut Frame,
-        origin: &ir::Origin,
+        origin: &StmtOrigin,
         active: TermId,
     ) -> Result<Vec<TermId>, VcError> {
         let width = if name == "bits.Div32" { 32 } else { 64 };
@@ -394,11 +396,11 @@ impl<'a> Executor<'a> {
         };
         let (modulus, _) = int_range(width).expect("intrinsic width is nonzero");
         let modulus = self.terms.math_int(modulus);
-        let zero = self.terms.intern(TermOp::Int(0.into()), word.clone(), []);
-        let one = self.terms.intern(TermOp::Int(1.into()), word.clone(), []);
+        let zero = self.terms.int_lit(0.into(), word.clone());
+        let one = self.terms.int_lit(1.into(), word.clone());
         match (name, args) {
             ("bits.Add64" | "bits.Sub64", &[x, y, c]) => {
-                let invalid = self.terms.intern(TermOp::Lt, Ty::Bool, [one, c]);
+                let invalid = self.terms.lt(one, c);
                 self.trap(frame, origin, active, TrapKind::BitsCarry, invalid);
                 let add = name == "bits.Add64";
                 let op = if add { TermOp::Add } else { TermOp::Sub };
@@ -406,12 +408,12 @@ impl<'a> Executor<'a> {
                 let raw = self.terms.intern(op, Ty::MathInt, [xy, c]);
                 let (flag, fixed) = if add {
                     (
-                        self.terms.intern(TermOp::Le, Ty::Bool, [modulus, raw]),
+                        self.terms.le(modulus, raw),
                         self.terms.intern(TermOp::Sub, Ty::MathInt, [raw, modulus]),
                     )
                 } else {
                     (
-                        self.terms.intern(TermOp::Lt, Ty::Bool, [raw, zero]),
+                        self.terms.lt(raw, zero),
                         self.terms.intern(TermOp::Add, Ty::MathInt, [raw, modulus]),
                     )
                 };
@@ -429,8 +431,8 @@ impl<'a> Executor<'a> {
                 ])
             }
             ("bits.Div64" | "bits.Div32", &[hi, lo, d]) => {
-                let div_zero = self.terms.intern(TermOp::Eq, Ty::Bool, [d, zero]);
-                let high_ge_d = self.terms.intern(TermOp::Le, Ty::Bool, [d, hi]);
+                let div_zero = self.terms.eq(d, zero);
+                let high_ge_d = self.terms.le(d, hi);
                 let nonzero = self.terms.not(div_zero);
                 let overflow = self.terms.and(nonzero, high_ge_d);
                 self.trap(frame, origin, active, TrapKind::DivZero, div_zero);
@@ -443,20 +445,16 @@ impl<'a> Executor<'a> {
                 ])
             }
             ("bits.Len64" | "bits.LeadingZeros64", &[x]) => {
-                let int = Ty::Int {
-                    bits: 64,
-                    signed: true,
-                };
-                let width = self.terms.intern(TermOp::Int(64.into()), int.clone(), []);
+                let width = self.terms.int_lit(64.into(), GO_INT);
                 let mut len = width;
                 for k in (0..64).rev() {
                     let threshold = self.terms.math_int(BigInt::from(1u8) << k);
-                    let below = self.terms.intern(TermOp::Lt, Ty::Bool, [x, threshold]);
-                    let val = self.terms.intern(TermOp::Int(k.into()), int.clone(), []);
+                    let below = self.terms.lt(x, threshold);
+                    let val = self.terms.int_lit(k.into(), GO_INT);
                     len = self.terms.ite(below, val, len);
                 }
                 if name == "bits.LeadingZeros64" {
-                    len = self.terms.intern(TermOp::Sub, int, [width, len]);
+                    len = self.terms.intern(TermOp::Sub, GO_INT, [width, len]);
                 }
                 Ok(vec![len])
             }

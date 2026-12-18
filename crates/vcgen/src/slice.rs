@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 
+use tminus_ir::term::{TermId, TermOp, Ty};
+
 use crate::VcError;
 use crate::state::{Storage, Val};
-use crate::term::{FALSE, GO_INT, TRUE, TermId, TermOp, Terms, Ty};
+use crate::term::{FALSE, GO_INT, TRUE, Terms};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SliceHeader {

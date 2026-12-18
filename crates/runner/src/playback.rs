@@ -5,8 +5,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
-use vcgen::ir::{LocalDecl, Program, Spec, Stmt, TrapKind, Type};
-use vcgen::{Obligation, ObligationKind};
+use tminus_ir::ir::{Func, LocalDecl, Program, Spec, Stmt, TrapKind, Type};
+use tminus_ir::{Obligation, ObligationKind};
 
 struct TempFileGuard(PathBuf);
 
@@ -216,7 +216,7 @@ func {name}(t *testing.T) {{
 
 fn build_go_args(
     program: &Program,
-    func: &vcgen::ir::Func,
+    func: &Func,
     model: &BTreeMap<String, String>,
 ) -> Result<Vec<String>, String> {
     let argument = |local: &LocalDecl| {

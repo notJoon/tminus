@@ -10,8 +10,13 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
-use vcgen::ir::{Expect, Program, Spec};
-use vcgen::{CallTarget, ObligationId, ObligationKind, VerificationConditions, generate};
+use tminus_ir::ir::{Expect, Program, Spec};
+use tminus_ir::term::TermOp;
+use tminus_ir::{
+    CallAssumption, CallTarget, CheckedProgram, ObligationId, ObligationKind,
+    VerificationConditions,
+};
+use vcgen::generate;
 
 type WorkerResult = (SpecResult, Option<Result<Replay, String>>);
 
@@ -118,7 +123,7 @@ impl ProgramInput<'_> {
 }
 
 fn spec_index(raw: &[u8], hash: bool) -> io::Result<Vec<IndexedSpec>> {
-    let program = vcgen::parse_program(raw).map_err(io::Error::other)?;
+    let program = tminus_ir::parse_program(raw).map_err(io::Error::other)?;
     if program.specs.is_empty() {
         return Err(io::Error::other("program contains no specs"));
     }
@@ -157,14 +162,13 @@ pub fn worker(index: usize, opts: WorkerOptions, timeout: Duration) -> io::Resul
     let start = Instant::now();
     let mut raw = Vec::new();
     io::stdin().read_to_end(&mut raw)?;
-    let program = vcgen::parse_program(&raw).map_err(io::Error::other)?;
-    let spec = program
-        .specs
-        .get(index)
-        .ok_or_else(|| io::Error::other("invalid spec index"))?;
+    let program = tminus_ir::parse_program(&raw).map_err(io::Error::other)?;
+    program
+        .spec(index)
+        .map_err(|_| io::Error::other("invalid spec index"))?;
     let result = verify(
         &program,
-        spec,
+        index,
         timeout.saturating_sub(start.elapsed()),
         opts,
     );
@@ -257,10 +261,16 @@ impl VerificationMode<'_> {
     }
 }
 
-fn verify(program: &Program, spec: &Spec, timeout: Duration, opts: WorkerOptions) -> WorkerResult {
+fn verify(
+    program: &CheckedProgram,
+    spec_index: usize,
+    timeout: Duration,
+    opts: WorkerOptions,
+) -> WorkerResult {
     let start = Instant::now();
+    let spec = &program.specs[spec_index];
     let base = IndexedSpec::new(spec, None).into_row();
-    let vc = match generate(program, spec) {
+    let vc = match generate(program, spec_index) {
         Ok(vc) => vc,
         Err(e) => {
             return (
@@ -277,7 +287,7 @@ fn verify(program: &Program, spec: &Spec, timeout: Duration, opts: WorkerOptions
             );
         }
     };
-    let names = (!opts.raw_model).then_some(program);
+    let names = (!opts.raw_model).then_some(program.as_ref());
     let (verdict, error, outcome) = match solve(
         opts.query,
         &vc,
@@ -322,15 +332,15 @@ fn verify(program: &Program, spec: &Spec, timeout: Duration, opts: WorkerOptions
 
 fn report_assumptions(
     program: &Program,
-    sites: Vec<vcgen::CallAssumption>,
+    sites: Vec<CallAssumption>,
 ) -> Vec<ReportedAssumption> {
     sites
         .into_iter()
         .map(|site| ReportedAssumption {
-            kind: site.kind.into(),
-            implementor_limit: site.implementor_limit,
+            kind: site.kind.as_str().into(),
+            implementor_limit: site.kind.implementor_limit(),
             target: match site.target {
-                CallTarget::Contract(id) => program.contract_targets[id.0 as usize].clone(),
+                CallTarget::Contract(id) => program.contract_targets[id.index()].clone(),
                 CallTarget::Named(name) => name,
             },
             predicate: site.predicate,
@@ -412,11 +422,9 @@ fn report_obligations(
             let id = ObligationId(i as u32);
             let span = ob.origin.span;
             let model = models.remove(&id);
-            let predicate = match (&ob.kind, &vc.terms[ob.predicate.0 as usize].op) {
-                (ObligationKind::Postcondition, vcgen::term::TermOp::Raw(id))
-                    if model.is_some() =>
-                {
-                    Some(vc.raws[id.0 as usize].text.clone())
+            let predicate = match (&ob.kind, &vc.terms[ob.predicate].op) {
+                (ObligationKind::Postcondition, TermOp::Raw(id)) if model.is_some() => {
+                    Some(vc.raws[id.index()].text.clone())
                 }
                 _ => None,
             };

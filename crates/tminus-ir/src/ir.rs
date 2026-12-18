@@ -1,12 +1,12 @@
-//! Mirror of the CheckedProgram JSON written by internal/ir.
+//! Mirror of the CheckedProgram JSON written by Go `internal/ir`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
-use crate::term::Ty;
-use crate::{VcError, at};
+use crate::{CheckedProgram, IrError, at};
 
+/// Supported wire format version of the lowered Go IR JSON.
 pub const VERSION: u32 = 5;
 
 // Go encodes nil slices and maps as null.
@@ -19,10 +19,34 @@ mod ne {
     }
 }
 
+fn non_empty_seq<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let items: Option<Vec<serde::de::IgnoredAny>> = Option::deserialize(d)?;
+    Ok(items.is_some_and(|v| !v.is_empty()))
+}
+
 id!(
-    ContractId, FileId, TypeId, FuncId, GlobalId, LocalId, ValueId, LabelId, StmtId
+    /// Index into [`Program::contract_targets`].
+    ContractId,
+    /// Index into [`Program::files`].
+    FileId,
+    /// Index into [`Program::types`].
+    TypeId,
+    /// Index into [`Program::funcs`].
+    FuncId,
+    /// Index into lowered package globals.
+    GlobalId,
+    /// Index into [`Func::locals`].
+    LocalId,
+    /// Index into [`Func::values`].
+    ValueId,
+    /// Forward-jump label identifier within a [`Func`].
+    LabelId,
+    /// Statement identifier within a [`Func`].
+    StmtId
 );
 
+/// Deserialized lowered Go program. Validate with [`Program::validate`] (or load directly
+/// via [`crate::parse_program`]) before passing to verification-condition generation.
 #[derive(Debug, Deserialize)]
 pub struct Program {
     pub version: u32,
@@ -36,8 +60,9 @@ pub struct Program {
     pub type_labels: BTreeMap<TypeId, String>,
     #[serde(with = "ne")]
     pub funcs: Vec<Func>,
-    #[serde(with = "ne")]
-    pub globals: Vec<serde::de::IgnoredAny>,
+    /// Whether the lowered program declared any package-level globals.
+    #[serde(rename = "globals", default, deserialize_with = "non_empty_seq")]
+    pub has_globals: bool,
     pub global_init: FuncId,
     #[serde(with = "ne")]
     pub init_funcs: Vec<FuncId>,
@@ -46,74 +71,65 @@ pub struct Program {
 }
 
 impl Program {
-    pub(crate) fn ty(&self, id: TypeId) -> Result<&Type, VcError> {
+    /// Validates all structural invariants and wraps `self` in a [`CheckedProgram`].
+    pub fn validate(self) -> Result<CheckedProgram, IrError> {
+        crate::validate(self)
+    }
+
+    /// Checks all structural invariants without taking ownership.
+    pub fn check(&self) -> Result<(), IrError> {
+        crate::validate::check(self)
+    }
+
+    /// Looks up a type entry by [`TypeId`].
+    pub fn ty(&self, id: TypeId) -> Result<&Type, IrError> {
         at(&self.types, id.0, "TypeId")
     }
 
-    /// Unwraps a `Type::Named` wrapper to its concrete or interface representation.
-    pub fn underlying(&self, id: TypeId) -> Result<&Type, VcError> {
+    /// Unwraps a [`Type::Named`] wrapper to its concrete or interface representation.
+    pub fn underlying(&self, id: TypeId) -> Result<&Type, IrError> {
         match self.ty(id)? {
             Type::Named { underlying, .. } => self.ty(*underlying),
             ty => Ok(ty),
         }
     }
 
-    pub(crate) fn func(&self, id: FuncId) -> Result<&Func, VcError> {
+    /// Looks up a lowered function by [`FuncId`].
+    pub fn func(&self, id: FuncId) -> Result<&Func, IrError> {
         at(&self.funcs, id.0, "FuncId")
     }
 
-    pub(crate) fn contract_name(&self, id: ContractId) -> Result<&str, VcError> {
+    /// Looks up a spec by zero-based index.
+    pub fn spec(&self, index: usize) -> Result<&Spec, IrError> {
+        self.specs
+            .get(index)
+            .ok_or_else(|| IrError::InvalidIr(format!("spec index {index} out of range")))
+    }
+
+    /// Looks up a contract target name by [`ContractId`].
+    pub fn contract_name(&self, id: ContractId) -> Result<&str, IrError> {
         at(&self.contract_targets, id.0, "ContractId").map(String::as_str)
     }
 
     /// Human-readable Go type name for diagnostics and closed-interface reports.
-    pub(crate) fn type_label(&self, id: TypeId) -> String {
+    pub fn type_label(&self, id: TypeId) -> String {
         if let Some(label) = self.type_labels.get(&id) {
             return label.clone();
         }
-        match self.types.get(id.0 as usize) {
+        match self.types.get(id.index()) {
             Some(Type::Named { name, .. }) => name.clone(),
             _ => format!("type#{}", id.0),
         }
     }
-
-    /// Lowers a scalar or 1D scalar-array IR type into its symbolic `term::Ty`.
-    pub(crate) fn term_ty(&self, id: TypeId) -> Result<Ty, VcError> {
-        match self.underlying(id)? {
-            Type::Array { elem, .. } => {
-                let element = self.underlying(*elem)?;
-                if matches!(element, Type::Array { .. } | Type::External { .. }) {
-                    return unsupported!("array element {element:?}");
-                }
-                Ok(Ty::Array {
-                    index: Box::new(Ty::MathInt),
-                    elem: Box::new(self.term_ty(*elem)?),
-                })
-            }
-            source => scalar_ty(source, id),
-        }
-    }
 }
 
-pub(crate) fn scalar_ty(source: &Type, id: TypeId) -> Result<Ty, VcError> {
-    match source {
-        Type::Int { bits, signed } => Ok(Ty::Int {
-            bits: *bits,
-            signed: *signed,
-        }),
-        Type::External { name } if name == "func" => Ok(Ty::Sort(format!("Func_{}", id.0))),
-        Type::External { .. } => Ok(Ty::Sort(format!("Ext_{}", id.0))),
-        Type::String => Ok(Ty::Str),
-        Type::Bool => Ok(Ty::Bool),
-        other => unsupported!("type {other:?}"),
-    }
-}
-
+/// Source file entry referenced by [`Span::file`].
 #[derive(Debug, Deserialize)]
 pub struct File {
     pub path: String,
 }
 
+/// Source code span within a [`File`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct Span {
     pub file: FileId,
@@ -123,25 +139,29 @@ pub struct Span {
     pub col: u32,
 }
 
+/// Location of a predicate or harness element inside a suite spec file.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub struct SpecPath {
     pub spec: String,
     pub field: String,
 }
 
+/// Statement-level source provenance attached to each [`Stmt`] in the IR JSON.
 #[derive(Clone, Debug, Deserialize)]
-pub struct Origin {
+pub struct StmtOrigin {
     pub stmt: StmtId,
     pub span: Option<Span>,
     pub spec: Option<SpecPath>,
 }
 
+/// Lowered string literal binding for a contract [`Predicate`].
 #[derive(Debug, Deserialize)]
 pub struct LiteralBind {
     pub name: String,
     pub string_hex: String,
 }
 
+/// Raw SMT contract predicate attached to a [`ContractId`].
 #[derive(Debug, Deserialize)]
 pub struct Predicate {
     pub text: String,
@@ -151,6 +171,7 @@ pub struct Predicate {
     pub literals: Vec<LiteralBind>,
 }
 
+/// Verification specification entry in [`Program::specs`].
 #[derive(Debug, Deserialize)]
 pub struct Spec {
     #[serde(default)]
@@ -173,6 +194,7 @@ pub struct Spec {
     pub smt_defs: Vec<RawDef>,
 }
 
+/// Expected solver verdict for a [`Spec`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Expect {
@@ -182,11 +204,13 @@ pub enum Expect {
     Vacuous,
 }
 
+/// Verbatim SMT-LIB definition snippet included with a [`Spec`].
 #[derive(Debug, Deserialize)]
 pub struct RawDef {
     pub text: String,
 }
 
+/// Go type lowered into the IR type table.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Type {
@@ -237,6 +261,7 @@ pub enum Type {
     },
 }
 
+/// Field declaration inside [`Type::Struct`].
 #[derive(Debug, Deserialize)]
 pub struct Field {
     pub name: String,
@@ -244,6 +269,7 @@ pub struct Field {
     pub ty: TypeId,
 }
 
+/// Method signature inside [`Type::Interface`].
 #[derive(Debug, Deserialize)]
 pub struct IfaceMethod {
     pub index: usize,
@@ -253,6 +279,7 @@ pub struct IfaceMethod {
     pub results: Vec<TypeId>,
 }
 
+/// Lowered Go function or spec harness.
 #[derive(Debug, Deserialize)]
 pub struct Func {
     pub contract: Option<ContractId>,
@@ -271,15 +298,24 @@ pub struct Func {
 }
 
 impl Func {
-    pub(crate) fn value_ty(&self, id: ValueId) -> Result<TypeId, VcError> {
+    /// Looks up the IR [`TypeId`] of an SSA [`ValueId`].
+    pub fn value_ty(&self, id: ValueId) -> Result<TypeId, IrError> {
         at(&self.values, id.0, "ValueId").copied()
     }
 
-    pub(crate) fn local(&self, id: LocalId) -> Result<&LocalDecl, VcError> {
+    /// Looks up a local variable declaration by [`LocalId`].
+    pub fn local(&self, id: LocalId) -> Result<&LocalDecl, IrError> {
         at(&self.locals, id.0, "LocalId")
+    }
+
+    /// Returns `true` if control can statically reach the end of [`Func::body`]
+    /// without returning or unconditionally panicking.
+    pub fn falls_through(&self) -> bool {
+        crate::validate::falls_through(&self.body)
     }
 }
 
+/// Local variable declaration in [`Func::locals`].
 #[derive(Debug, Deserialize)]
 pub struct LocalDecl {
     pub name: String,
@@ -287,17 +323,19 @@ pub struct LocalDecl {
     pub ty: TypeId,
 }
 
+/// Sequence of IR statements.
 pub type Block = Vec<Stmt>;
 
 macro_rules! stmts {
     ($($variant:ident => $wire:literal { $($(#[$meta:meta])* $field:ident : $ty:ty),* $(,)? }),+ $(,)?) => {
+        /// Structured IR statement.
         #[derive(Debug, Deserialize)]
         #[serde(tag = "kind", rename_all = "snake_case")]
         pub enum Stmt {
             $(
                 $variant {
                     #[serde(flatten)]
-                    origin: Origin,
+                    origin: StmtOrigin,
                     $($(#[$meta])* $field: $ty,)*
                 },
             )+
@@ -305,7 +343,7 @@ macro_rules! stmts {
 
         impl Stmt {
             /// Wire `kind` tag of this statement.
-            pub(crate) fn name(&self) -> &'static str {
+            pub fn name(&self) -> &'static str {
                 match self {
                     $(Self::$variant { .. } => $wire,)+
                 }
@@ -358,6 +396,7 @@ stmts! {
     Return => "return" { #[serde(with = "ne")] vals: Vec<Operand> },
 }
 
+/// Role of a symbol bound into a raw SMT expression or contract predicate.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum BindRole {
@@ -367,12 +406,15 @@ pub enum BindRole {
     PreObserve,
     Observe,
     Literal,
+    /// Synthesized by VC generation for contract `argN` bindings (never present in IR JSON).
     #[serde(skip)]
     Argument,
+    /// Synthesized by VC generation for contract `resultN` bindings (never present in IR JSON).
     #[serde(skip)]
     Result,
 }
 
+/// Operand binding in [`Stmt::Raw`].
 #[derive(Debug, Deserialize)]
 pub struct Bind {
     pub role: BindRole,
@@ -382,6 +424,7 @@ pub struct Bind {
     pub val: Operand,
 }
 
+/// Addressable storage location in [`Stmt::Assign`], [`Stmt::Load`], and [`Stmt::AddrOf`].
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Place {
@@ -394,6 +437,7 @@ pub enum Place {
 }
 
 impl Place {
+    /// Strips enclosing [`Place::FieldOf`] projections to return the base place.
     pub fn root(&self) -> &Self {
         let mut root = self;
         while let Self::FieldOf { base, .. } = root {
@@ -403,6 +447,7 @@ impl Place {
     }
 }
 
+/// Value operand in expressions and statements.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Operand {
@@ -421,6 +466,7 @@ pub enum Operand {
     },
 }
 
+/// Pure expression operator in [`Stmt::Eval`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
@@ -456,13 +502,14 @@ pub enum Op {
 
 macro_rules! trap_kinds {
     ($($variant:ident => $wire:literal),+ $(,)?) => {
+        /// Runtime safety trap kind checked by [`Stmt::Trap`].
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
         pub enum TrapKind {
             $(#[serde(rename = $wire)] $variant,)+
         }
 
         impl TrapKind {
-            /// Wire name, matching the serde names above and internal/ir.
+            /// Wire name, matching the serde names above and Go `internal/ir`.
             pub fn as_str(self) -> &'static str {
                 match self {
                     $(Self::$variant => $wire,)+
@@ -486,6 +533,7 @@ trap_kinds! {
     Panic => "no_panic",
 }
 
+/// Target metadata for [`Stmt::Call`].
 #[derive(Debug, Deserialize)]
 pub struct Callee {
     pub contract: Option<ContractId>,
@@ -497,6 +545,7 @@ pub struct Callee {
     pub name: String,
 }
 
+/// Dispatch classification for [`Callee`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CalleeKind {

@@ -1,7 +1,7 @@
 //! Fixed-width integer wrapping and algebraic bitwise encodings over SMT `Int`.
 
 use num_bigint::{BigInt, Sign};
-use vcgen::term::{self, Term, TermId, TermOp, Ty};
+use tminus_ir::term::{self, Term, TermId, TermOp, Ty};
 
 use crate::EncodeError;
 use crate::encode::{TermEncoder, invalid_vc};

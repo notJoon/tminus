@@ -1,16 +1,18 @@
-//! Reads a CheckedProgram and generates VerificationConditions.
-
-macro_rules! id {
-    ($($name:ident),* $(,)?) => {$(
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize)]
-        #[serde(transparent)]
-        pub struct $name(pub u32);
-    )*};
-}
+//! Symbolically executes a validated [`tminus_ir::CheckedProgram`] spec harness into
+//! [`tminus_ir::VerificationConditions`].
+//!
+//! # Example
+//!
+//! ```no_run
+//! let raw = std::fs::read("program.json").unwrap();
+//! let program = tminus_ir::parse_program(&raw).unwrap();
+//! let vc = vcgen::generate(&program, 0).unwrap();
+//! println!("generated {} obligations", vc.obligations.len());
+//! ```
 
 macro_rules! invalid_ir {
     ($($tt:tt)*) => {
-        Err($crate::VcError::InvalidIr(format!($($tt)*)))
+        Err($crate::VcError::Ir(tminus_ir::IrError::InvalidIr(format!($($tt)*))))
     };
 }
 
@@ -20,152 +22,71 @@ macro_rules! unsupported {
     };
 }
 
-pub mod ir;
-pub mod term;
-
 mod call;
 mod eval;
 mod exec;
 mod slice;
 mod state;
-mod validate;
+mod term;
 mod value;
 
 pub use exec::generate;
-pub use validate::{parse_program, validate};
 
-use ir::{FuncId, Span, SpecPath, StmtId, TrapKind};
-use term::{TermId, TermTable};
+use tminus_ir::IrError;
+use tminus_ir::ir::{Program, Type, TypeId};
+use tminus_ir::term::Ty;
 
-id!(ObligationId, AssumptionId, RawId);
-
-/// Output of VC generation for one spec.
-#[derive(Debug)]
-pub struct VerificationConditions {
-    /// Applied contracts, including predicates without a result-to-predicate witness edge.
-    pub applied_contracts: std::collections::BTreeMap<ir::ContractId, Vec<(TermId, TermId)>>,
-    pub model_values: Vec<ModelValue>,
-    pub call_assumptions: Vec<CallAssumption>,
-    pub spec: String,
-    pub smt_defs: Vec<String>,
-    pub terms: TermTable,
-    pub raws: Vec<RawSmt>,
-    pub assumptions: Vec<Assumption>,
-    pub obligations: Vec<Obligation>,
-}
-
-#[derive(Debug)]
-pub struct ModelValue {
-    pub scope: WitnessScope,
-    pub ty: ir::TypeId,
-    pub name: String,
-    pub term: TermId,
-    pub active: TermId,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum WitnessScope {
-    Reachable,
-    Input,
-    Claim(usize),
-}
-
-#[derive(Debug)]
-pub enum CallTarget {
-    Contract(ir::ContractId),
-    Named(String),
-}
-
-#[derive(Debug)]
-pub struct CallAssumption {
-    pub implementor_limit: Option<usize>,
-    pub kind: &'static str,
-    pub target: CallTarget,
-    pub origin: Origin,
-    pub predicate: Option<String>,
-}
-
-/// Holds on every path of the harness, e.g. preconditions and decl domains.
-#[derive(Debug)]
-pub struct Assumption {
-    pub term: TermId,
-    pub origin: Origin,
-}
-
-/// Must be true on its path: `guard => predicate`. Two source sites that share
-/// a term stay separate obligations.
-#[derive(Debug)]
-pub struct Obligation {
-    pub kind: ObligationKind,
-    pub guard: TermId,
-    pub predicate: TermId,
-    pub origin: Origin,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ObligationKind {
-    Trap(TrapKind),
-    LoopExhaustion,
-    Postcondition,
-}
-
-#[derive(Clone, Debug)]
-pub struct Origin {
-    pub func: FuncId,
-    pub stmt: StmtId,
-    pub span: Option<Span>,
-    pub spec: Option<SpecPath>,
-}
-
-impl Origin {
-    pub fn location(&self, files: &[ir::File]) -> String {
-        if let Some(span) = self.span {
-            let path = files
-                .get(span.file.0 as usize)
-                .map_or("<unknown>", |f| &f.path);
-            format!("{path}:{}:{}", span.line, span.col)
-        } else if let Some(spec) = &self.spec {
-            format!("{}:{}", spec.spec, spec.field)
-        } else {
-            format!("func#{}@stmt#{}", self.func.0, self.stmt.0)
-        }
-    }
-}
-
-/// A raw SMT escape. Raw terms take the bound terms as args in `binds` order.
-#[derive(Debug)]
-pub struct RawSmt {
-    pub text: String,
-    pub binds: Vec<RawBind>,
-    pub origin: Origin,
-}
-
-#[derive(Debug)]
-pub struct RawBind {
-    pub ty: Option<ir::TypeId>,
-    pub name: String,
-    pub role: ir::BindRole,
-    pub referenced: bool,
-}
-
+/// Errors produced while symbolically executing a spec harness.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum VcError {
-    #[error(
-        "unsupported IR version {0}; regenerate the program from its suite spec with tminus-lower"
-    )]
-    UnsupportedVersion(u32),
+    /// An IR structural or version invariant failed.
+    #[error(transparent)]
+    Ir(#[from] IrError),
+    /// The harness uses a Go or spec feature not supported by VC generation.
     #[error("unsupported feature: {0}")]
     Unsupported(String),
-    #[error("invalid IR: {0}")]
-    InvalidIr(String),
+    /// The OS failed to allocate the dedicated execution thread stack.
+    #[error("allocate execution stack: {0}")]
+    ExecutionStack(String),
 }
 
 pub(crate) fn at<'v, T>(v: &'v [T], id: u32, what: &str) -> Result<&'v T, VcError> {
     v.get(id as usize)
-        .ok_or_else(|| VcError::InvalidIr(format!("{what} {id} out of range")))
+        .ok_or_else(|| VcError::Ir(IrError::InvalidIr(format!("{what} {id} out of range"))))
 }
 
 pub(crate) fn at_mut<'v, T>(v: &'v mut [T], id: u32, what: &str) -> Result<&'v mut T, VcError> {
     v.get_mut(id as usize)
-        .ok_or_else(|| VcError::InvalidIr(format!("{what} {id} out of range")))
+        .ok_or_else(|| VcError::Ir(IrError::InvalidIr(format!("{what} {id} out of range"))))
+}
+
+/// Lowers a scalar or 1D scalar-array IR type into its symbolic [`Ty`].
+pub(crate) fn term_ty(program: &Program, id: TypeId) -> Result<Ty, VcError> {
+    match program.underlying(id)? {
+        Type::Array { elem, .. } => {
+            let element = program.underlying(*elem)?;
+            if matches!(element, Type::Array { .. } | Type::External { .. }) {
+                return unsupported!("array element {element:?}");
+            }
+            Ok(Ty::Array {
+                index: Box::new(Ty::MathInt),
+                elem: Box::new(term_ty(program, *elem)?),
+            })
+        }
+        source => scalar_ty(source, id),
+    }
+}
+
+pub(crate) fn scalar_ty(source: &Type, id: TypeId) -> Result<Ty, VcError> {
+    match source {
+        Type::Int { bits, signed } => Ok(Ty::Int {
+            bits: *bits,
+            signed: *signed,
+        }),
+        Type::External { name } if name == "func" => Ok(Ty::Sort(format!("Func_{}", id.0))),
+        Type::External { .. } => Ok(Ty::Sort(format!("Ext_{}", id.0))),
+        Type::String => Ok(Ty::Str),
+        Type::Bool => Ok(Ty::Bool),
+        other => unsupported!("type {other:?}"),
+    }
 }
