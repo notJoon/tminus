@@ -120,39 +120,41 @@ pub fn run_safety_scan(
 ) -> SolverOutcome {
     let start = Instant::now();
     let mut result = run_with_model(query, expected, timeout, program);
-    if result.verdict == Verdict::Sat && result.witness_error.is_none() {
-        // A counterexample proved the premises satisfiable, so follow-ups skip the vacuity recheck.
-        let mut current = query.clone();
-        let unchecked = loop {
-            let Some(next_query) =
-                current.filter_witnesses(|w| !result.models.contains_key(&w.obligation))
-            else {
-                break None;
-            };
-            current = next_query;
-            let remaining = timeout.saturating_sub(start.elapsed());
-            if remaining.is_zero() {
-                break Some((current.witnesses.len(), "timeout".to_owned()));
-            }
-            let next = solve_with_model(&current, expected, remaining, program);
-            break match next.verdict {
-                Verdict::Unsat => None,
-                Verdict::Sat if next.witness_error.is_none() => {
-                    result.models.extend(next.models);
-                    continue;
-                }
-                Verdict::Sat => next.witness_error.map(|r| (current.witnesses.len(), r)),
-                Verdict::Timeout => Some((current.witnesses.len(), "timeout".to_owned())),
-                Verdict::Unknown(reason) => {
-                    Some((current.witnesses.len(), format!("unknown ({reason})")))
-                }
-                Verdict::Error(reason) => Some((current.witnesses.len(), reason)),
-                Verdict::Vacuous => unreachable!("follow-up skips the premise recheck"),
-            };
+    if result.verdict != Verdict::Sat || result.witness_error.is_some() {
+        result.elapsed = start.elapsed();
+        return result;
+    }
+    // A counterexample proved the premises satisfiable, so follow-ups skip the vacuity recheck.
+    let mut current = query.clone();
+    let unchecked = loop {
+        let Some(next_query) =
+            current.filter_witnesses(|w| !result.models.contains_key(&w.obligation))
+        else {
+            break None;
         };
-        if let Some((remaining, reason)) = unchecked {
-            result.solver_note = Some(format!("{remaining} obligations unchecked after {reason}"));
+        current = next_query;
+        let remaining = timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            break Some((current.witnesses.len(), "timeout".to_owned()));
         }
+        let next = solve_with_model(&current, expected, remaining, program);
+        break match next.verdict {
+            Verdict::Unsat => None,
+            Verdict::Sat if next.witness_error.is_none() => {
+                result.models.extend(next.models);
+                continue;
+            }
+            Verdict::Sat => next.witness_error.map(|r| (current.witnesses.len(), r)),
+            Verdict::Timeout => Some((current.witnesses.len(), "timeout".to_owned())),
+            Verdict::Unknown(reason) => {
+                Some((current.witnesses.len(), format!("unknown ({reason})")))
+            }
+            Verdict::Error(reason) => Some((current.witnesses.len(), reason)),
+            Verdict::Vacuous => unreachable!("follow-up skips the premise recheck"),
+        };
+    };
+    if let Some((remaining, reason)) = unchecked {
+        result.solver_note = Some(format!("{remaining} obligations unchecked after {reason}"));
     }
     result.elapsed = start.elapsed();
     result

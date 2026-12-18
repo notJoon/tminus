@@ -33,45 +33,7 @@ pub(crate) use invalid_vc;
 /// - conflicting raw bindings for the same symbol ([`EncodeError::ConflictingBinding`]), or
 /// - unsupported term sorts ([`EncodeError::Unsupported`]).
 pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQuery, EncodeError> {
-    let mut enc = TermEncoder::new(vc);
-
-    let assumption_lines: Vec<String> = vc
-        .assumptions
-        .iter()
-        .map(|a| Ok(format!("(assert {})", enc.encode_term(a.term)?)))
-        .collect::<Result<_, EncodeError>>()?;
-
-    let ob_exprs: Vec<_> = vc
-        .obligations
-        .iter()
-        .enumerate()
-        .filter(|(_, ob)| config.check_safety || !matches!(ob.kind, ObligationKind::Trap(_)))
-        .map(|(idx, ob)| {
-            let pred = enc.encode_term(ob.predicate)?.to_owned();
-            let expr = if matches!(enc.term_at(ob.guard)?.op, TermOp::Bool(true)) {
-                pred
-            } else {
-                format!("(=> {} {pred})", enc.encode_term(ob.guard)?)
-            };
-            Ok((ObligationId(idx as u32), expr))
-        })
-        .collect::<Result<_, EncodeError>>()?;
-
-    let built = enc.build_witnesses(&ob_exprs)?;
-    let body = render_body(&enc, &vc.smt_defs, &assumption_lines, &built.probe_lines);
-
-    Ok(SmtQuery {
-        string_literals: enc.literals,
-        spec: vc.spec.clone(),
-        logic: "ALL".into(),
-        body,
-        goal: built.goal,
-        probes: built.probes,
-        witnesses: built.witnesses,
-        assumptions: (0..vc.assumptions.len() as u32).map(AssumptionId).collect(),
-        raws: (0..vc.raws.len() as u32).map(RawId).collect(),
-        config,
-    })
+    TermEncoder::new(vc).encode_query(config)
 }
 
 fn format_byte_seq(hex: &str) -> String {
@@ -83,86 +45,6 @@ fn format_byte_seq(hex: &str) -> String {
         .map(|i| format!("(seq.unit #x{})", &hex[i..i + 2]))
         .collect();
     format!("(seq.++ (as seq.empty Str) {})", units.join(" "))
-}
-
-fn render_body(
-    enc: &TermEncoder<'_>,
-    smt_defs: &[String],
-    assumption_lines: &[String],
-    probe_lines: &[String],
-) -> String {
-    let sorts = enc.sorts.iter().map(|sort| {
-        if sort == "Str" && enc.byte_sequences {
-            "(define-sort Str () (Seq (_ BitVec 8)))".into()
-        } else {
-            format!("(declare-sort {sort} 0)")
-        }
-    });
-    let decls = enc
-        .decls
-        .iter()
-        .chain(smt_defs)
-        .chain(&enc.binding_defs)
-        .cloned();
-    let literal_axioms: Vec<String> = if enc.byte_sequences {
-        enc.literals
-            .iter()
-            .map(|lit| format!("(assert (= {} {}))", lit.name, format_byte_seq(&lit.hex)))
-            .collect()
-    } else if enc.literals.len() > 1 {
-        let names: Vec<_> = enc.literals.iter().map(|lit| lit.name.as_str()).collect();
-        vec![format!("(assert (distinct {}))", names.join(" "))]
-    } else {
-        vec![]
-    };
-    let len_axioms: Vec<String> = if enc.functions.contains_key(STRING_LEN) {
-        let lit_lens = enc.literals.iter().map(|lit| {
-            format!(
-                "(assert (= ({STRING_LEN} {}) {}))",
-                lit.name,
-                lit.hex.len() / 2
-            )
-        });
-        // A model may otherwise assign the default length zero to an unmeasured input.
-        let non_empty_vars = enc
-            .literals
-            .iter()
-            .find(|lit| lit.hex.is_empty())
-            .into_iter()
-            .flat_map(|empty| {
-                enc.vc
-                    .terms
-                    .iter()
-                    .zip(&enc.memo)
-                    .filter_map(move |((_, term), name)| {
-                        (term.ty == Ty::Str && matches!(term.op, TermOp::Var(_)))
-                            .then_some(name.as_deref())
-                            .flatten()
-                            .map(|name| {
-                                format!(
-                                    "(assert (or (= {name} {}) (> ({STRING_LEN} {name}) 0)))",
-                                    empty.name
-                                )
-                            })
-                    })
-            });
-        lit_lens.chain(non_empty_vars).collect()
-    } else {
-        vec![]
-    };
-
-    let lines: Vec<String> = sorts
-        .chain(decls)
-        .chain(literal_axioms)
-        .chain(len_axioms)
-        .chain(assumption_lines.iter().cloned())
-        .chain(probe_lines.iter().cloned())
-        .collect();
-    if lines.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n", lines.join("\n"))
-    }
 }
 
 fn reserved_tokens(text: &str) -> impl Iterator<Item = String> + '_ {
@@ -264,6 +146,130 @@ impl<'a> TermEncoder<'a> {
         }
     }
 
+    fn encode_query(mut self, config: EncoderConfig) -> Result<SmtQuery, EncodeError> {
+        let assumption_lines = self.encode_assumptions()?;
+        let ob_exprs = self.encode_obligations(config)?;
+        let built = self.build_witnesses(&ob_exprs)?;
+        let body = self.render_body(&assumption_lines, &built.probe_lines);
+
+        Ok(SmtQuery {
+            string_literals: self.literals,
+            spec: self.vc.spec.clone(),
+            logic: "ALL".into(),
+            body,
+            goal: built.goal,
+            probes: built.probes,
+            witnesses: built.witnesses,
+            assumptions: (0..self.vc.assumptions.len() as u32)
+                .map(AssumptionId)
+                .collect(),
+            raws: (0..self.vc.raws.len() as u32).map(RawId).collect(),
+            config,
+        })
+    }
+
+    fn encode_assumptions(&mut self) -> Result<Vec<String>, EncodeError> {
+        self.vc
+            .assumptions
+            .iter()
+            .map(|a| Ok(format!("(assert {})", self.encode_term(a.term)?)))
+            .collect()
+    }
+
+    fn encode_obligation(&mut self, ob: &tminus_ir::Obligation) -> Result<String, EncodeError> {
+        let pred = self.encode_term(ob.predicate)?.to_owned();
+        if matches!(self.term_at(ob.guard)?.op, TermOp::Bool(true)) {
+            return Ok(pred);
+        }
+        Ok(format!("(=> {} {pred})", self.encode_term(ob.guard)?))
+    }
+
+    fn encode_obligations(
+        &mut self,
+        config: EncoderConfig,
+    ) -> Result<Vec<(ObligationId, String)>, EncodeError> {
+        self.vc
+            .obligations
+            .iter()
+            .enumerate()
+            .filter(|(_, ob)| config.check_safety || !matches!(ob.kind, ObligationKind::Trap(_)))
+            .map(|(idx, ob)| Ok((ObligationId(idx as u32), self.encode_obligation(ob)?)))
+            .collect()
+    }
+
+    fn render_literal_axioms(&self) -> Vec<String> {
+        if self.byte_sequences {
+            return self
+                .literals
+                .iter()
+                .map(|lit| format!("(assert (= {} {}))", lit.name, format_byte_seq(&lit.hex)))
+                .collect();
+        }
+        if self.literals.len() <= 1 {
+            return vec![];
+        }
+        let names: Vec<_> = self.literals.iter().map(|lit| lit.name.as_str()).collect();
+        vec![format!("(assert (distinct {}))", names.join(" "))]
+    }
+
+    fn render_len_axioms(&self) -> Vec<String> {
+        if !self.functions.contains_key(STRING_LEN) {
+            return vec![];
+        }
+        let lit_lens = self.literals.iter().map(|lit| {
+            format!(
+                "(assert (= ({STRING_LEN} {}) {}))",
+                lit.name,
+                lit.hex.len() / 2
+            )
+        });
+        // A model may otherwise assign the default length zero to an unmeasured input.
+        let Some(empty) = self.literals.iter().find(|lit| lit.hex.is_empty()) else {
+            return lit_lens.collect();
+        };
+        let non_empty_vars =
+            self.vc
+                .terms
+                .iter()
+                .zip(&self.memo)
+                .filter_map(|((_, term), name)| {
+                    let name = name.as_deref()?;
+                    (term.ty == Ty::Str && matches!(term.op, TermOp::Var(_))).then(|| {
+                        format!(
+                            "(assert (or (= {name} {}) (> ({STRING_LEN} {name}) 0)))",
+                            empty.name
+                        )
+                    })
+                });
+        lit_lens.chain(non_empty_vars).collect()
+    }
+
+    fn render_body(&self, assumption_lines: &[String], probe_lines: &[String]) -> String {
+        let sorts = self.sorts.iter().map(|sort| {
+            if sort == "Str" && self.byte_sequences {
+                return "(define-sort Str () (Seq (_ BitVec 8)))".into();
+            }
+            format!("(declare-sort {sort} 0)")
+        });
+        let decls = self
+            .decls
+            .iter()
+            .chain(&self.vc.smt_defs)
+            .chain(&self.binding_defs)
+            .cloned();
+        let lines: Vec<String> = sorts
+            .chain(decls)
+            .chain(self.render_literal_axioms())
+            .chain(self.render_len_axioms())
+            .chain(assumption_lines.iter().cloned())
+            .chain(probe_lines.iter().cloned())
+            .collect();
+        if lines.is_empty() {
+            return String::new();
+        }
+        format!("{}\n", lines.join("\n"))
+    }
+
     pub(crate) fn term_at(&self, id: TermId) -> Result<&'a Term, EncodeError> {
         self.vc
             .term(id)
@@ -324,24 +330,25 @@ impl<'a> TermEncoder<'a> {
     }
 
     pub(crate) fn encode_term(&mut self, id: TermId) -> Result<&str, EncodeError> {
-        if self.memo.get(id.index()).is_none_or(Option::is_none) {
-            let mut pending = vec![(id, false)];
-            while let Some((next, ready)) = pending.pop() {
-                if self.memo.get(next.index()).is_some_and(Option::is_some) {
-                    continue;
+        if self.memo.get(id.index()).is_some_and(Option::is_some) {
+            return Ok(self.encoded(id));
+        }
+        let mut pending = vec![(id, false)];
+        while let Some((next, ready)) = pending.pop() {
+            if self.memo.get(next.index()).is_some_and(Option::is_some) {
+                continue;
+            }
+            if ready {
+                self.encode_node(next)?;
+                continue;
+            }
+            let term = self.term_at(next)?;
+            pending.push((next, true));
+            for &arg in term.args.iter().rev() {
+                if arg.0 >= next.0 {
+                    return invalid_vc!("term dependency is not earlier than its use");
                 }
-                if ready {
-                    self.encode_node(next)?;
-                } else {
-                    let term = self.term_at(next)?;
-                    pending.push((next, true));
-                    for &arg in term.args.iter().rev() {
-                        if arg.0 >= next.0 {
-                            return invalid_vc!("term dependency is not earlier than its use");
-                        }
-                        pending.push((arg, false));
-                    }
-                }
+                pending.push((arg, false));
             }
         }
         Ok(self.encoded(id))
@@ -370,13 +377,10 @@ impl<'a> TermEncoder<'a> {
             TermOp::Or => nary("or", "false", &self.many(&term.args)),
             TermOp::Not => self.app("not", 1, &term.args)?,
             TermOp::Implies => self.app("=>", 2, &term.args)?,
-            TermOp::Eq => {
-                if let Some(bv_eq) = self.try_encode_bv_cmp(&term.op, &term.args)? {
-                    bv_eq
-                } else {
-                    self.app("=", 2, &term.args)?
-                }
-            }
+            TermOp::Eq => match self.try_encode_bv_cmp(&term.op, &term.args)? {
+                Some(bv_eq) => bv_eq,
+                None => self.app("=", 2, &term.args)?,
+            },
             TermOp::Select => self.app("select", 2, &term.args)?,
             TermOp::Ite => self.app("ite", 3, &term.args)?,
             TermOp::Store => self.app("store", 3, &term.args)?,
@@ -392,14 +396,12 @@ impl<'a> TermEncoder<'a> {
                         );
                     }
                 }
-                if let Some(bv_cmp) = self.try_encode_bv_cmp(&term.op, &term.args)? {
-                    bv_cmp
-                } else {
-                    self.app(
-                        if term.op == TermOp::Lt { "<" } else { "<=" },
-                        2,
-                        &term.args,
-                    )?
+                match self.try_encode_bv_cmp(&term.op, &term.args)? {
+                    Some(bv_cmp) => bv_cmp,
+                    None => {
+                        let sym = if term.op == TermOp::Lt { "<" } else { "<=" };
+                        self.app(sym, 2, &term.args)?
+                    }
                 }
             }
 
@@ -447,19 +449,15 @@ impl<'a> TermEncoder<'a> {
             TermOp::Raw(raw_id) => self.encode_raw(*raw_id, &term.args)?,
         };
 
-        let expr = if !term.args.is_empty()
-            && !matches!(term.op, TermOp::Raw(_))
-            && self.use_count(id) > 1
-        {
-            let name = self.names.fresh(format!("$term_{}", id.0));
-            let sort = self.sort_of(&term.ty)?;
-            self.binding_defs
-                .push(format!("(define-fun {name} () {sort} {expr})"));
-            name
-        } else {
-            expr
-        };
-        self.memo[id.index()] = Some(expr);
+        if term.args.is_empty() || matches!(term.op, TermOp::Raw(_)) || self.use_count(id) <= 1 {
+            self.memo[id.index()] = Some(expr);
+            return Ok(());
+        }
+        let name = self.names.fresh(format!("$term_{}", id.0));
+        let sort = self.sort_of(&term.ty)?;
+        self.binding_defs
+            .push(format!("(define-fun {name} () {sort} {expr})"));
+        self.memo[id.index()] = Some(name);
         Ok(())
     }
 
@@ -495,11 +493,10 @@ impl<'a> TermEncoder<'a> {
                 self.functions.insert(name.to_owned(), sig);
             }
         }
-        Ok(if term.args.is_empty() {
-            name.to_owned()
-        } else {
-            format!("({name} {})", self.many(&term.args).join(" "))
-        })
+        if term.args.is_empty() {
+            return Ok(name.to_owned());
+        }
+        Ok(format!("({name} {})", self.many(&term.args).join(" ")))
     }
 
     fn encode_var(&mut self, name: &str, ty: &Ty) -> Result<String, EncodeError> {
@@ -509,6 +506,38 @@ impl<'a> TermEncoder<'a> {
         let sort = self.sort_of(ty)?;
         self.decls.push(format!("(declare-const {name} {sort})"));
         Ok(name.to_owned())
+    }
+
+    fn bind_raw_arg(
+        &mut self,
+        bind: &tminus_ir::RawBind,
+        arg_id: TermId,
+    ) -> Result<Option<String>, EncodeError> {
+        let name = &bind.name;
+        if !is_valid_smt_ident(name) {
+            return Err(EncodeError::InvalidBindingName(name.clone()));
+        }
+        let sort = self.sort_of(&self.term_at(arg_id)?.ty)?;
+        if matches!(bind.role, BindRole::Argument | BindRole::Result) {
+            return Ok(Some(format!("({name} {})", self.encoded(arg_id))));
+        }
+        match self.raw_bindings.get(name) {
+            Some(&prev) if prev.term == arg_id && prev.role == bind.role => Ok(None),
+            Some(_) => Err(EncodeError::ConflictingBinding { name: name.clone() }),
+            None => {
+                let def = format!("(define-fun {name} () {sort} {})", self.encoded(arg_id));
+                self.raw_bindings.insert(
+                    name.clone(),
+                    RawBinding {
+                        term: arg_id,
+                        role: bind.role,
+                        ty: bind.ty,
+                    },
+                );
+                self.binding_defs.push(def);
+                Ok(None)
+            }
+        }
     }
 
     fn encode_raw(&mut self, raw_id: RawId, args: &[TermId]) -> Result<String, EncodeError> {
@@ -528,45 +557,12 @@ impl<'a> TermEncoder<'a> {
             .binds
             .iter()
             .zip(args)
-            .filter_map(|(bind, &arg_id)| {
-                let name = &bind.name;
-                if !is_valid_smt_ident(name) {
-                    return Some(Err(EncodeError::InvalidBindingName(name.clone())));
-                }
-                let sort = match self
-                    .term_at(arg_id)
-                    .and_then(|t| self.sort_of(&t.ty))
-                {
-                    Ok(sort) => sort,
-                    Err(err) => return Some(Err(err)),
-                };
-                if matches!(bind.role, BindRole::Argument | BindRole::Result) {
-                    return Some(Ok(format!("({name} {})", self.encoded(arg_id))));
-                }
-                match self.raw_bindings.get(name) {
-                    Some(&prev) if prev.term == arg_id && prev.role == bind.role => None,
-                    Some(_) => Some(Err(EncodeError::ConflictingBinding { name: name.clone() })),
-                    None => {
-                        let def = format!("(define-fun {name} () {sort} {})", self.encoded(arg_id));
-                        self.raw_bindings.insert(
-                            name.clone(),
-                            RawBinding {
-                                term: arg_id,
-                                role: bind.role,
-                                ty: bind.ty,
-                            },
-                        );
-                        self.binding_defs.push(def);
-                        None
-                    }
-                }
-            })
+            .filter_map(|(bind, &arg_id)| self.bind_raw_arg(bind, arg_id).transpose())
             .collect::<Result<_, _>>()?;
-        Ok(if locals.is_empty() {
-            raw.text.clone()
-        } else {
-            format!("(let ({}) {})", locals.join(""), raw.text)
-        })
+        if locals.is_empty() {
+            return Ok(raw.text.clone());
+        }
+        Ok(format!("(let ({}) {})", locals.join(""), raw.text))
     }
 }
 

@@ -7,7 +7,7 @@ use tminus_ir::ir::BindRole;
 use tminus_ir::term::{TermId, TermOp};
 use tminus_ir::{ContractWitness, ObligationId, WitnessScope};
 
-use crate::encode::{TermEncoder, nary};
+use crate::encode::{NameGen, RawBinding, TermEncoder, nary};
 use crate::{EncodeError, ProbeId, Witness, WitnessSource, WitnessValue};
 
 /// Deduplicates `(expr, sort)` pairs into 0-based `$witness.N` [`ProbeId`] indices.
@@ -23,23 +23,33 @@ impl Probes {
         let sort = enc.sort_of(&enc.term_at(id)?.ty)?;
         Ok(self.add(enc.encode_term(id)?, sort))
     }
+
+    fn emit(self, names: &mut NameGen) -> (Vec<String>, Vec<String>) {
+        self.0
+            .into_iter()
+            .enumerate()
+            .map(|(i, (expr, sort))| {
+                let name = names.fresh(format!("$witness.{i}"));
+                let def = format!("(declare-const {name} {sort})\n(assert (= {name} {expr}))");
+                (name, def)
+            })
+            .unzip()
+    }
 }
 
-pub(crate) struct BuiltWitnesses {
-    pub witnesses: Vec<Witness>,
-    pub probes: Vec<String>,
-    pub probe_lines: Vec<String>,
-    pub goal: String,
+/// Precomputed lookup tables for witness reachability across obligations.
+struct WitnessIndex {
+    contracts: HashMap<TermId, Vec<TermId>>,
+    pre_names: HashMap<TermId, Vec<String>>,
+    model_names: Vec<String>,
+    model_indices: HashMap<TermId, Vec<usize>>,
+    inputs: Vec<usize>,
+    claims: HashMap<usize, Vec<usize>>,
 }
 
-impl TermEncoder<'_> {
-    /// Collects reachable bindings and model values per obligation, returning witnesses,
-    /// probe names, probe declaration/assertion lines, and the negated violation goal.
-    pub(crate) fn build_witnesses(
-        &mut self,
-        obligations: &[(ObligationId, String)],
-    ) -> Result<BuiltWitnesses, EncodeError> {
-        let vc = self.vc;
+impl WitnessIndex {
+    fn build(enc: &TermEncoder<'_>) -> Result<Self, EncodeError> {
+        let vc = enc.vc;
         let contracts = vc.applied_contracts.values().flatten().fold(
             HashMap::<TermId, Vec<TermId>>::new(),
             |mut map, &ContractWitness { result, predicate }| {
@@ -47,8 +57,7 @@ impl TermEncoder<'_> {
                 map
             },
         );
-
-        let pre_names = self
+        let pre_names = enc
             .raw_bindings
             .iter()
             .filter(|(_, bind)| matches!(bind.role, BindRole::Pre | BindRole::PreObserve))
@@ -56,7 +65,7 @@ impl TermEncoder<'_> {
                 HashMap::<TermId, Vec<String>>::new(),
                 |mut map, (name, bind)| -> Result<_, EncodeError> {
                     if !matches!(
-                        self.term_at(bind.term)?.op,
+                        enc.term_at(bind.term)?.op,
                         TermOp::Int(_) | TermOp::Bool(_) | TermOp::StringLiteral(_)
                     ) {
                         map.entry(bind.term).or_default().push(name.clone());
@@ -71,137 +80,195 @@ impl TermEncoder<'_> {
         let mut inputs = Vec::new();
         let mut claims = HashMap::<usize, Vec<usize>>::new();
         for (i, v) in vc.model_values.iter().enumerate() {
-            match v.scope {
-                WitnessScope::Input => inputs.push(i),
-                WitnessScope::Claim(index) => claims.entry(index).or_default().push(i),
-                WitnessScope::Reachable => {}
-            }
-            if !matches!(v.scope, WitnessScope::Reachable) {
-                model_names.push(v.name.clone());
+            let display_name = match v.scope {
+                WitnessScope::Input => {
+                    inputs.push(i);
+                    v.name.clone()
+                }
+                WitnessScope::Claim(index) => {
+                    claims.entry(index).or_default().push(i);
+                    v.name.clone()
+                }
+                WitnessScope::Reachable => {
+                    model_indices.entry(v.term).or_default().push(i);
+                    let n = counts.entry(&v.name).or_default();
+                    *n += 1;
+                    match *n {
+                        1 => v.name.clone(),
+                        n => format!("{} (call {n})", v.name),
+                    }
+                }
+            };
+            model_names.push(display_name);
+        }
+
+        Ok(Self {
+            contracts,
+            pre_names,
+            model_names,
+            model_indices,
+            inputs,
+            claims,
+        })
+    }
+
+    fn collect_reachable(
+        &self,
+        enc: &TermEncoder<'_>,
+        id: ObligationId,
+        visited: &mut [bool],
+    ) -> Result<(BTreeSet<String>, Vec<usize>), EncodeError> {
+        let vc = enc.vc;
+        let ob = &vc.obligations[id.index()];
+        visited.fill(false);
+        let mut pending = vec![ob.guard, ob.predicate];
+        let mut names = BTreeSet::new();
+        let mut models = Vec::new();
+
+        while let Some(term) = pending.pop() {
+            let node = enc.term_at(term)?;
+            if std::mem::replace(&mut visited[term.index()], true) {
                 continue;
             }
-            let n = counts.entry(&v.name).or_default();
-            *n += 1;
-            model_names.push(if *n == 1 {
-                v.name.clone()
-            } else {
-                format!("{} (call {n})", v.name)
-            });
-            model_indices.entry(v.term).or_default().push(i);
-        }
-
-        let mut probes = Probes::default();
-        let mut visited = vec![false; vc.terms.len()];
-        let mut pending = Vec::new();
-        let mut witnesses = Vec::with_capacity(obligations.len());
-
-        for (id, expr) in obligations {
-            let ob = &vc.obligations[id.index()];
-            visited.fill(false);
-            let (mut models, mut names) = (Vec::new(), BTreeSet::new());
-            pending.extend([ob.guard, ob.predicate]);
-
-            while let Some(term) = pending.pop() {
-                let node = self.term_at(term)?;
-                if std::mem::replace(&mut visited[term.index()], true) {
-                    continue;
-                }
-                if let Some(pre) = pre_names.get(&term) {
-                    names.extend(pre.iter().cloned());
-                }
-                if let Some(indices) = model_indices.get(&term) {
-                    models.extend_from_slice(indices);
-                }
-                if let Some(extra) = contracts.get(&term) {
-                    pending.extend(extra);
-                }
-                if let TermOp::Raw(raw_id) = node.op {
-                    let raw = vc.raw(raw_id).ok_or_else(|| {
-                        EncodeError::InvalidVc(format!("RawId {} out of range", raw_id.0))
-                    })?;
-                    for (bind, &arg) in raw.binds.iter().zip(&node.args) {
-                        if bind.referenced {
-                            pending.push(arg);
-                            if !matches!(
-                                bind.role,
-                                BindRole::Argument | BindRole::Result | BindRole::Literal
-                            ) {
-                                names.insert(bind.name.clone());
-                            }
-                        }
-                    }
-                } else {
-                    pending.extend(&node.args);
-                }
+            if let Some(pre) = self.pre_names.get(&term) {
+                names.extend(pre.iter().cloned());
             }
-
-            let mut values: Vec<_> = names
-                .into_iter()
-                .filter_map(|name| {
-                    let bind = *self.raw_bindings.get(&name)?;
-                    Some((|| -> Result<WitnessValue, EncodeError> {
-                        let term = self.term_at(bind.term)?;
-                        let source = if term.op == TermOp::SliceView
-                            && let Some(ty) = bind.ty
-                        {
-                            let [_, _, _, len, non_nil] = self.fixed_ids(&term.args)?;
-                            WitnessSource::Slice {
-                                ty,
-                                len: probes.term(self, len)?,
-                                non_nil: probes.term(self, non_nil)?,
-                            }
-                        } else {
-                            WitnessSource::Binding(bind.ty)
-                        };
-                        Ok(WitnessValue {
-                            source,
-                            name,
-                            probe: probes.term(self, bind.term)?,
-                        })
-                    })())
-                })
-                .collect::<Result<_, _>>()?;
-            models.extend_from_slice(&inputs);
-            if let Some(indices) = claims.get(&id.index()) {
+            if let Some(indices) = self.model_indices.get(&term) {
                 models.extend_from_slice(indices);
             }
-            models.sort_unstable();
-            values.extend(
-                models
-                    .into_iter()
-                    .map(|i| {
-                        let v = &vc.model_values[i];
-                        let probe = probes.term(self, v.term)?;
-                        let guard = probes.add(self.encode_term(v.active)?, "Bool");
-                        Ok(WitnessValue {
-                            source: WitnessSource::Execution { ty: v.ty, guard },
-                            name: model_names[i].clone(),
-                            probe,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, EncodeError>>()?,
-            );
-            witnesses.push(Witness {
-                obligation: *id,
-                holds: probes.add(expr, "Bool"),
-                values,
-            });
+            if let Some(extra) = self.contracts.get(&term) {
+                pending.extend(extra);
+            }
+            let TermOp::Raw(raw_id) = node.op else {
+                pending.extend(&node.args);
+                continue;
+            };
+            let raw = vc.raw(raw_id).ok_or_else(|| {
+                EncodeError::InvalidVc(format!("RawId {} out of range", raw_id.0))
+            })?;
+            for (bind, &arg) in raw
+                .binds
+                .iter()
+                .zip(&node.args)
+                .filter(|(bind, _)| bind.referenced)
+            {
+                pending.push(arg);
+                if !matches!(
+                    bind.role,
+                    BindRole::Argument | BindRole::Result | BindRole::Literal
+                ) {
+                    names.insert(bind.name.clone());
+                }
+            }
         }
 
-        let (probe_names, probe_lines): (Vec<_>, Vec<_>) = probes
-            .0
+        models.extend_from_slice(&self.inputs);
+        if let Some(indices) = self.claims.get(&id.index()) {
+            models.extend_from_slice(indices);
+        }
+        models.sort_unstable();
+        Ok((names, models))
+    }
+}
+
+pub(crate) struct BuiltWitnesses {
+    pub witnesses: Vec<Witness>,
+    pub probes: Vec<String>,
+    pub probe_lines: Vec<String>,
+    pub goal: String,
+}
+
+impl TermEncoder<'_> {
+    fn binding_witness(
+        &mut self,
+        probes: &mut Probes,
+        name: String,
+        bind: RawBinding,
+    ) -> Result<WitnessValue, EncodeError> {
+        let term = self.term_at(bind.term)?;
+        let source = match bind.ty {
+            Some(ty) if term.op == TermOp::SliceView => {
+                let [_, _, _, len, non_nil] = self.fixed_ids(&term.args)?;
+                WitnessSource::Slice {
+                    ty,
+                    len: probes.term(self, len)?,
+                    non_nil: probes.term(self, non_nil)?,
+                }
+            }
+            ty => WitnessSource::Binding(ty),
+        };
+        Ok(WitnessValue {
+            source,
+            name,
+            probe: probes.term(self, bind.term)?,
+        })
+    }
+
+    fn execution_witness(
+        &mut self,
+        probes: &mut Probes,
+        index: usize,
+        name: &str,
+    ) -> Result<WitnessValue, EncodeError> {
+        let v = &self.vc.model_values[index];
+        let probe = probes.term(self, v.term)?;
+        let guard = probes.add(self.encode_term(v.active)?, "Bool");
+        Ok(WitnessValue {
+            source: WitnessSource::Execution { ty: v.ty, guard },
+            name: name.to_owned(),
+            probe,
+        })
+    }
+
+    fn build_obligation_witness(
+        &mut self,
+        index: &WitnessIndex,
+        probes: &mut Probes,
+        id: ObligationId,
+        expr: &str,
+        visited: &mut [bool],
+    ) -> Result<Witness, EncodeError> {
+        let (names, models) = index.collect_reachable(self, id, visited)?;
+        let mut values: Vec<_> = names
             .into_iter()
-            .enumerate()
-            .map(|(i, (expr, sort))| {
-                let name = self.names.fresh(format!("$witness.{i}"));
-                let def = format!("(declare-const {name} {sort})\n(assert (= {name} {expr}))");
-                (name, def)
+            .filter_map(|name| {
+                let bind = *self.raw_bindings.get(&name)?;
+                Some(self.binding_witness(probes, name, bind))
             })
-            .unzip();
-        let goal = violation_goal(&witnesses, &probe_names);
+            .collect::<Result<_, _>>()?;
+        values.extend(
+            models
+                .into_iter()
+                .map(|i| self.execution_witness(probes, i, &index.model_names[i]))
+                .collect::<Result<Vec<_>, EncodeError>>()?,
+        );
+        Ok(Witness {
+            obligation: id,
+            holds: probes.add(expr, "Bool"),
+            values,
+        })
+    }
+
+    /// Collects reachable bindings and model values per obligation, returning witnesses,
+    /// probe names, probe declaration/assertion lines, and the negated violation goal.
+    pub(crate) fn build_witnesses(
+        &mut self,
+        obligations: &[(ObligationId, String)],
+    ) -> Result<BuiltWitnesses, EncodeError> {
+        let index = WitnessIndex::build(self)?;
+        let mut probes = Probes::default();
+        let mut visited = vec![false; self.vc.terms.len()];
+        let witnesses: Vec<Witness> = obligations
+            .iter()
+            .map(|(id, expr)| {
+                self.build_obligation_witness(&index, &mut probes, *id, expr, &mut visited)
+            })
+            .collect::<Result<_, _>>()?;
+        let (probes, probe_lines) = probes.emit(&mut self.names);
+        let goal = violation_goal(&witnesses, &probes);
         Ok(BuiltWitnesses {
             witnesses,
-            probes: probe_names,
+            probes,
             probe_lines,
             goal,
         })

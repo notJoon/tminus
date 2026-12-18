@@ -56,10 +56,9 @@ pub(crate) fn wrap_int(expr: &str, bits: u16, signed: bool) -> Result<String, En
 fn bv_to_int(bv: &str, bits: u16, signed: bool) -> Result<String, EncodeError> {
     let natural = format!("(bv2nat {bv})");
     if signed {
-        wrap_int(&natural, bits, true)
-    } else {
-        Ok(natural)
+        return wrap_int(&natural, bits, true);
     }
+    Ok(natural)
 }
 
 /// Resizes a bit-vector expression from `src_bits` to `dst_bits`.
@@ -173,40 +172,28 @@ impl TermEncoder<'_> {
         op: &TermOp,
         args: &[TermId],
     ) -> Result<Option<String>, EncodeError> {
-        if args.len() != 2 {
-            return Ok(None);
-        }
-        let (a, b) = (args[0], args[1]);
-        let (ty_a, ty_b) = (self.term_at(a)?.ty.clone(), self.term_at(b)?.ty.clone());
-        let (
-            Ty::Int {
-                bits: bits_a,
-                signed: signed_a,
-            },
-            Ty::Int {
-                bits: bits_b,
-                signed: signed_b,
-            },
-        ) = (ty_a, ty_b)
-        else {
+        let &[a, b] = args else {
             return Ok(None);
         };
-        if bits_a != bits_b || bits_a == 0 || signed_a != signed_b {
+        let Ty::Int { bits, signed } = self.term_at(a)?.ty else {
+            return Ok(None);
+        };
+        if bits == 0 || self.term_at(b)?.ty != (Ty::Int { bits, signed }) {
             return Ok(None);
         }
         if !self.contains_bit_op(a, 0) && !self.contains_bit_op(b, 0) {
             return Ok(None);
         }
-        let bv_a = self.encode_bv(a, bits_a)?;
-        let bv_b = self.encode_bv(b, bits_a)?;
         let sym = match op {
             TermOp::Eq => "=",
-            TermOp::Lt if signed_a => "bvslt",
+            TermOp::Lt if signed => "bvslt",
             TermOp::Lt => "bvult",
-            TermOp::Le if signed_a => "bvsle",
+            TermOp::Le if signed => "bvsle",
             TermOp::Le => "bvule",
             _ => return Ok(None),
         };
+        let bv_a = self.encode_bv(a, bits)?;
+        let bv_b = self.encode_bv(b, bits)?;
         Ok(Some(format!("({sym} {bv_a} {bv_b})")))
     }
 
@@ -215,27 +202,24 @@ impl TermEncoder<'_> {
         rhs: TermId,
         target_bits: u16,
     ) -> Result<String, EncodeError> {
-        let rhs_ty = self.term_at(rhs)?.ty.clone();
-        match rhs_ty {
-            Ty::Int { bits, signed } if bits > 0 => {
-                let r = self.encode_bv(rhs, bits)?;
-                let lim = format!("(_ bv{target_bits} {target_bits})");
-                if bits <= target_bits {
-                    let count = resize_bv(r, bits, target_bits, signed);
-                    Ok(format!("(ite (bvuge {count} {lim}) {lim} {count})"))
-                } else {
-                    let lim_wide = format!("(_ bv{target_bits} {bits})");
-                    let low = resize_bv(r.clone(), bits, target_bits, false);
-                    Ok(format!("(ite (bvuge {r} {lim_wide}) {lim} {low})"))
-                }
-            }
+        let (bits, signed) = match self.term_at(rhs)?.ty {
+            Ty::Int { bits, signed } if bits > 0 => (bits, signed),
             _ => {
-                let b = self.encoded(rhs).to_owned();
-                Ok(format!(
+                let b = self.encoded(rhs);
+                return Ok(format!(
                     "((_ int2bv {target_bits}) (ite (>= {b} {target_bits}) {target_bits} {b}))"
-                ))
+                ));
             }
+        };
+        let r = self.encode_bv(rhs, bits)?;
+        let lim = format!("(_ bv{target_bits} {target_bits})");
+        if bits <= target_bits {
+            let count = resize_bv(r, bits, target_bits, signed);
+            return Ok(format!("(ite (bvuge {count} {lim}) {lim} {count})"));
         }
+        let lim_wide = format!("(_ bv{target_bits} {bits})");
+        let low = resize_bv(r.clone(), bits, target_bits, false);
+        Ok(format!("(ite (bvuge {r} {lim_wide}) {lim} {low})"))
     }
 
     /// Encodes a fixed-width integer term directly as a `(_ BitVec bits)` term,
@@ -345,44 +329,56 @@ impl TermEncoder<'_> {
 
     /// Rewrites disjoint `|` (e.g. `(h << k) | (l >> (w - k))` or range-guarded `(h << k) | (x - base)`) as `+`.
     fn shifted_digit_or(&self, term: &Term) -> Result<Option<String>, EncodeError> {
-        let (&[a, b], &Ty::Int { bits, signed }) = (term.args.as_slice(), &term.ty) else {
+        let &[a, b] = term.args.as_slice() else {
+            return Ok(None);
+        };
+        let Ty::Int { bits, signed } = term.ty else {
             return Ok(None);
         };
         for (hi, lo) in [(a, b), (b, a)] {
             let (shift, low) = (self.term_at(hi)?, self.term_at(lo)?);
-            let (TermOp::Shl, &[_, k]) = (&shift.op, shift.args.as_slice()) else {
-                continue;
-            };
-            if shift.ty != term.ty || low.ty != term.ty {
+            if shift.op != TermOp::Shl || shift.ty != term.ty || low.ty != term.ty {
                 continue;
             }
+            let &[_, k] = shift.args.as_slice() else {
+                continue;
+            };
             let Some(k) = self.shift_count(k, bits).filter(|k| (1..bits).contains(k)) else {
                 continue;
             };
-            if !signed
-                && let (TermOp::Shr, &[_, r]) = (&low.op, low.args.as_slice())
-                && self.shift_count(r, bits).is_some_and(|r| r >= bits - k)
-            {
-                return Ok(Some(format!(
-                    "(+ {} {})",
-                    self.encoded(hi),
-                    self.encoded(lo)
-                )));
-            }
-            if let (TermOp::Sub, &[x, base]) = (&low.op, low.args.as_slice())
-                && let Some(base) = self.int_lit(base)
-            {
-                let limit = format_bigint(&(&base + (BigInt::from(1u8) << k)));
-                let base = format_bigint(&base);
-                let (hi, x) = (self.encoded(hi), self.encoded(x));
-                let fallback = bv_to_int(
-                    &format!("(bvor ((_ int2bv {bits}) hi) ((_ int2bv {bits}) lo))"),
-                    bits,
-                    signed,
-                )?;
-                return Ok(Some(format!(
-                    "(let ((hi {hi}) (x {x})) (let ((lo (- x {base}))) (ite (and (<= {base} x) (< x {limit})) (+ hi lo) {fallback})))"
-                )));
+            match low.op {
+                TermOp::Shr if !signed => {
+                    let &[_, r] = low.args.as_slice() else {
+                        continue;
+                    };
+                    if self.shift_count(r, bits).is_some_and(|r| r >= bits - k) {
+                        return Ok(Some(format!(
+                            "(+ {} {})",
+                            self.encoded(hi),
+                            self.encoded(lo)
+                        )));
+                    }
+                }
+                TermOp::Sub => {
+                    let &[x, base] = low.args.as_slice() else {
+                        continue;
+                    };
+                    let Some(base) = self.int_lit(base) else {
+                        continue;
+                    };
+                    let limit = format_bigint(&(&base + (BigInt::from(1u8) << k)));
+                    let base = format_bigint(&base);
+                    let (hi, x) = (self.encoded(hi), self.encoded(x));
+                    let fallback = bv_to_int(
+                        &format!("(bvor ((_ int2bv {bits}) hi) ((_ int2bv {bits}) lo))"),
+                        bits,
+                        signed,
+                    )?;
+                    return Ok(Some(format!(
+                        "(let ((hi {hi}) (x {x})) (let ((lo (- x {base}))) (ite (and (<= {base} x) (< x {limit})) (+ hi lo) {fallback})))"
+                    )));
+                }
+                _ => {}
             }
         }
         Ok(None)
@@ -390,7 +386,10 @@ impl TermEncoder<'_> {
 
     /// Rewrites `x & (2^k - 1)` into `(mod x 2^k)` without `int2bv`.
     fn constant_mask(&self, term: &Term) -> Result<Option<String>, EncodeError> {
-        let (&[lhs, rhs], &Ty::Int { bits, signed }) = (term.args.as_slice(), &term.ty) else {
+        let &[lhs, rhs] = term.args.as_slice() else {
+            return Ok(None);
+        };
+        let Ty::Int { bits, signed } = term.ty else {
             return Ok(None);
         };
         let (modulus, _) = int_range(bits)?;
@@ -403,10 +402,9 @@ impl TermEncoder<'_> {
             })
             .map(|(period, value)| {
                 if signed && period == modulus {
-                    wrap_int(value, bits, true)
-                } else {
-                    Ok(format!("(mod {value} {period})"))
+                    return wrap_int(value, bits, true);
                 }
+                Ok(format!("(mod {value} {period})"))
             })
             .transpose()
     }
@@ -444,7 +442,10 @@ impl TermEncoder<'_> {
 
     /// Rewrites constant-count shifts into `* 2^k` / `div 2^k` (or `high_bit` projection for `x >> (w - 1)`).
     fn constant_shift(&self, term: &Term) -> Result<Option<String>, EncodeError> {
-        let (&[lhs, rhs], &Ty::Int { bits, signed }) = (term.args.as_slice(), &term.ty) else {
+        let &[lhs, rhs] = term.args.as_slice() else {
+            return Ok(None);
+        };
+        let Ty::Int { bits, signed } = term.ty else {
             return Ok(None);
         };
         let Some(shift) = self.shift_count(rhs, bits) else {
@@ -458,17 +459,17 @@ impl TermEncoder<'_> {
             }
         }
         let value = self.encoded(lhs);
-        Ok(Some(if shift == 0 {
-            wrap_int(value, bits, signed)?
-        } else if shift == bits && (term.op == TermOp::Shl || !signed) {
-            format!("(mod {value} 1)")
-        } else {
-            let factor = BigInt::from(1u8) << shift;
-            if term.op == TermOp::Shl {
-                wrap_int(&format!("(* {value} {factor})"), bits, signed)?
-            } else {
-                format!("(div {} {factor})", wrap_int(value, bits, signed)?)
-            }
-        }))
+        if shift == 0 {
+            return wrap_int(value, bits, signed).map(Some);
+        }
+        if shift == bits && (term.op == TermOp::Shl || !signed) {
+            return Ok(Some(format!("(mod {value} 1)")));
+        }
+        let factor = BigInt::from(1u8) << shift;
+        let expr = match term.op {
+            TermOp::Shl => wrap_int(&format!("(* {value} {factor})"), bits, signed)?,
+            _ => format!("(div {} {factor})", wrap_int(value, bits, signed)?),
+        };
+        Ok(Some(expr))
     }
 }
