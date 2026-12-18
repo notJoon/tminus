@@ -10,11 +10,12 @@ import (
 
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
+	"github.com/notJoon/tminus/internal/spec"
 )
 
 const maxImplementors = 8
 
-func configuredWorld(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (map[types.Type][]types.Type, []*types.TypeName, error) {
+func configuredWorld(pkg *frontend.TypedPackage, suite *spec.Suite) (map[types.Type][]types.Type, []*types.TypeName, error) {
 	worlds := map[types.Type][]types.Type{}
 	var names []*types.TypeName
 	for _, key := range slices.Sorted(maps.Keys(suite.Implementors)) {

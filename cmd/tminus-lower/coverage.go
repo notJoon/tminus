@@ -3,19 +3,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/types"
 	"io"
-	"regexp"
 
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ircheck"
 	"github.com/notJoon/tminus/internal/lower"
 )
-
-// Keep occurrence locations in the diagnostics, and group equal lowering errors
-// across files and functions in the histogram.
-var coverageLocation = regexp.MustCompile(`^(?:func [^:]+: )?.*?\.(?:go|gno):[0-9]+:[0-9]+: `)
 
 func measureCoverage(dirs []string, out io.Writer) error {
 	type rejection struct {
@@ -44,31 +37,24 @@ func measureCoverage(dirs []string, out io.Writer) error {
 			return fmt.Errorf("coverage %s: %w", dir, err)
 		}
 		row := pkgReport{Dir: dir}
-		for _, file := range pkg.Files {
-			for _, decl := range file.Decls {
-				fd, ok := decl.(*ast.FuncDecl)
-				if !ok {
-					continue
-				}
-				f := pkg.Info.Defs[fd.Name].(*types.Func)
-				row.Functions++
-				prog, err := lower.LowerFunction(pkg, f)
-				if err == nil {
-					_, err = ircheck.Check(prog)
-				}
-				if err == nil {
-					row.Lowered++
-					// The harness callee mode only adds rejections, so skip it for failures.
-					if prog, err := lower.LowerHarnessCallee(harness, f); err == nil {
-						if _, err := ircheck.Check(prog); err == nil {
-							row.HarnessLowered++
-						}
-					}
-					continue
-				}
-				row.Rejected = append(row.Rejected, rejection{lower.LocalFuncName(f), pkg.Fset.PositionFor(fd.Pos(), false).String(), err.Error()})
-				report.Reasons[coverageLocation.ReplaceAllString(err.Error(), "")]++
+		for _, f := range pkg.Funcs() {
+			row.Functions++
+			prog, err := lower.LowerFunc(pkg, f, lower.ModeFunction)
+			if err == nil {
+				_, err = ircheck.Check(prog)
 			}
+			if err == nil {
+				row.Lowered++
+				// The harness callee mode only adds rejections, so skip it for failures.
+				if prog, err := lower.LowerFunc(harness, f, lower.ModeHarnessCallee); err == nil {
+					if _, err := ircheck.Check(prog); err == nil {
+						row.HarnessLowered++
+					}
+				}
+				continue
+			}
+			row.Rejected = append(row.Rejected, rejection{frontend.FuncName(f), pkg.PosOf(f).String(), err.Error()})
+			report.Reasons[lower.ErrorReason(err)]++
 		}
 		report.Functions += row.Functions
 		report.Lowered += row.Lowered

@@ -883,7 +883,7 @@ fn go_harness_verdicts_and_witnesses() {
     };
     let quotient = run(&[
         "testdata/quotient",
-        "internal/frontend",
+        "internal/spec",
         "testdata/quotient/...",
     ]);
     assert!(quotient.status.success());
@@ -910,7 +910,7 @@ fn go_harness_verdicts_and_witnesses() {
         ),
         ("internal/ircheck", "VerifyGenericRange"),
         ("internal/ircheck", "VerifyImportedExpect"),
-        ("internal/frontend", "VerifyCasesPresentTransition"),
+        ("internal/spec", "VerifyCasesPresentTransition"),
     ] {
         let check = run(&[package, "--only", spec]);
         assert!(

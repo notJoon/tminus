@@ -43,6 +43,12 @@ func Check(draft *ir.Program) (*CheckedProgram, error) {
 	return &CheckedProgram{prog: prog}, nil
 }
 
+// Program returns a shallow copy of the validated IR program for read-only inspection.
+// The returned value shares slice and map storage with the CheckedProgram; callers must not mutate them.
+func (c *CheckedProgram) Program() ir.Program {
+	return c.prog
+}
+
 // MarshalJSON encodes the validated IR program.
 func (c *CheckedProgram) MarshalJSON() ([]byte, error) {
 	return json.Marshal(c.prog)
@@ -155,7 +161,7 @@ func checkProgram(p *ir.Program) error {
 			return fmt.Errorf("specs[%d] (%s): harness FuncID %d out of range", i, h.ID, h.Harness)
 		}
 		harnesses[h.Harness] = true
-		if !ir.ValidExpect(h.Expect) {
+		if !h.Expect.Valid() {
 			return fmt.Errorf("specs[%d] (%s): invalid expect %q", i, h.ID, h.Expect)
 		}
 		for fid := range h.FuncLoopFuel {

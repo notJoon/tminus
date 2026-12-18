@@ -4,8 +4,8 @@ import (
 	"go/types"
 	"math/bits"
 
-	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
+	"github.com/notJoon/tminus/internal/spec"
 	"github.com/notJoon/tminus/tm"
 )
 
@@ -60,18 +60,18 @@ func VerifyIsUntypedNilSentinelSat(ty ir.TypeID) {
 	tm.Assert(!got)
 }
 
-// Verifies lowerer.isHarnessRoot checks both rootMode == rootHarness and pointer identity f == l.sel.root.
-func VerifyIsHarnessRootModeAndPointer(mode rootMode) {
+// Verifies lowerer.isHarnessRoot checks both rootMode == ModeHarness and pointer identity f == l.sel.root.
+func VerifyIsHarnessRootModeAndPointer(mode FuncMode) {
 	root := &types.Func{}
 	other := &types.Func{}
 	l := lowerer{sel: Selection{root: root, rootMode: mode}}
-	tm.Assert(l.isHarnessRoot(root) == (mode == rootHarness))
+	tm.Assert(l.isHarnessRoot(root) == (mode == ModeHarness))
 	tm.Assert(!l.isHarnessRoot(other))
 	tm.Assert(!l.isHarnessRoot(nil))
 }
 
-// Counterexample + playback: when l.sel.root is nil and mode == rootHarness (1), isHarnessRoot(nil) is true.
-func VerifyIsHarnessRootZeroReceiverNilMatchSat(mode rootMode) {
+// Counterexample + playback: when l.sel.root is nil and mode == ModeHarness (1), isHarnessRoot(nil) is true.
+func VerifyIsHarnessRootZeroReceiverNilMatchSat(mode FuncMode) {
 	tm.Expect("sat")
 	l := lowerer{sel: Selection{rootMode: mode}}
 	matched := l.isHarnessRoot(nil)
@@ -93,7 +93,7 @@ func VerifyIRBuilderOriginSequence(start ir.StmtID, line, col int) {
 // Verifies specBuilder.specOrigin increments embedded StmtIDs and allocates distinct SpecPath metadata.
 func VerifySpecBuilderOriginAllocations(specID, fieldA, fieldB string, start ir.StmtID) {
 	tm.Assume(boundedStmtID(start))
-	vs := frontend.VerificationSpec{ID: specID}
+	vs := spec.Case{ID: specID}
 	sb := specBuilder{
 		irBuilder: irBuilder{nextStmt: start},
 		spec:      &vs,

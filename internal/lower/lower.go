@@ -12,21 +12,23 @@ import (
 	"go/format"
 	"go/token"
 	"go/types"
+	"regexp"
 	"slices"
 
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
+	"github.com/notJoon/tminus/internal/spec"
 )
 
-// Lower translates a type-checked Go package and suite spec into an unchecked ir.Program.
-func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*ir.Program, error) {
+// Lower translates a type-checked Go package and verification suite into an unchecked ir.Program.
+func Lower(pkg *frontend.TypedPackage, suite *spec.Suite) (*ir.Program, error) {
 	if pkg == nil {
 		return nil, errors.New("nil TypedPackage")
 	}
 	if suite == nil {
-		return nil, errors.New("nil SuiteSpec")
+		return nil, errors.New("nil Suite")
 	}
-	suite, err := suite.Validated()
+	suite, err := suite.Validate()
 	if err != nil {
 		return nil, err
 	}
@@ -37,28 +39,61 @@ func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*ir.Program, 
 	return LowerSelected(pkg, suite, selection)
 }
 
-// rootMode describes how a single declaration is lowered outside a suite.
-type rootMode int
+// FuncMode selects how LowerFunc lowers a single function declaration.
+type FuncMode int
 
 const (
-	rootNone          rootMode = iota
-	rootHarness                // the root body is a Go harness
-	rootScan                   // a generated harness calls the root with symbolic inputs
-	rootHarnessCallee          // a Go harness calls the root with arguments of its own
+	ModeFunction      FuncMode = iota // lower a declaration without constraining inputs
+	ModeHarness                       // lower a VerifyXxx Go harness
+	ModeScan                          // generate a symbolic safety-scan harness
+	ModeHarnessCallee                 // check a production function under Go harness call rules
 )
 
-// lowerRoot selects one declaration and its dependencies, isolating it from siblings.
-func lowerRoot(pkg *frontend.TypedPackage, f *types.Func, mode rootMode) (*ir.Program, error) {
-	suite := frontend.SuiteSpec{Specs: []frontend.VerificationSpec{{ID: LocalFuncName(f)}}}
+// LowerFunc lowers a single declaration and its dependencies according to mode,
+// isolating it from unsupported siblings in the same package.
+func LowerFunc(pkg *frontend.TypedPackage, f *types.Func, mode FuncMode) (*ir.Program, error) {
+	if pkg == nil {
+		return nil, errors.New("nil TypedPackage")
+	}
+	if f == nil {
+		return nil, errors.New("nil Func")
+	}
+	switch mode {
+	case ModeHarness, ModeScan:
+		if err := checkInputs(pkg.Fset, f); err != nil {
+			return nil, err
+		}
+	case ModeFunction, ModeHarnessCallee:
+	default:
+		return nil, fmt.Errorf("invalid FuncMode %d", mode)
+	}
+	suite := spec.Suite{Specs: []spec.Case{{ID: frontend.FuncName(f)}}}
 	sel, err := selectRoots(pkg, &suite, f, mode)
 	if err != nil {
 		return nil, err
 	}
-	return LowerSelected(pkg, &frontend.SuiteSpec{}, sel)
+	return LowerSelected(pkg, &spec.Suite{}, sel)
+}
+
+var errorLocationPrefix = regexp.MustCompile(`^(?:func [^:]+: )?.*?\.(?:go|gno):[0-9]+:[0-9]+: `)
+
+// ErrorReason returns err's message with any leading function/source-location prefix stripped,
+// suitable for grouping lowering diagnostics across files and functions.
+func ErrorReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	return errorLocationPrefix.ReplaceAllString(err.Error(), "")
 }
 
 // LowerSelected translates the declarations selected for a validated suite.
-func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, selection Selection) (*ir.Program, error) {
+func LowerSelected(pkg *frontend.TypedPackage, suite *spec.Suite, selection Selection) (*ir.Program, error) {
+	if pkg == nil {
+		return nil, errors.New("nil TypedPackage")
+	}
+	if suite == nil {
+		return nil, errors.New("nil Suite")
+	}
 	l := &lowerer{
 		sel: selection,
 		pkg: pkg,
@@ -116,7 +151,7 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 	if err := l.types.finishInterfaces(); err != nil {
 		return nil, err
 	}
-	if f := selection.root; selection.rootMode == rootScan {
+	if f := selection.root; selection.rootMode == ModeScan {
 		if err := l.addScanHarness(f, selection.nodes[f].(*ast.FuncDecl)); err != nil {
 			return nil, err
 		}
@@ -127,7 +162,7 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 }
 
 func (l *lowerer) isHarnessRoot(f *types.Func) bool {
-	return l.sel.rootMode == rootHarness && f == l.sel.root
+	return l.sel.rootMode == ModeHarness && f == l.sel.root
 }
 
 // lowerer translates a read-only Selection into an ir.Program.
@@ -270,7 +305,7 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 	fb.fn.Hash = hash
 
 	if l.isHarnessRoot(obj) {
-		spec := harnessSpec(LocalFuncName(obj), l.funcIDs[obj])
+		spec := harnessSpec(frontend.FuncName(obj), l.funcIDs[obj])
 		if err := fb.lowerHarness(decl, &spec); err != nil {
 			return err
 		}

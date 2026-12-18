@@ -5,15 +5,16 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/notJoon/tminus/internal/frontend"
+	"github.com/notJoon/tminus/internal/ir"
+	"github.com/notJoon/tminus/internal/spec"
 )
 
 func TestNativeClaims(t *testing.T) {
-	suite, err := frontend.LoadSuiteSpec("../../../testdata/controlflow/controlflow.spec.json")
+	suite, err := spec.Load("../../../testdata/controlflow/controlflow.spec.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	byID := map[string]frontend.VerificationSpec{}
+	byID := map[string]spec.Case{}
 	for _, s := range suite.Specs {
 		byID[s.ID] = s
 	}
@@ -55,7 +56,7 @@ func TestNativeClaims(t *testing.T) {
 			if step.Call != tc.name || !slices.Equal(step.Args, args) || !slices.Equal(step.Returns, []string{"r"}) {
 				t.Errorf("%s: unexpected call %+v", id, step)
 			}
-			if !slices.Equal(s.Preconditions, []string{"(= pre_x " + x + ")"}) || !slices.Equal(s.Postconditions, []string{fmt.Sprintf("(= post_r %d)", tc.want+i)}) || s.Expect != []string{"unsat", "sat"}[i] {
+			if !slices.Equal(s.Preconditions, []string{"(= pre_x " + x + ")"}) || !slices.Equal(s.Postconditions, []string{fmt.Sprintf("(= post_r %d)", tc.want+i)}) || s.Expect != []ir.Expect{ir.ExpectUnsat, ir.ExpectSat}[i] {
 				t.Errorf("%s disagrees with Go oracle", id)
 			}
 		}

@@ -16,6 +16,7 @@ import (
 	"github.com/notJoon/tminus/internal/ir"
 	"github.com/notJoon/tminus/internal/ircheck"
 	"github.com/notJoon/tminus/internal/lower"
+	tmspec "github.com/notJoon/tminus/internal/spec"
 )
 
 var update = flag.Bool("update", false, "rewrite lowered golden JSON")
@@ -41,11 +42,11 @@ func TestLowerGolden(t *testing.T) {
 				}
 			}
 			t.Chdir(filepath.Join("..", ".."))
-			suite, err := frontend.LoadSuiteSpec(tc.spec)
+			suite, err := tmspec.Load(tc.spec)
 			if err != nil {
 				t.Fatalf("LoadSuiteSpec: %v", err)
 			}
-			pkg, err := suite.LoadPackage()
+			pkg, err := frontend.LoadSuite(suite)
 			if err != nil {
 				t.Fatalf("LoadPackage: %v", err)
 			}
@@ -90,8 +91,8 @@ func TestSelection(t *testing.T) {
 	if fmt.Sprint(files) != "[testdata/selection/a.gno testdata/selection/b.go]" {
 		t.Fatalf("files = %v", files)
 	}
-	spec := frontend.VerificationSpec{ID: "count", Steps: []frontend.CallStep{{Call: "Count"}}, Decls: []frontend.DeclSpec{{Name: "w", Type: "*Word"}}, Postconditions: []string{"true"}}
-	suite := &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}}
+	spec := tmspec.Case{ID: "count", Steps: []tmspec.Step{{Call: "Count"}}, Decls: []tmspec.Decl{{Name: "w", Type: "*Word"}}, Postconditions: []string{"true"}}
+	suite := &tmspec.Suite{Specs: []tmspec.Case{spec}}
 	sel, err := lower.Select(pkg, suite)
 	if err != nil {
 		t.Fatal(err)
@@ -112,8 +113,8 @@ func TestSelection(t *testing.T) {
 		t.Fatalf("skip_init: %v %v", sel, err)
 	}
 
-	constSel, err := lower.Select(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{
-		{ID: "constant", Steps: []frontend.CallStep{{Call: "Constant"}}},
+	constSel, err := lower.Select(pkg, &tmspec.Suite{Specs: []tmspec.Case{
+		{ID: "constant", Steps: []tmspec.Step{{Call: "Constant"}}},
 	}})
 	if err != nil || len(constSel.Decls) != 2 || constSel.Decls[0].Name() != "Word" || constSel.Decls[1].Name() != "Constant" {
 		t.Fatalf("typed constant selection: %v %v", constSel.Decls, err)
@@ -146,64 +147,64 @@ func TestLowerRejectsUnsupportedSpecFeatures(t *testing.T) {
 
 	cases := []struct {
 		name string
-		spec frontend.VerificationSpec
+		spec tmspec.Case
 		want string
 	}{
 		{
 			name: "unsupported_decl_type",
-			spec: frontend.VerificationSpec{
+			spec: tmspec.Case{
 				ID:    "bad_decl_type",
-				Decls: []frontend.DeclSpec{{Name: "xs", Type: "chan byte"}},
+				Decls: []tmspec.Decl{{Name: "xs", Type: "chan byte"}},
 			},
 			want: "decls[0]",
 		},
 		{
 			name: "misspelled_step_arg",
-			spec: frontend.VerificationSpec{
+			spec: tmspec.Case{
 				ID:    "bad_arg_typo",
-				Decls: []frontend.DeclSpec{{Name: "d", Type: "int"}},
-				Steps: []frontend.CallStep{{Call: "Quotient", Args: []string{"dd"}, Returns: []string{"r"}}},
+				Decls: []tmspec.Decl{{Name: "d", Type: "int"}},
+				Steps: []tmspec.Step{{Call: "Quotient", Args: []string{"dd"}, Returns: []string{"r"}}},
 			},
 			want: "steps[0].args[0]",
 		},
 		{
 			name: "step_arg_int_overflow",
-			spec: frontend.VerificationSpec{
+			spec: tmspec.Case{
 				ID:    "bad_arg_overflow",
-				Steps: []frontend.CallStep{{Call: "Quotient", Args: []string{"9223372036854775808"}, Returns: []string{"r"}}},
+				Steps: []tmspec.Step{{Call: "Quotient", Args: []string{"9223372036854775808"}, Returns: []string{"r"}}},
 			},
 			want: "steps[0].args[0]",
 		},
 		{
 			name: "step_arg_int_underflow",
-			spec: frontend.VerificationSpec{
+			spec: tmspec.Case{
 				ID:    "bad_arg_underflow",
-				Steps: []frontend.CallStep{{Call: "Quotient", Args: []string{"-9223372036854775809"}, Returns: []string{"r"}}},
+				Steps: []tmspec.Step{{Call: "Quotient", Args: []string{"-9223372036854775809"}, Returns: []string{"r"}}},
 			},
 			want: "steps[0].args[0]",
 		},
 		{
 			name: "step_arg_expr_unsupported",
-			spec: frontend.VerificationSpec{
+			spec: tmspec.Case{
 				ID:    "bad_arg_expr",
-				Decls: []frontend.DeclSpec{{Name: "d", Type: "int"}},
-				Steps: []frontend.CallStep{{Call: "Quotient", Args: []string{"(+ d 1)"}, Returns: []string{"r"}}},
+				Decls: []tmspec.Decl{{Name: "d", Type: "int"}},
+				Steps: []tmspec.Step{{Call: "Quotient", Args: []string{"(+ d 1)"}, Returns: []string{"r"}}},
 			},
 			want: "steps[0].args[0]",
 		},
 		{
 			name: "step_arg_arity_mismatch",
-			spec: frontend.VerificationSpec{
+			spec: tmspec.Case{
 				ID:    "bad_arg_arity",
-				Steps: []frontend.CallStep{{Call: "Quotient", Returns: []string{"r"}}},
+				Steps: []tmspec.Step{{Call: "Quotient", Returns: []string{"r"}}},
 			},
 			want: "steps[0]",
 		},
 		{
 			name: "receiver",
-			spec: frontend.VerificationSpec{
+			spec: tmspec.Case{
 				ID:    "bad_recv",
-				Steps: []frontend.CallStep{{Receiver: "r", Call: "Quotient"}},
+				Steps: []tmspec.Step{{Receiver: "r", Call: "Quotient"}},
 			},
 			want: "steps[0]",
 		},
@@ -212,7 +213,7 @@ func TestLowerRejectsUnsupportedSpecFeatures(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.spec.Postconditions = []string{"true"}
-			suite := &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{tc.spec}}
+			suite := &tmspec.Suite{Specs: []tmspec.Case{tc.spec}}
 			_, err := lower.Lower(pkg, suite)
 			if err == nil {
 				t.Fatalf("expected error for %s", tc.name)
@@ -260,9 +261,9 @@ func TestUnsupportedOperationsHavePosition(t *testing.T) {
 			}
 			pkg, err := frontend.Load(dir, nil)
 			if err == nil {
-				spec := frontend.VerificationSpec{ID: "reject", Decls: []frontend.DeclSpec{{Name: "x", Type: "int"}}, Steps: []frontend.CallStep{{Call: "F", Args: []string{"x"}, Returns: []string{"r"}}}, Postconditions: []string{"true"}}
+				spec := tmspec.Case{ID: "reject", Decls: []tmspec.Decl{{Name: "x", Type: "int"}}, Steps: []tmspec.Step{{Call: "F", Args: []string{"x"}, Returns: []string{"r"}}}, Postconditions: []string{"true"}}
 				var prog *ir.Program
-				prog, err = lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+				prog, err = lower.Lower(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 				if err == nil {
 					_, err = ircheck.Check(prog)
 				}
@@ -281,17 +282,17 @@ func TestReviewLowering(t *testing.T) {
 	}
 	for _, name := range []string{"Copy", "Condition", "Word", "Index", "Unsafe", "Safe", "Ptr"} {
 		t.Run(name, func(t *testing.T) {
-			spec := frontend.VerificationSpec{ID: name, Postconditions: []string{"true"}}
+			spec := tmspec.Case{ID: name, Postconditions: []string{"true"}}
 			switch name {
 			case "Word":
-				spec.Decls = []frontend.DeclSpec{{Name: "w", Type: "Word"}}
+				spec.Decls = []tmspec.Decl{{Name: "w", Type: "Word"}}
 			case "Ptr":
-				spec.Steps = []frontend.CallStep{{Call: name, Returns: []string{"r"}}}
+				spec.Steps = []tmspec.Step{{Call: name, Returns: []string{"r"}}}
 				spec.Postconditions = []string{"(= (select post_r_elems_arr 0) 0)"}
 			default:
-				spec.Steps = []frontend.CallStep{{Call: name}}
+				spec.Steps = []tmspec.Step{{Call: name}}
 			}
-			draft, err := lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+			draft, err := lower.Lower(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 			if name == "Unsafe" {
 				if err == nil || !strings.Contains(err.Error(), "lowering.go:38:") || !strings.Contains(err.Error(), "evaluation order") {
 					t.Fatalf("assignment order error = %v", err)
@@ -330,26 +331,26 @@ func TestLowerStepIntLiterals(t *testing.T) {
 	valid := []struct {
 		name  string
 		pkg   *frontend.TypedPackage
-		decls []frontend.DeclSpec
-		step  frontend.CallStep
+		decls []tmspec.Decl
+		step  tmspec.Step
 	}{
-		{"signed_bounds_min", pkg, nil, frontend.CallStep{Call: "Shift", Args: []string{"-128", "-9223372036854775808"}, Returns: []string{"r"}}},
-		{"signed_bounds_max", pkg, nil, frontend.CallStep{Call: "Shift", Args: []string{"127", "9223372036854775807"}, Returns: []string{"r"}}},
-		{"unsigned8_bounds", pkg, nil, frontend.CallStep{Call: "Logic", Args: []string{"0", "255"}, Returns: []string{"r"}}},
-		{"unsigned64_bounds", pkg, nil, frontend.CallStep{Call: "Add", Args: []string{"0", "18446744073709551615", "1"}, Returns: []string{"a", "b"}}},
-		{"named_int_arg", lowerPkg, nil, frontend.CallStep{Call: "EchoWord", Args: []string{"255"}, Returns: []string{"r"}}},
-		{"value_receiver_and_literal", pkg, []frontend.DeclSpec{{Name: "w", Type: "Word"}}, frontend.CallStep{Receiver: "w", Call: "Word.shifted", Args: []string{"3"}, Returns: []string{"r"}}},
-		{"mixed_decl_and_literal", pkg, []frontend.DeclSpec{{Name: "x", Type: "int8"}}, frontend.CallStep{Call: "Shift", Args: []string{"x", "2"}, Returns: []string{"r"}}},
+		{"signed_bounds_min", pkg, nil, tmspec.Step{Call: "Shift", Args: []string{"-128", "-9223372036854775808"}, Returns: []string{"r"}}},
+		{"signed_bounds_max", pkg, nil, tmspec.Step{Call: "Shift", Args: []string{"127", "9223372036854775807"}, Returns: []string{"r"}}},
+		{"unsigned8_bounds", pkg, nil, tmspec.Step{Call: "Logic", Args: []string{"0", "255"}, Returns: []string{"r"}}},
+		{"unsigned64_bounds", pkg, nil, tmspec.Step{Call: "Add", Args: []string{"0", "18446744073709551615", "1"}, Returns: []string{"a", "b"}}},
+		{"named_int_arg", lowerPkg, nil, tmspec.Step{Call: "EchoWord", Args: []string{"255"}, Returns: []string{"r"}}},
+		{"value_receiver_and_literal", pkg, []tmspec.Decl{{Name: "w", Type: "Word"}}, tmspec.Step{Receiver: "w", Call: "Word.shifted", Args: []string{"3"}, Returns: []string{"r"}}},
+		{"mixed_decl_and_literal", pkg, []tmspec.Decl{{Name: "x", Type: "int8"}}, tmspec.Step{Call: "Shift", Args: []string{"x", "2"}, Returns: []string{"r"}}},
 	}
 	for _, tc := range valid {
 		t.Run("ok_"+tc.name, func(t *testing.T) {
-			spec := frontend.VerificationSpec{
+			spec := tmspec.Case{
 				ID:             tc.name,
 				Decls:          tc.decls,
-				Steps:          []frontend.CallStep{tc.step},
+				Steps:          []tmspec.Step{tc.step},
 				Postconditions: []string{"true"},
 			}
-			draft, err := lower.Lower(tc.pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+			draft, err := lower.Lower(tc.pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 			if err != nil {
 				t.Fatalf("Lower: %v", err)
 			}
@@ -362,33 +363,33 @@ func TestLowerStepIntLiterals(t *testing.T) {
 	invalid := []struct {
 		name  string
 		pkg   *frontend.TypedPackage
-		decls []frontend.DeclSpec
-		step  frontend.CallStep
+		decls []tmspec.Decl
+		step  tmspec.Step
 		want  string
 	}{
-		{"int8_underflow", pkg, nil, frontend.CallStep{Call: "Shift", Args: []string{"-129", "0"}}, "steps[0].args[0]"},
-		{"int8_overflow", pkg, nil, frontend.CallStep{Call: "Shift", Args: []string{"128", "0"}}, "steps[0].args[0]"},
-		{"uint8_negative", pkg, nil, frontend.CallStep{Call: "Logic", Args: []string{"-1", "0"}}, "steps[0].args[0]"},
-		{"uint8_overflow", pkg, nil, frontend.CallStep{Call: "Logic", Args: []string{"0", "256"}}, "steps[0].args[1]"},
-		{"uint64_overflow", pkg, nil, frontend.CallStep{Call: "Add", Args: []string{"18446744073709551616", "0", "0"}}, "steps[0].args[0]"},
-		{"named_uint8_overflow", lowerPkg, nil, frontend.CallStep{Call: "EchoWord", Args: []string{"256"}}, "steps[0].args[0]"},
-		{"named_uint8_negative", lowerPkg, nil, frontend.CallStep{Call: "EchoWord", Args: []string{"-1"}}, "steps[0].args[0]"},
-		{"non_decimal_plus", pkg, nil, frontend.CallStep{Call: "Shift", Args: []string{"+1", "0"}}, "steps[0].args[0]"},
-		{"non_decimal_hex", pkg, nil, frontend.CallStep{Call: "Logic", Args: []string{"0x10", "0"}}, "steps[0].args[0]"},
-		{"bool_param_literal", pkg, nil, frontend.CallStep{Call: "Sequence", Args: []string{"0"}}, "steps[0].args[0]"},
-		{"ptr_param_literal", pkg, nil, frontend.CallStep{Call: "PointerRead", Args: []string{"0"}}, "steps[0].args[0]"},
-		{"literal_receiver", pkg, nil, frontend.CallStep{Receiver: "0", Call: "Word.shifted", Args: []string{"1"}}, "steps[0].receiver"},
-		{"typo_receiver", pkg, nil, frontend.CallStep{Receiver: "typo", Call: "Word.shifted", Args: []string{"1"}}, "steps[0].receiver"},
+		{"int8_underflow", pkg, nil, tmspec.Step{Call: "Shift", Args: []string{"-129", "0"}}, "steps[0].args[0]"},
+		{"int8_overflow", pkg, nil, tmspec.Step{Call: "Shift", Args: []string{"128", "0"}}, "steps[0].args[0]"},
+		{"uint8_negative", pkg, nil, tmspec.Step{Call: "Logic", Args: []string{"-1", "0"}}, "steps[0].args[0]"},
+		{"uint8_overflow", pkg, nil, tmspec.Step{Call: "Logic", Args: []string{"0", "256"}}, "steps[0].args[1]"},
+		{"uint64_overflow", pkg, nil, tmspec.Step{Call: "Add", Args: []string{"18446744073709551616", "0", "0"}}, "steps[0].args[0]"},
+		{"named_uint8_overflow", lowerPkg, nil, tmspec.Step{Call: "EchoWord", Args: []string{"256"}}, "steps[0].args[0]"},
+		{"named_uint8_negative", lowerPkg, nil, tmspec.Step{Call: "EchoWord", Args: []string{"-1"}}, "steps[0].args[0]"},
+		{"non_decimal_plus", pkg, nil, tmspec.Step{Call: "Shift", Args: []string{"+1", "0"}}, "steps[0].args[0]"},
+		{"non_decimal_hex", pkg, nil, tmspec.Step{Call: "Logic", Args: []string{"0x10", "0"}}, "steps[0].args[0]"},
+		{"bool_param_literal", pkg, nil, tmspec.Step{Call: "Sequence", Args: []string{"0"}}, "steps[0].args[0]"},
+		{"ptr_param_literal", pkg, nil, tmspec.Step{Call: "PointerRead", Args: []string{"0"}}, "steps[0].args[0]"},
+		{"literal_receiver", pkg, nil, tmspec.Step{Receiver: "0", Call: "Word.shifted", Args: []string{"1"}}, "steps[0].receiver"},
+		{"typo_receiver", pkg, nil, tmspec.Step{Receiver: "typo", Call: "Word.shifted", Args: []string{"1"}}, "steps[0].receiver"},
 	}
 	for _, tc := range invalid {
 		t.Run("err_"+tc.name, func(t *testing.T) {
-			spec := frontend.VerificationSpec{
+			spec := tmspec.Case{
 				ID:             tc.name,
 				Decls:          tc.decls,
-				Steps:          []frontend.CallStep{tc.step},
+				Steps:          []tmspec.Step{tc.step},
 				Postconditions: []string{"true"},
 			}
-			_, err := lower.Lower(tc.pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+			_, err := lower.Lower(tc.pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want substring %q", err, tc.want)
 			}
@@ -402,8 +403,8 @@ func TestInvalidObservations(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"m.Inner.Bytes[i]", "m.Inner.Bytes[2]", "m.Inner.Missing", "missing.X"} {
-		spec := frontend.VerificationSpec{ID: "invalid", Decls: []frontend.DeclSpec{{Name: "m", Type: "Links"}, {Name: "i", Type: "int"}}, Observe: []string{path}, Postconditions: []string{"true"}}
-		_, err := lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+		spec := tmspec.Case{ID: "invalid", Decls: []tmspec.Decl{{Name: "m", Type: "Links"}, {Name: "i", Type: "int"}}, Observe: []string{path}, Postconditions: []string{"true"}}
+		_, err := lower.Lower(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 		if err == nil || !strings.Contains(err.Error(), "observe[0]") {
 			t.Errorf("%s: got %v", path, err)
 		}
@@ -416,8 +417,8 @@ func TestUnknownContractTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, key := range []string{"Hiddden", "example.net/dep.Identity", "Reader.ReadValue"} {
-		spec := frontend.VerificationSpec{ID: "bad_contract", Contracts: map[string][]string{key: {"true"}}}
-		_, err := lower.Select(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+		spec := tmspec.Case{ID: "bad_contract", Contracts: map[string][]string{key: {"true"}}}
+		_, err := lower.Select(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 		if want := fmt.Sprintf("spec bad_contract: unknown contract function %q", key); err == nil || err.Error() != want {
 			t.Errorf("got %v, want %s", err, want)
 		}
@@ -439,14 +440,14 @@ func TestOpaqueFunctionInputErrors(t *testing.T) {
 		{"ReadValue", nil, "cannot snapshot reachable"},
 		{"Record.Read", nil, "field Other"},
 	} {
-		spec := frontend.VerificationSpec{ID: "bad", Opaque: tc.opaque, OpaqueFunction: []string{tc.name}}
-		_, err := lower.Select(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+		spec := tmspec.Case{ID: "bad", Opaque: tc.opaque, OpaqueFunction: []string{tc.name}}
+		_, err := lower.Select(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 		if err == nil || !strings.Contains(err.Error(), "spec bad opaque_function[0]") || !strings.Contains(err.Error(), tc.reason) {
 			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
-	spec := frontend.VerificationSpec{ID: "bad", Opaque: []string{"Hidden", "Hidden"}}
-	_, err = lower.Select(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+	spec := tmspec.Case{ID: "bad", Opaque: []string{"Hidden", "Hidden"}}
+	_, err = lower.Select(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 	if err == nil || !strings.Contains(err.Error(), `spec bad opaque[1]: duplicate opaque target "Hidden"`) {
 		t.Fatalf("duplicate opaque: %v", err)
 	}
@@ -472,8 +473,8 @@ func Lookup(k int) int { return get(k, 0) }
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := frontend.VerificationSpec{ID: "lookup", Decls: []frontend.DeclSpec{{Name: "k", Type: "int"}}, Steps: []frontend.CallStep{{Call: "Lookup", Args: []string{"k"}, Returns: []string{"r"}}}, Postconditions: []string{"true"}}
-	draft, err := lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+	spec := tmspec.Case{ID: "lookup", Decls: []tmspec.Decl{{Name: "k", Type: "int"}}, Steps: []tmspec.Step{{Call: "Lookup", Args: []string{"k"}, Returns: []string{"r"}}}, Postconditions: []string{"true"}}
+	draft, err := lower.Lower(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -532,8 +533,8 @@ func FormatMethod(p *T) { var x Stringer; panic(fmt.Sprint(&x)) }
 		{name: "FormatMethod", wantErr: "unsupported panic formatting"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			spec := frontend.VerificationSpec{ID: "test", Decls: []frontend.DeclSpec{{Name: "p", Type: "*T"}}, Steps: []frontend.CallStep{{Call: tc.name, Args: []string{"p"}}}, Postconditions: []string{"true"}}
-			draft, err := lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+			spec := tmspec.Case{ID: "test", Decls: []tmspec.Decl{{Name: "p", Type: "*T"}}, Steps: []tmspec.Step{{Call: tc.name, Args: []string{"p"}}}, Postconditions: []string{"true"}}
+			draft, err := lower.Lower(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("got %v, want %q", err, tc.wantErr)
@@ -571,7 +572,7 @@ func TestScanRejectsImpurePremise(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = lower.LowerScan(pkg, pkg.Pkg.Scope().Lookup("ImpurePremise").(*types.Func))
+	_, err = lower.LowerFunc(pkg, pkg.Pkg.Scope().Lookup("ImpurePremise").(*types.Func), lower.ModeScan)
 	if err == nil || !strings.Contains(err.Error(), "scan premise must read inputs") {
 		t.Fatalf("unexpected scan diagnostic: %v", err)
 	}
@@ -589,8 +590,8 @@ func TestSelectedDeclarationDiagnostics(t *testing.T) {
 		{"Local", "variadic.go:12:1: func collect: variadic parameter requires packing arguments into a callee slice"},
 		{"admitText", "generic.go:3:1: unsupported generic declaration admitText"},
 	} {
-		spec := frontend.VerificationSpec{ID: "reject", Steps: []frontend.CallStep{{Call: tc.call}}, Postconditions: []string{"true"}}
-		_, err := lower.Lower(pkg, &frontend.SuiteSpec{Implementors: map[string][]string{"Kind": {"First"}}, Specs: []frontend.VerificationSpec{spec}})
+		spec := tmspec.Case{ID: "reject", Steps: []tmspec.Step{{Call: tc.call}}, Postconditions: []string{"true"}}
+		_, err := lower.Lower(pkg, &tmspec.Suite{Implementors: map[string][]string{"Kind": {"First"}}, Specs: []tmspec.Case{spec}})
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: got %v, want %q", tc.call, err, tc.want)
 		}
@@ -602,7 +603,7 @@ func TestSliceFieldIndexLowers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lower.LowerFunction(pkg, pkg.Pkg.Scope().Lookup("FirstValue").(*types.Func)); err != nil {
+	if _, err := lower.LowerFunc(pkg, pkg.Pkg.Scope().Lookup("FirstValue").(*types.Func), lower.ModeFunction); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -615,9 +616,9 @@ func TestAssertionWorldMembership(t *testing.T) {
 	for _, tc := range []struct{ call, pos string }{
 		{"AssertOutside", "comparison.go:32:44"}, {"SwitchOutside", "comparison.go:35:7"},
 	} {
-		spec := frontend.VerificationSpec{ID: tc.call, Decls: []frontend.DeclSpec{{Name: "k", Type: "Kind"}}, Steps: []frontend.CallStep{{Call: tc.call, Args: []string{"k"}}}, Postconditions: []string{"true"}}
+		spec := tmspec.Case{ID: tc.call, Decls: []tmspec.Decl{{Name: "k", Type: "Kind"}}, Steps: []tmspec.Step{{Call: tc.call, Args: []string{"k"}}}, Postconditions: []string{"true"}}
 		for _, world := range [][]string{{"First"}, {"Second"}, {}} {
-			_, err := lower.Lower(pkg, &frontend.SuiteSpec{Implementors: map[string][]string{"Kind": world}, Specs: []frontend.VerificationSpec{spec}})
+			_, err := lower.Lower(pkg, &tmspec.Suite{Implementors: map[string][]string{"Kind": world}, Specs: []tmspec.Case{spec}})
 			if len(world) == 1 && world[0] == "First" {
 				want := tc.pos + ": assertion type lowering.Second outside implementors of lowering.Kind"
 				if err == nil || !strings.Contains(err.Error(), want) {
@@ -631,11 +632,11 @@ func TestAssertionWorldMembership(t *testing.T) {
 }
 
 func TestSelectedInterfaceMethodKeepsGoIndex(t *testing.T) {
-	suite, err := frontend.LoadSuiteSpec("../../testdata/lowering/lazy.spec.json")
+	suite, err := tmspec.Load("../../testdata/lowering/lazy.spec.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pkg, err := suite.LoadPackage()
+	pkg, err := frontend.LoadSuite(suite)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -685,12 +686,12 @@ func Check(x, d int) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	suite := &frontend.SuiteSpec{
-		Specs: []frontend.VerificationSpec{{
+	suite := &tmspec.Suite{
+		Specs: []tmspec.Case{{
 			ID:             "check_positive",
-			Decls:          []frontend.DeclSpec{{Name: "x", Type: "int"}, {Name: "d", Type: "int"}},
+			Decls:          []tmspec.Decl{{Name: "x", Type: "int"}, {Name: "d", Type: "int"}},
 			Preconditions:  []string{"(> pre_x 0)"},
-			Steps:          []frontend.CallStep{{Call: "Check", Args: []string{"x", "d"}, Returns: []string{"r"}}},
+			Steps:          []tmspec.Step{{Call: "Check", Args: []string{"x", "d"}, Returns: []string{"r"}}},
 			Postconditions: []string{"(= post_r pre_x)"},
 		}},
 	}
@@ -779,19 +780,19 @@ func DeferInLoop(n int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	suite := &frontend.SuiteSpec{
-		Specs: []frontend.VerificationSpec{
+	suite := &tmspec.Suite{
+		Specs: []tmspec.Case{
 			{
 				ID:             "mutex_add",
-				Decls:          []frontend.DeclSpec{{Name: "c", Type: "*Counter"}, {Name: "x", Type: "int"}},
+				Decls:          []tmspec.Decl{{Name: "c", Type: "*Counter"}, {Name: "x", Type: "int"}},
 				Preconditions:  []string{"(not (= pre_c nil))", "(= pre_c.val 1)", "(= pre_x 2)"},
-				Steps:          []frontend.CallStep{{Receiver: "c", Call: "Counter.Add", Args: []string{"x"}, Returns: []string{"r"}}},
+				Steps:          []tmspec.Step{{Receiver: "c", Call: "Counter.Add", Args: []string{"x"}, Returns: []string{"r"}}},
 				Postconditions: []string{"(= post_r 3)"},
 			},
 			{
 				ID:             "lifo_defer",
-				Decls:          []frontend.DeclSpec{{Name: "flag", Type: "bool"}},
-				Steps:          []frontend.CallStep{{Call: "LifoAndNamedReturn", Args: []string{"flag"}, Returns: []string{"r"}}},
+				Decls:          []tmspec.Decl{{Name: "flag", Type: "bool"}},
+				Steps:          []tmspec.Step{{Call: "LifoAndNamedReturn", Args: []string{"flag"}, Returns: []string{"r"}}},
 				Postconditions: []string{"(ite pre_flag (= post_r 132) (= post_r 12))"},
 			},
 		},
@@ -806,17 +807,17 @@ func DeferInLoop(n int) {
 
 	for _, name := range []string{"MutexMethodExpr", "MutexIndex"} {
 		fn := pkg.Pkg.Scope().Lookup(name).(*types.Func)
-		if _, err := lower.LowerFunction(pkg, fn); err == nil || !strings.Contains(err.Error(), "unsupported") {
+		if _, err := lower.LowerFunc(pkg, fn, lower.ModeFunction); err == nil || !strings.Contains(err.Error(), "unsupported") {
 			t.Errorf("%s: expected unsupported receiver, got %v", name, err)
 		}
 	}
 
 	// Defer inside loop must still be rejected cleanly.
-	badSuite := &frontend.SuiteSpec{
-		Specs: []frontend.VerificationSpec{{
+	badSuite := &tmspec.Suite{
+		Specs: []tmspec.Case{{
 			ID:             "loop_defer",
-			Decls:          []frontend.DeclSpec{{Name: "n", Type: "int"}},
-			Steps:          []frontend.CallStep{{Call: "DeferInLoop", Args: []string{"n"}}},
+			Decls:          []tmspec.Decl{{Name: "n", Type: "int"}},
+			Steps:          []tmspec.Step{{Call: "DeferInLoop", Args: []string{"n"}}},
 			Postconditions: []string{"true"},
 		}},
 	}
@@ -857,19 +858,19 @@ func InvertWords(x uint64) uint64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	suite := &frontend.SuiteSpec{
-		Specs: []frontend.VerificationSpec{
+	suite := &tmspec.Suite{
+		Specs: []tmspec.Case{
 			{
 				ID:             "sum_slice",
-				Decls:          []frontend.DeclSpec{{Name: "a", Type: "int"}, {Name: "b", Type: "int"}},
+				Decls:          []tmspec.Decl{{Name: "a", Type: "int"}, {Name: "b", Type: "int"}},
 				Preconditions:  []string{"(= pre_a 10)", "(= pre_b 20)"},
-				Steps:          []frontend.CallStep{{Call: "SumSlice", Args: []string{"a", "b"}, Returns: []string{"r"}}},
+				Steps:          []tmspec.Step{{Call: "SumSlice", Args: []string{"a", "b"}, Returns: []string{"r"}}},
 				Postconditions: []string{"(= post_r 30)"},
 			},
 			{
 				ID:             "invert_words",
-				Decls:          []frontend.DeclSpec{{Name: "x", Type: "uint64"}},
-				Steps:          []frontend.CallStep{{Call: "InvertWords", Args: []string{"x"}, Returns: []string{"r"}}},
+				Decls:          []tmspec.Decl{{Name: "x", Type: "uint64"}},
+				Steps:          []tmspec.Step{{Call: "InvertWords", Args: []string{"x"}, Returns: []string{"r"}}},
 				Postconditions: []string{"(= post_r (- 18446744073709551615 pre_x))"},
 			},
 		},
@@ -931,8 +932,8 @@ func Length(x alias.Values) int { return len(x) }`,
 		{"[]alias.Generic", false}, {"alias.Generic[int, int]", false},
 	} {
 		t.Run(tc.typ, func(t *testing.T) {
-			spec := frontend.VerificationSpec{ID: "decl", Decls: []frontend.DeclSpec{{Name: "x", Type: tc.typ}}, Postconditions: []string{"true"}}
-			prog, err := lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+			spec := tmspec.Case{ID: "decl", Decls: []tmspec.Decl{{Name: "x", Type: tc.typ}}, Postconditions: []string{"true"}}
+			prog, err := lower.Lower(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 			if err == nil {
 				_, err = ircheck.Check(prog)
 			}
@@ -949,13 +950,34 @@ func Length(x alias.Values) int { return len(x) }`,
 		{"Range", "unsupported opaque slice"},
 	} {
 		t.Run(tc.fn, func(t *testing.T) {
-			_, err := lower.LowerFunction(pkg, pkg.Pkg.Scope().Lookup(tc.fn).(*types.Func))
+			_, err := lower.LowerFunc(pkg, pkg.Pkg.Scope().Lookup(tc.fn).(*types.Func), lower.ModeFunction)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %q", err, tc.want)
 			}
 		})
 	}
-	if _, err := lower.LowerFunction(pkg, pkg.Pkg.Scope().Lookup("Length").(*types.Func)); err != nil {
+	if _, err := lower.LowerFunc(pkg, pkg.Pkg.Scope().Lookup("Length").(*types.Func), lower.ModeFunction); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLowerEntryPointContracts(t *testing.T) {
+	if _, err := lower.Lower(nil, nil); err == nil {
+		t.Fatal("expected error for nil Lower inputs")
+	}
+	if _, err := lower.Select(nil, nil); err == nil {
+		t.Fatal("expected error for nil Select inputs")
+	}
+	if _, err := lower.LowerSelected(nil, nil, lower.Selection{}); err == nil {
+		t.Fatal("expected error for nil LowerSelected inputs")
+	}
+	if _, err := lower.LowerFunc(nil, nil, lower.ModeFunction); err == nil {
+		t.Fatal("expected error for nil LowerFunc inputs")
+	}
+	if got := lower.ErrorReason(fmt.Errorf("func Foo: pkg/a.go:12:3: unsupported feature")); got != "unsupported feature" {
+		t.Fatalf("ErrorReason = %q", got)
+	}
+	if got := lower.ErrorReason(nil); got != "" {
+		t.Fatalf("ErrorReason(nil) = %q", got)
 	}
 }

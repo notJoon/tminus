@@ -19,6 +19,7 @@ type packageFiles struct {
 func listPackageFiles(dir string) (*packageFiles, error) {
 	cmd := exec.Command("go", "list", "-mod=readonly", "-e", "-json=GoFiles,CgoFiles,TestGoFiles,IgnoredGoFiles,Error", ".")
 	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), "GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local")
 	out, err := cmd.Output()
 	if err != nil {
 		if exit, ok := err.(*exec.ExitError); ok {
@@ -56,6 +57,7 @@ func isHarnessFile(name string) bool {
 }
 
 // LoadProduction loads only the production Go files selected by the active build.
+// Invokes `go list` to discover active build files and import export data.
 func LoadProduction(dir string) (*TypedPackage, error) {
 	files, err := lowerableFiles(dir)
 	if err != nil {
@@ -65,26 +67,27 @@ func LoadProduction(dir string) (*TypedPackage, error) {
 }
 
 // LoadCoverage shares one type check between the package-only and Go harness
-// views of the same production declarations.
+// views of the same production declarations. Invokes `go list`.
 func LoadCoverage(dir string) (production, harness *TypedPackage, err error) {
 	files, err := lowerableFiles(dir)
 	if err != nil {
 		return nil, nil, err
 	}
-	harness, err = load(dir, files.GoFiles, "", false, true)
+	harness, err = load(loadConfig{dir: dir, files: files.GoFiles, harness: true})
 	if err != nil {
 		return nil, nil, err
 	}
 	local := *harness
 	local.Files = harness.Files[:len(files.GoFiles)]
+	local.rootFiles = len(files.GoFiles)
 	local.Sources = map[*types.Package]bool{local.Pkg: true}
 	return &local, harness, nil
 }
 
-// LoadHarnesses uses the Go command's active build configuration to select
+// LoadHarnesses uses the Go command's active build configuration (`go list`) to select
 // production and same-package harness files. Ordinary tests are independent.
 // A nonempty only keeps the named harness; no match yields no roots.
-func LoadHarnesses(dir, only string) (*TypedPackage, []*ast.FuncDecl, error) {
+func LoadHarnesses(dir, only string) (*TypedPackage, []*types.Func, error) {
 	files, err := lowerableFiles(dir)
 	if err != nil {
 		return nil, nil, err
@@ -98,21 +101,23 @@ func LoadHarnesses(dir, only string) (*TypedPackage, []*ast.FuncDecl, error) {
 	if len(names) == len(files.GoFiles) {
 		return nil, nil, fmt.Errorf("no same-package *_tminus_test.go files in %s", dir)
 	}
-	pkg, err := load(dir, names, "", false, true)
+	pkg, err := load(loadConfig{dir: dir, files: names, harness: true})
 	if err != nil {
 		return nil, nil, err
 	}
-	var roots []*ast.FuncDecl
+	var roots []*types.Func
 	for _, file := range pkg.Files[len(files.GoFiles):len(names)] {
 		for _, decl := range file.Decls {
-			f, ok := decl.(*ast.FuncDecl)
-			if !ok || f.Recv != nil {
+			fd, ok := decl.(*ast.FuncDecl)
+			if !ok || fd.Recv != nil {
 				continue
 			}
-			suffix, ok := strings.CutPrefix(f.Name.Name, "Verify")
+			suffix, ok := strings.CutPrefix(fd.Name.Name, "Verify")
 			first, _ := utf8.DecodeRuneInString(suffix)
-			if ok && suffix != "" && !unicode.IsLower(first) && (only == "" || only == f.Name.Name) {
-				roots = append(roots, f)
+			if ok && suffix != "" && !unicode.IsLower(first) && (only == "" || only == fd.Name.Name) {
+				if fn, ok := pkg.Info.Defs[fd.Name].(*types.Func); ok {
+					roots = append(roots, fn)
+				}
 			}
 		}
 	}

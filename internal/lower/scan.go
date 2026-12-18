@@ -10,17 +10,8 @@ import (
 	"github.com/notJoon/tminus/internal/ir"
 )
 
-// LowerScan selects one function independently so an unsupported sibling cannot
-// hide its result or extend its interface candidate set.
-func LowerScan(pkg *frontend.TypedPackage, f *types.Func) (*ir.Program, error) {
-	if err := checkInputs(pkg.Fset, f); err != nil {
-		return nil, err
-	}
-	return lowerRoot(pkg, f, rootScan)
-}
-
 func checkInputs(fset *token.FileSet, f *types.Func) error {
-	name := LocalFuncName(f)
+	name := frontend.FuncName(f)
 	var pointee types.Type
 	for _, p := range scanParams(f) {
 		if p.Name() == "" || p.Name() == "_" {
@@ -41,18 +32,8 @@ func checkInputs(fset *token.FileSet, f *types.Func) error {
 	return nil
 }
 
-// LowerFunction lowers a single declaration and its dependencies without constraining its input types.
-func LowerFunction(pkg *frontend.TypedPackage, f *types.Func) (*ir.Program, error) {
-	return lowerRoot(pkg, f, rootNone)
-}
-
-// LowerHarnessCallee checks a production declaration under Go harness call rules.
-func LowerHarnessCallee(pkg *frontend.TypedPackage, f *types.Func) (*ir.Program, error) {
-	return lowerRoot(pkg, f, rootHarnessCallee)
-}
-
 func (l *lowerer) addScanHarness(f *types.Func, decl *ast.FuncDecl) error {
-	name := LocalFuncName(f)
+	name := frontend.FuncName(f)
 	target := l.funcIDs[f]
 	fn := &l.prog.Funcs[target]
 	b := funcBuilder{irBuilder: l.newIRBuilder("$scan."+name, fn.Span), locals: make(map[*types.Var]ir.LocalID), order: newEffectAnalyzer(l.pkg, &l.sel.worlds, decl.Body)}

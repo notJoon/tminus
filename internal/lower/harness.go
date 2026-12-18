@@ -8,18 +8,8 @@ import (
 	"go/types"
 	"slices"
 
-	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 )
-
-// LowerHarness lowers one Go harness and its dependencies.
-func LowerHarness(pkg *frontend.TypedPackage, decl *ast.FuncDecl) (*ir.Program, error) {
-	f := pkg.Info.Defs[decl.Name].(*types.Func)
-	if err := checkInputs(pkg.Fset, f); err != nil {
-		return nil, err
-	}
-	return lowerRoot(pkg, f, rootHarness)
-}
 
 type intrinsicKind uint8
 
@@ -176,8 +166,8 @@ func (fb *funcBuilder) lowerHarness(decl *ast.FuncDecl, spec *ir.Spec) error {
 				return fmt.Errorf("%s: Expect requires a constant string", fb.l.pos(arg))
 			}
 			fuelPosition = 1
-			spec.Expect = constant.StringVal(value)
-			if spec.Expect != "sat" && spec.Expect != "unsat" && spec.Expect != "vacuous" {
+			spec.Expect = ir.Expect(constant.StringVal(value))
+			if spec.Expect != ir.ExpectSat && spec.Expect != ir.ExpectUnsat && spec.Expect != ir.ExpectVacuous {
 				return fmt.Errorf("%s: Expect requires \"sat\" or \"unsat\" or \"vacuous\", got %q", fb.l.pos(arg), spec.Expect)
 			}
 		case intrinsicAssume:

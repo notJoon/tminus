@@ -11,6 +11,7 @@ import (
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 	"github.com/notJoon/tminus/internal/ircheck"
+	"github.com/notJoon/tminus/internal/spec"
 )
 
 func TestTableInfoOnlyForReaders(t *testing.T) {
@@ -30,7 +31,7 @@ func Run(x int) int { return table[x] + read(x) + id(x) }`
 		t.Fatal(err)
 	}
 	root := pkg.Pkg.Scope().Lookup("Run").(*types.Func)
-	sel, err := selectRoots(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{{ID: "Run"}}}, root, rootNone)
+	sel, err := selectRoots(pkg, &spec.Suite{Specs: []spec.Case{{ID: "Run"}}}, root, ModeFunction)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +73,7 @@ func Run() int { return first() + second() }
 	run := pkg.Pkg.Scope().Lookup("Run").(*types.Func)
 	var baseline []byte
 	for range 8 {
-		prog, err := LowerFunction(pkg, run)
+		prog, err := LowerFunc(pkg, run, ModeFunction)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -116,7 +117,7 @@ func CallErrorMethod() string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prog, err := LowerFunction(pkg, pkg.Pkg.Scope().Lookup("MakeErr").(*types.Func))
+	prog, err := LowerFunc(pkg, pkg.Pkg.Scope().Lookup("MakeErr").(*types.Func), ModeFunction)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +138,7 @@ func CallErrorMethod() string {
 	}
 
 	callErr := pkg.Pkg.Scope().Lookup("CallErrorMethod").(*types.Func)
-	if _, err := LowerFunction(pkg, callErr); err == nil || !strings.Contains(err.Error(), "sample.go:11:") || !strings.Contains(err.Error(), "opaque errors do not model Error") {
+	if _, err := LowerFunc(pkg, callErr, ModeFunction); err == nil || !strings.Contains(err.Error(), "sample.go:11:") || !strings.Contains(err.Error(), "opaque errors do not model Error") {
 		t.Fatalf("expected positioned opaque Error() rejection, got %v", err)
 	}
 }
@@ -197,7 +198,7 @@ func LocalInterfaceUpdateOrder(x int) int {
 		{"LocalInterfaceUpdateOrder", "unsupported compound assignment evaluation order"},
 	} {
 		fn := pkg.Pkg.Scope().Lookup(tc.fn).(*types.Func)
-		if _, err := LowerFunction(pkg, fn); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if _, err := LowerFunc(pkg, fn, ModeFunction); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("%s: expected %q, got %v", tc.fn, tc.want, err)
 		}
 	}

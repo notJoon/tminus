@@ -1,4 +1,4 @@
-package frontend
+package spec
 
 import (
 	"errors"
@@ -62,13 +62,15 @@ type Predicate struct {
 	Literals []LiteralSpan
 }
 
+// LiteralSpan records the byte range and unescaped value of an SMT string literal.
 type LiteralSpan struct {
 	Start, End int
 	Value      string
 }
 
-func (vs *VerificationSpec) Predicate(text string) (*Predicate, error) {
-	if p := vs.predicates[text]; p != nil {
+// Predicate returns the validated Predicate for text, using c's cache when available.
+func (c *Case) Predicate(text string) (*Predicate, error) {
+	if p := c.predicates[text]; p != nil {
 		return p, nil
 	}
 	p := &Predicate{Text: text, Symbols: make(map[string]bool)}
@@ -222,8 +224,12 @@ func parseSMTStructure(raw string, allowTopDefine bool, predicate *Predicate) er
 	return nil
 }
 
-// Validated returns a suite whose predicates are ready for selection and lowering.
-func (s *SuiteSpec) Validated() (*SuiteSpec, error) {
+// Validate checks every case and SMT predicate in s, returning a normalized copy
+// ready for selection and lowering.
+func (s *Suite) Validate() (*Suite, error) {
+	if s == nil {
+		return nil, errors.New("nil Suite")
+	}
 	suite := *s
 	suite.Specs = slices.Clone(s.Specs)
 	if err := validateSuiteIDs(&suite); err != nil {
@@ -235,26 +241,25 @@ func (s *SuiteSpec) Validated() (*SuiteSpec, error) {
 		}
 	}
 	for i := range suite.Specs {
-		if err := validateSpec(&suite.Specs[i]); err != nil {
+		if err := validateCase(&suite.Specs[i]); err != nil {
 			return nil, err
 		}
 	}
 	return &suite, nil
 }
 
-// validateSuiteIDs checks the requested inventory.
-func validateSuiteIDs(suite *SuiteSpec) error {
+func validateSuiteIDs(suite *Suite) error {
 	if len(suite.Specs) == 0 {
 		return errors.New("suite specs must not be empty")
 	}
 	seenIDs := make(map[string]bool, len(suite.Specs))
 	for i := range suite.Specs {
-		spec := &suite.Specs[i]
-		path := spec.sourcePath
+		c := &suite.Specs[i]
+		path := c.sourcePath
 		if path == "" {
 			path = fmt.Sprintf("specs[%d]", i)
 		}
-		id := strings.TrimSpace(spec.ID)
+		id := strings.TrimSpace(c.ID)
 		if id == "" {
 			return fmt.Errorf("%s: missing id", path)
 		}
@@ -266,65 +271,62 @@ func validateSuiteIDs(suite *SuiteSpec) error {
 	return nil
 }
 
-func validateSpec(vs *VerificationSpec) error {
-	cache := maps.Clone(vs.predicates)
+func validateCase(c *Case) error {
+	cache := maps.Clone(c.predicates)
 	if cache == nil {
 		cache = make(map[string]*Predicate)
 	}
-	vs.predicates = cache
+	c.predicates = cache
 	predicate := func(text string) error {
-		p, err := vs.Predicate(text)
+		p, err := c.Predicate(text)
 		if err == nil {
 			cache[text] = p
 		}
 		return err
 	}
-	if vs.RecursionDepth != nil && *vs.RecursionDepth < 0 {
-		return fmt.Errorf("spec %s: negative recursion_depth", vs.ID)
+	if c.RecursionDepth != nil && *c.RecursionDepth < 0 {
+		return fmt.Errorf("spec %s: negative recursion_depth", c.ID)
 	}
-	for name, exprs := range vs.Contracts {
+	for name, exprs := range c.Contracts {
 		for i, e := range exprs {
 			if err := predicate(e); err != nil {
-				return fmt.Errorf("spec %s contracts[%s][%d]: %w", vs.ID, name, i, err)
+				return fmt.Errorf("spec %s contracts[%s][%d]: %w", c.ID, name, i, err)
 			}
 		}
 	}
-	expect := strings.ToLower(strings.TrimSpace(vs.Expect))
+	expect := ir.Expect(strings.ToLower(strings.TrimSpace(string(c.Expect))))
 	if expect == "" {
-		expect = "unsat"
+		expect = ir.ExpectUnsat
 	}
-	if !ir.ValidExpect(expect) {
-		return fmt.Errorf("spec %s: invalid expect %q", vs.ID, vs.Expect)
+	if !expect.Valid() {
+		return fmt.Errorf("spec %s: invalid expect %q", c.ID, c.Expect)
 	}
-	vs.Expect = expect
-	switch vs.Outcome {
-	case "", "returns", "any", "panics":
-	default:
-		return fmt.Errorf("spec %s: invalid outcome %q", vs.ID, vs.Outcome)
+	c.Expect = expect
+	if !c.Outcome.Valid() {
+		return fmt.Errorf("spec %s: invalid outcome %q", c.ID, c.Outcome)
 	}
-	for i, def := range vs.SMTDefs {
+	for i, def := range c.SMTDefs {
 		if err := validateSMTDef(def); err != nil {
-			return fmt.Errorf("spec %s smt_defs[%d]: %w", vs.ID, i, err)
+			return fmt.Errorf("spec %s smt_defs[%d]: %w", c.ID, i, err)
 		}
 	}
-	seenDecls := make(map[string]bool, len(vs.Decls))
-	for i, d := range vs.Decls {
+	seenDecls := make(map[string]bool, len(c.Decls))
+	for i, d := range c.Decls {
 		if err := validateSMTIdent(d.Name); err != nil {
-			return fmt.Errorf("spec %s decls[%d].name: %w", vs.ID, i, err)
+			return fmt.Errorf("spec %s decls[%d].name: %w", c.ID, i, err)
 		}
 		if seenDecls[d.Name] {
-			return fmt.Errorf("spec %s decls[%d].name: duplicate decl %q", vs.ID, i, d.Name)
+			return fmt.Errorf("spec %s decls[%d].name: duplicate decl %q", c.ID, i, d.Name)
 		}
 		seenDecls[d.Name] = true
-
 	}
-	for i, pre := range vs.Preconditions {
+	for i, pre := range c.Preconditions {
 		if err := predicate(pre); err != nil {
-			return fmt.Errorf("spec %s preconditions[%d]: %w", vs.ID, i, err)
+			return fmt.Errorf("spec %s preconditions[%d]: %w", c.ID, i, err)
 		}
 	}
 	labels := map[string]bool{"pre": true, "post": true}
-	for i, st := range vs.Steps {
+	for i, st := range c.Steps {
 		if st.Snapshot != "" {
 			if err := validateSMTIdent(st.Snapshot); err != nil {
 				return fmt.Errorf("steps[%d].snapshot: %w", i, err)
@@ -337,26 +339,26 @@ func validateSpec(vs *VerificationSpec) error {
 		for j, r := range st.Returns {
 			if r != "" && r != "_" {
 				if err := validateSMTIdent(r); err != nil {
-					return fmt.Errorf("spec %s steps[%d].returns[%d]: %w", vs.ID, i, j, err)
+					return fmt.Errorf("spec %s steps[%d].returns[%d]: %w", c.ID, i, j, err)
 				}
 			}
 		}
 		if st.FieldValue != "" {
 			if err := validateStepValue(st.FieldValue); err != nil {
-				return fmt.Errorf("spec %s steps[%d].field_value: %w", vs.ID, i, err)
+				return fmt.Errorf("spec %s steps[%d].field_value: %w", c.ID, i, err)
 			}
 		}
 		for j, arg := range st.Args {
 			if !seenDecls[arg] {
 				if err := validateStepValue(arg); err != nil {
-					return fmt.Errorf("spec %s steps[%d].args[%d]: %w", vs.ID, i, j, err)
+					return fmt.Errorf("spec %s steps[%d].args[%d]: %w", c.ID, i, j, err)
 				}
 			}
 		}
 	}
-	for i, post := range vs.Postconditions {
+	for i, post := range c.Postconditions {
 		if err := predicate(post); err != nil {
-			return fmt.Errorf("spec %s postconditions[%d]: %w", vs.ID, i, err)
+			return fmt.Errorf("spec %s postconditions[%d]: %w", c.ID, i, err)
 		}
 	}
 	return nil

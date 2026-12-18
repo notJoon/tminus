@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ircheck"
 	"github.com/notJoon/tminus/internal/lower"
+	"github.com/notJoon/tminus/internal/spec"
 )
 
 type flagError struct{ error }
@@ -69,25 +69,24 @@ func run(args []string, stdout, stderr io.Writer) error {
 		}
 		enc := json.NewEncoder(stdout)
 		for _, root := range roots {
-			prog, err := lower.LowerHarness(pkg, root)
-			if err := writeProgramRow(enc, root.Name.Name, prog, err); err != nil {
+			prog, err := lower.LowerFunc(pkg, root, lower.ModeHarness)
+			if err := writeProgramRow(enc, frontend.FuncName(root), prog, err); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
-	suite, err := frontend.LoadSuiteSpec(*specPath)
+	suite, err := spec.Load(*specPath)
 	if err != nil {
 		return err
 	}
 	if *id != "" {
-		i := slices.IndexFunc(suite.Specs, func(s frontend.VerificationSpec) bool { return s.ID == *id })
-		if i < 0 {
-			return fmt.Errorf("unknown spec id %q", *id)
+		suite, err = suite.Filter(*id)
+		if err != nil {
+			return err
 		}
-		suite.Specs = suite.Specs[i : i+1]
 	}
-	pkg, err := suite.LoadPackage()
+	pkg, err := frontend.LoadSuite(suite)
 	if err != nil {
 		return err
 	}

@@ -2,6 +2,7 @@ package lower
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
+	"github.com/notJoon/tminus/internal/spec"
 )
 
 type syntaxVisitor func(ast.Node) ast.Visitor
@@ -27,8 +29,8 @@ func (v syntaxVisitor) Visit(node ast.Node) ast.Visitor {
 type specSelection struct {
 	declTypes   []types.Type
 	stepCallees []*types.Func
-	pre, post   []*frontend.Predicate
-	contracts   map[*types.Func][]*frontend.Predicate
+	pre, post   []*spec.Predicate
+	contracts   map[*types.Func][]*spec.Predicate
 	postSymbols map[string]bool
 	paths       map[string]resolvedPath
 	symbols     map[string]bool
@@ -43,7 +45,7 @@ type Selection struct {
 	targets         map[types.Type]*types.Func
 	contexts        map[types.Object]*frontend.TypedPackage
 	root            *types.Func
-	rootMode        rootMode
+	rootMode        FuncMode
 	contractIDs     map[*types.Func]*ir.ContractID
 	contractTargets []string
 	methods         methodUses
@@ -70,11 +72,17 @@ type selector struct {
 }
 
 // Select follows each spec's dependencies before merging its declarations into the suite.
-func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, error) {
-	return selectRoots(pkg, suite, nil, rootNone)
+func Select(pkg *frontend.TypedPackage, suite *spec.Suite) (Selection, error) {
+	if pkg == nil {
+		return Selection{}, errors.New("nil TypedPackage")
+	}
+	if suite == nil {
+		return Selection{}, errors.New("nil Suite")
+	}
+	return selectRoots(pkg, suite, nil, ModeFunction)
 }
 
-func selectRoots(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, root *types.Func, mode rootMode) (Selection, error) {
+func selectRoots(pkg *frontend.TypedPackage, suite *spec.Suite, root *types.Func, mode FuncMode) (Selection, error) {
 	explicit, explicitNames, err := configuredWorld(pkg, suite)
 	if err != nil {
 		return Selection{}, err
@@ -196,17 +204,17 @@ func (s *selector) indexPackage() {
 	}
 }
 
-func (s *selector) resolveOpaques(spec *frontend.VerificationSpec) (map[types.Object]bool, error) {
+func (s *selector) resolveOpaques(c *spec.Case) (map[types.Object]bool, error) {
 	opaque := map[types.Object]bool{}
 	for _, group := range []struct {
 		names    []string
 		field    string
 		snapshot bool
-	}{{spec.Opaque, "opaque", false}, {spec.OpaqueFunction, "opaque_function", true}} {
+	}{{c.Opaque, "opaque", false}, {c.OpaqueFunction, "opaque_function", true}} {
 		for i, name := range group.names {
 			f := resolveCall(s.pkg, name)
-			where := fmt.Sprintf("spec %s %s[%d]", spec.ID, group.field, i)
-			if f == nil || f.Pkg() != s.pkg.Pkg || name != LocalFuncName(f) || s.sel.nodes[f] == nil {
+			where := fmt.Sprintf("spec %s %s[%d]", c.ID, group.field, i)
+			if f == nil || f.Pkg() != s.pkg.Pkg || name != frontend.FuncName(f) || s.sel.nodes[f] == nil {
 				return nil, fmt.Errorf("%s: unknown opaque function %q", where, name)
 			}
 			if opaque[f] {
@@ -237,7 +245,7 @@ func (s *selector) resolveOpaques(spec *frontend.VerificationSpec) (map[types.Ob
 type specSelector struct {
 	*selector
 	pkg          *frontend.TypedPackage
-	spec         *frontend.VerificationSpec
+	spec         *spec.Case
 	selected     specSelection
 	opaque       map[types.Object]bool
 	marked       map[*types.Func]bool
@@ -248,12 +256,12 @@ type specSelector struct {
 	err          error
 }
 
-func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*types.TypeName, root *types.Func) error {
-	selected, err := s.selectPredicates(spec)
+func (s *selector) selectSpec(c *spec.Case, explicitNames []*types.TypeName, root *types.Func) error {
+	selected, err := s.selectPredicates(c)
 	if err != nil {
 		return err
 	}
-	opaque, err := s.resolveOpaques(spec)
+	opaque, err := s.resolveOpaques(c)
 	if err != nil {
 		return err
 	}
@@ -261,7 +269,7 @@ func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*
 	ss := &specSelector{
 		selector: s,
 		pkg:      s.pkg,
-		spec:     spec,
+		spec:     c,
 		selected: selected,
 		opaque:   opaque,
 		marked:   map[*types.Func]bool{},
@@ -270,7 +278,7 @@ func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*
 	}
 
 	if root != nil {
-		if s.sel.rootMode == rootHarness {
+		if s.sel.rootMode == ModeHarness {
 			for _, p := range scanParams(root) {
 				if err := s.sel.fields.functionInput(p.Type(), map[types.Type]bool{}); err != nil {
 					return err
@@ -282,18 +290,18 @@ func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*
 	for _, name := range explicitNames {
 		ss.visit(name)
 	}
-	decls := make(map[string]types.Type, len(spec.Decls))
-	ss.selected.declTypes = make([]types.Type, len(spec.Decls))
+	decls := make(map[string]types.Type, len(c.Decls))
+	ss.selected.declTypes = make([]types.Type, len(c.Decls))
 	labels := []string{"pre", "post"}
-	for _, step := range spec.Steps {
+	for _, step := range c.Steps {
 		if step.Snapshot != "" {
 			labels = append(labels, step.Snapshot)
 		}
 	}
-	for i, d := range spec.Decls {
+	for i, d := range c.Decls {
 		t, names, err := s.pkg.ResolveType(d.Type)
 		if err != nil {
-			return fmt.Errorf("spec %s decls[%d]: %w", spec.ID, i, err)
+			return fmt.Errorf("spec %s decls[%d]: %w", c.ID, i, err)
 		}
 		s.recordType(t)
 		decls[d.Name] = t
@@ -314,20 +322,20 @@ func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*
 		}
 		p, err := resolvePath(s.pkg, decls, s.sel.fields, path)
 		if err != nil {
-			return fmt.Errorf("spec %s %s: %w", spec.ID, field, err)
+			return fmt.Errorf("spec %s %s: %w", c.ID, field, err)
 		}
 		ss.selected.paths[path] = p
 		return nil
 	}
-	for i, p := range spec.Observe {
+	for i, p := range c.Observe {
 		if err := resolve(p, fmt.Sprintf("observe[%d]", i)); err != nil {
 			return err
 		}
 	}
-	ss.selected.stepCallees = make([]*types.Func, len(spec.Steps))
-	for i, step := range spec.Steps {
+	ss.selected.stepCallees = make([]*types.Func, len(c.Steps))
+	for i, step := range c.Steps {
 		if step.SetField != "" {
-			if err := validateSupportedStep(spec.ID, i, &step); err != nil {
+			if err := validateSupportedStep(c.ID, i, &step); err != nil {
 				return err
 			}
 			if err := resolve(step.SetField, fmt.Sprintf("steps[%d].set_field", i)); err != nil {
@@ -339,7 +347,7 @@ func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*
 		}
 		f := resolveCall(s.pkg, step.Call)
 		if f == nil || s.sel.nodes[f] == nil {
-			return fmt.Errorf("spec %s steps[%d]: unknown function %q", spec.ID, i, step.Call)
+			return fmt.Errorf("spec %s steps[%d]: unknown function %q", c.ID, i, step.Call)
 		}
 		ss.selected.stepCallees[i] = f
 		sig := f.Type().(*types.Signature)
@@ -656,19 +664,7 @@ func callName(pkg *frontend.TypedPackage, f *types.Func) string {
 	if f.Pkg() != nil && f.Pkg() != pkg.Pkg {
 		return f.FullName()
 	}
-	return LocalFuncName(f)
-}
-
-// LocalFuncName returns the package-local function or receiver-qualified method name.
-func LocalFuncName(f *types.Func) string {
-	if r := f.Type().(*types.Signature).Recv(); r != nil {
-		t := r.Type()
-		if p, ok := t.(*types.Pointer); ok {
-			t = p.Elem()
-		}
-		return types.TypeString(t, func(*types.Package) string { return "" }) + "." + f.Name()
-	}
-	return f.Name()
+	return frontend.FuncName(f)
 }
 
 func markContractFields(fields fieldUses, f *types.Func, names map[string]bool) {
