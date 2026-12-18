@@ -91,6 +91,9 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		return nil, nil
 	}
 	if f == nil {
+		if name := unsafeBuiltin(info, c.Fun); name != "" {
+			return nil, fmt.Errorf("%s: unsupported builtin %s", fb.l.pos(c), name)
+		}
 		return nil, fmt.Errorf("%s: unsupported call target", fb.l.pos(c))
 	}
 	// A false premise in an ordinary call panics, as it does in Go.
@@ -147,6 +150,18 @@ func (fb *funcBuilder) lowerConversion(c *ast.CallExpr) ([]ir.Operand, error) {
 		return nil, fmt.Errorf("%s: unsupported conversion", fb.l.pos(c))
 	}
 	return []ir.Operand{fb.emitEval(c, ir.OpConvert, ty, v)}, nil
+}
+
+// unsafeBuiltin returns the qualified name of an unsafe package builtin called through fun.
+func unsafeBuiltin(info *types.Info, fun ast.Expr) string {
+	sel, ok := ast.Unparen(fun).(*ast.SelectorExpr)
+	if !ok {
+		return ""
+	}
+	if b, ok := info.Uses[sel.Sel].(*types.Builtin); ok {
+		return "unsafe." + b.Name()
+	}
+	return ""
 }
 
 func (fb *funcBuilder) lowerBuiltin(c *ast.CallExpr, builtin string) ([]ir.Operand, error) {
@@ -217,7 +232,7 @@ func (fb *funcBuilder) lowerBuiltin(c *ast.CallExpr, builtin string) ([]ir.Opera
 		fb.emit(ir.Call{Origin: fb.at(c), Callee: ir.Callee{Kind: ir.CalleeBuiltin, Name: "copy"}, Args: args, Dsts: []ir.ValueID{dst}})
 		return []ir.Operand{ir.Value{ID: dst}}, nil
 	default:
-		return nil, fmt.Errorf("%s: unsupported call target", fb.l.pos(c))
+		return nil, fmt.Errorf("%s: unsupported builtin %s", fb.l.pos(c), builtin)
 	}
 }
 
@@ -320,6 +335,9 @@ func (fb *funcBuilder) prepareDeferredCall(s *ast.DeferStmt) (func() error, erro
 	c := s.Call
 	f, sel := fb.callee(c)
 	if f == nil {
+		if builtin := frontend.BuiltinName(fb.l.pkg.Info, c.Fun); builtin != "" {
+			return nil, fmt.Errorf("%s: unsupported deferred builtin %s", fb.l.pos(c), builtin)
+		}
 		return nil, fmt.Errorf("%s: unsupported deferred call target", fb.l.pos(c))
 	}
 	if intrinsic(f) != intrinsicNone || fb.l.isGoProofRoot(f) {

@@ -266,6 +266,14 @@ Selected mutable package variables and execution of selected package `init` func
 
 String ordering, indexing, slicing, and iteration are unsupported. The frontend rejects opaque panic formatting for aggregates, interfaces, and arguments that may invoke user methods. It rejects evaluation orders it cannot preserve across calls, receivers, and assignments with interfering reads and writes.
 
+### Unsupported constructs
+
+- Unsupported builtins that reach call lowering report `unsupported builtin <name>` (for example, `append` or `unsafe.Add`). Deferred builtin calls report `unsupported deferred builtin <name>`, as in `defer panic(x)`.
+- Other maps report `unsupported Go type map[...]` (unnamed), `unsupported named type <Name>` (local named) or `package variable <name> is not supported yet`. Named map types from other packages are opaque.
+- Slice and array elements must have an underlying integer, boolean or string type. Other elements, including structs, interfaces, pointers, nested slices, maps and functions, report `unsupported slice element type` or `unsupported array element type`. Named slice types from other packages with unsupported elements are represented as opaque values. [Issue #8](https://github.com/notJoon/tminus/issues/8)
+- Returning an unnamed function type such as `func()` reports `unsupported Go type func(`. Indirect calls report `unsupported call target` or, for a named function type, `call through <type> is unsupported`. Call the function directly when its target is known.
+- If a Go harness reports `Go harness requires a modeled body for <target>`, keep that call outside the code reachable from the harness. JSON spec cases can abstract it as described in [Call boundaries](#call-boundaries).
+
 ## Package loading
 
 Relative `package_dir` paths resolve from the Suite file’s directory. Absolute paths are accepted. A leading `${GOROOT}` resolves through `go env GOROOT`. A `${GNO_DIR}` reference requires a nonempty `GNO_DIR` environment variable.

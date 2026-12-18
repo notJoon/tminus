@@ -228,6 +228,12 @@ func TestLowerRejectsUnsupportedSpecFeatures(t *testing.T) {
 
 func TestUnsupportedOperationsHavePosition(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"append", "var xs []int; return len(append(xs, x))", "unsupported builtin append"},
+		{"defer_panic", `defer panic("x")`, "unsupported deferred builtin panic"},
+		{"unsafe_add", "_ = unsafe.Add(nil, x)", "unsupported builtin unsafe.Add"},
+		{"float_slice", "var xs []float64; return len(xs)", "unsupported slice element type float64: only integer, boolean and string elements are modeled"},
+		{"struct_slice", "var xs []struct{}; return len(xs)", "unsupported slice element type struct{}: only integer, boolean and string elements are modeled"},
+		{"struct_array", "var xs [1]struct{}; _ = xs", "unsupported array element type struct{}: only integer, boolean and string elements are modeled"},
 		{"zero_size_pointer_eq", "var a, c struct{}; if &a == &c { x++ }", "unsupported comparison of pointers to zero-size type"},
 		{"string_less", `s:=""; _ = s < "x"`, "unsupported string <:"},
 		{"string_greater", `s:=""; _ = s > "x"`, "unsupported string >:"},
@@ -251,12 +257,12 @@ func TestUnsupportedOperationsHavePosition(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module fixture\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			src := "package fixture\nfunc F(x int) int {\n" + tc.body + "\nreturn x\n}"
-			line := "f.go:3:"
-			if tc.name == "string_const_chain" {
-				src += "\nconst size = folded\nconst folded = len(\"x\")"
-				line = "f.go:7:"
+			header := "package fixture\n"
+			if tc.name == "unsafe_add" {
+				header = "package fixture; import \"unsafe\"\n"
 			}
+			src := header + "func F(x int) int {\n" + tc.body + "\nreturn x\n}"
+			line := "f.go:3:"
 			if err := os.WriteFile(filepath.Join(dir, "f.go"), []byte(src), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -978,7 +984,7 @@ func Length(x alias.Values) int { return len(x) }`,
 		})
 	}
 	for _, tc := range []struct{ fn, want string }{
-		{"Equal", "unsupported Go type float64"}, {"Compare", "unsupported Go type complex128"},
+		{"Equal", "unsupported Go type float64"}, {"Compare", "unsupported array element type complex128: only integer, boolean and string elements are modeled"},
 		{"Dynamic", "f.go:6:43: unsupported make type"}, {"Make", "f.go:5:35: unsupported make type"},
 		{"Reslice", "unsupported opaque slice"}, {"Index", "unsupported opaque slice"},
 		{"Capacity", "unsupported opaque slice"}, {"Copy", "unsupported opaque slice"},
