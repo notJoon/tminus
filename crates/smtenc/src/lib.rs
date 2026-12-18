@@ -2,7 +2,7 @@
 //!
 //! The primary entry point is [`encode`], which is a pure function with no I/O or global state.
 //! Callers pass the resulting [`SmtQuery`] to a solver (such as `smtsolve`), inspect counterexample
-//! probes via [`SmtQuery::probe`], and narrow iterative searches via [`SmtQuery::filter_witnesses`].
+//! probes via [`SmtQuery::probe`], and narrow iterative searches via [`violation_goal`].
 //!
 //! # Example
 //!
@@ -87,8 +87,8 @@ pub struct StringLiteral {
 /// One encoded SMT-LIB2 solver query.
 ///
 /// A `sat` verdict belongs to the whole set of included obligations in [`Self::witnesses`],
-/// not to a single obligation. Use [`Self::filter_witnesses`] when narrowing follow-up searches
-/// so that [`Self::goal`] stays synchronized with [`Self::witnesses`].
+/// not to a single obligation. Use [`violation_goal`] to rebuild the goal when narrowing follow-up
+/// searches to a subset of [`Self::witnesses`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SmtQuery {
     /// String literal constants declared in [`Self::body`] and their hex-encoded Go bytes.
@@ -124,16 +124,6 @@ impl SmtQuery {
     /// Looks up the SMT-LIB2 probe symbol name for `id`.
     pub fn probe(&self, id: ProbeId) -> Option<&str> {
         self.probes.get(id.index()).map(String::as_str)
-    }
-
-    /// Returns a narrowed query containing only witnesses matching `keep`, with [`Self::goal`]
-    /// updated to match. Returns `None` if no witnesses remain.
-    pub fn filter_witnesses(mut self, keep: impl FnMut(&Witness) -> bool) -> Option<Self> {
-        self.witnesses.retain(keep);
-        (!self.witnesses.is_empty()).then(|| {
-            self.goal = violation_goal(self.witnesses.iter(), &self.probes);
-            self
-        })
     }
 }
 

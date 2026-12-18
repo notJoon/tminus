@@ -234,14 +234,11 @@ pub(crate) fn nary(op: &str, unit: &str, args: &[&str]) -> String {
 }
 
 pub(crate) fn is_valid_smt_ident(s: &str) -> bool {
-    let bytes = s.as_bytes();
-
-    // TODO: hard to read condition.
-    !bytes.is_empty()
-        && !bytes[0].is_ascii_digit()
-        && bytes
-            .iter()
-            .copied()
+    let Some(first) = s.bytes().next() else {
+        return false;
+    };
+    !first.is_ascii_digit()
+        && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"~!@$%^&*_-+=<>.?/".contains(&b))
 }
 

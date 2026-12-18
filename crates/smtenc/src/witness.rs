@@ -51,29 +51,21 @@ struct WitnessIndex {
 impl WitnessIndex {
     fn build(enc: &TermEncoder<'_>) -> Result<Self, EncodeError> {
         let vc = enc.vc;
-        let contracts = vc.applied_contracts.values().flatten().fold(
-            HashMap::<TermId, Vec<TermId>>::new(),
-            |mut map, &ContractWitness { result, predicate }| {
-                map.entry(result).or_default().push(predicate);
-                map
-            },
-        );
-        let pre_names = enc
-            .raw_bindings
-            .iter()
-            .filter(|(_, bind)| matches!(bind.role, BindRole::Pre | BindRole::PreObserve))
-            .try_fold(
-                HashMap::<TermId, Vec<String>>::new(),
-                |mut map, (name, bind)| -> Result<_, EncodeError> {
-                    if !matches!(
-                        enc.term_at(bind.term)?.op,
-                        TermOp::Int(_) | TermOp::Bool(_) | TermOp::StringLiteral(_)
-                    ) {
-                        map.entry(bind.term).or_default().push(name.clone());
-                    }
-                    Ok(map)
-                },
-            )?;
+        let mut contracts = HashMap::<TermId, Vec<TermId>>::new();
+        for &ContractWitness { result, predicate } in vc.applied_contracts.values().flatten() {
+            contracts.entry(result).or_default().push(predicate);
+        }
+        let mut pre_names = HashMap::<TermId, Vec<String>>::new();
+        for (name, bind) in &enc.raw_bindings {
+            if matches!(bind.role, BindRole::Pre | BindRole::PreObserve)
+                && !matches!(
+                    enc.term_at(bind.term)?.op,
+                    TermOp::Int(_) | TermOp::Bool(_) | TermOp::StringLiteral(_)
+                )
+            {
+                pre_names.entry(bind.term).or_default().push(name.clone());
+            }
+        }
 
         let mut counts = HashMap::<&str, usize>::new();
         let mut model_names = Vec::with_capacity(vc.model_values.len());
@@ -237,12 +229,9 @@ impl TermEncoder<'_> {
                 Some(self.binding_witness(probes, name, bind))
             })
             .collect::<Result<_, _>>()?;
-        values.extend(
-            models
-                .into_iter()
-                .map(|i| self.execution_witness(probes, i, &index.model_names[i]))
-                .collect::<Result<Vec<_>, EncodeError>>()?,
-        );
+        for i in models {
+            values.push(self.execution_witness(probes, i, &index.model_names[i])?);
+        }
         Ok(Witness {
             obligation: id,
             holds: probes.add(expr, "Bool"),

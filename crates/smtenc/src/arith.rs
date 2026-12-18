@@ -401,20 +401,22 @@ impl TermEncoder<'_> {
             return Ok(None);
         };
         let (modulus, _) = int_range(bits)?;
-        [(rhs, lhs), (lhs, rhs)]
-            .into_iter()
-            .find_map(|(mask, value)| {
-                let mask = self.int_lit(mask)? & (&modulus - 1u8);
-                let period = &mask + 1u8;
-                ((&mask & &period) == BigInt::ZERO).then_some((period, self.encoded(value)))
-            })
-            .map(|(period, value)| {
-                if signed && period == modulus {
-                    return wrap_int(value, bits, true);
-                }
-                Ok(format!("(mod {value} {period})"))
-            })
-            .transpose()
+        for (mask, value) in [(rhs, lhs), (lhs, rhs)] {
+            let Some(mask) = self.int_lit(mask) else {
+                continue;
+            };
+            let mask = mask & (&modulus - 1u8);
+            let period = &mask + 1u8;
+            if (&mask & &period) != BigInt::ZERO {
+                continue;
+            }
+            let value = self.encoded(value);
+            if signed && period == modulus {
+                return wrap_int(value, bits, true).map(Some);
+            }
+            return Ok(Some(format!("(mod {value} {period})")));
+        }
+        Ok(None)
     }
 
     /// Projects the high bit through single-use same-width bitwise operators.

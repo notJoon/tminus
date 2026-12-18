@@ -127,11 +127,12 @@ pub fn run_safety_scan(
     }
     // A counterexample proved the premises satisfiable, so follow-ups skip the vacuity recheck.
     let unchecked = loop {
-        let pending = query
+        let pending: Vec<&Witness> = query
             .witnesses
             .iter()
-            .filter(|w| !result.models.contains_key(&w.obligation));
-        let count = pending.clone().count();
+            .filter(|w| !result.models.contains_key(&w.obligation))
+            .collect();
+        let count = pending.len();
         if count == 0 {
             break None;
         }
@@ -139,8 +140,9 @@ pub fn run_safety_scan(
         if remaining.is_zero() {
             break Some((count, "timeout".to_owned()));
         }
-        let goal = violation_goal(pending.clone(), &query.probes);
-        let (verdict, models) = solve_goal(query, &goal, pending, remaining, program);
+        let goal = violation_goal(pending.iter().copied(), &query.probes);
+        let (verdict, models) =
+            solve_goal(query, &goal, pending.iter().copied(), remaining, program);
         break match verdict {
             Verdict::Unsat => None,
             Verdict::Sat => match models {

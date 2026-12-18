@@ -497,7 +497,7 @@ fn empty_query_logic_is_unspecified() {
 }
 
 #[test]
-fn filter_witnesses_updates_goal_and_probe_lookup() {
+fn violation_goal_narrows_to_selected_witnesses() {
     let mut t = TestVc::new();
     let x = t.var("x", I64);
     let zero = t.int(0);
@@ -509,11 +509,10 @@ fn filter_witnesses_updates_goal_and_probe_lookup() {
     let p1 = q.probe(q.witnesses[1].holds).unwrap().to_owned();
     assert_eq!(q.goal, format!("(assert (not (and {p0} {p1})))\n"));
 
-    let narrowed = q
-        .filter_witnesses(|w| w.obligation == ObligationId(1))
-        .expect("one witness remains");
-    assert_eq!(narrowed.goal, format!("(assert (not {p1}))\n"));
-    assert!(narrowed.filter_witnesses(|_| false).is_none());
+    assert_eq!(
+        crate::violation_goal(q.witnesses[1..].iter(), &q.probes),
+        format!("(assert (not {p1}))\n")
+    );
 }
 
 #[test]
