@@ -135,6 +135,30 @@ impl<'a> Printer<'a> {
     }
 
     fn string(&mut self, ast: &Dynamic) -> String {
+        if let Some(seq) = ast.as_seq() {
+            let Some(n) = self
+                .model
+                .eval(&seq.length(), true)
+                .and_then(|v| v.as_u64())
+            else {
+                return "<symbolic string>".into();
+            };
+            if n > 4096 {
+                return format!("<string length {n}>");
+            }
+            let mut bytes = Vec::with_capacity(n as usize);
+            for i in 0..n {
+                let Some(b) = self
+                    .model
+                    .eval(&seq.nth(Int::from_u64(i)), true)
+                    .and_then(|v| v.as_bv()?.as_u64())
+                else {
+                    return "<symbolic string>".into();
+                };
+                bytes.push(b as u8);
+            }
+            return quote_bytes(bytes);
+        }
         let key = ast.to_string();
         let strings = &mut self.strings;
         if let Some(value) = strings.get(&key) {

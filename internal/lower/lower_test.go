@@ -229,7 +229,7 @@ func TestUnsupportedOperationsHavePosition(t *testing.T) {
 		{"string_less", `s:=""; _ = s < "x"`, "unsupported string <:"},
 		{"string_greater", `s:=""; _ = s > "x"`, "unsupported string >:"},
 		{"string_copy", `_ = copy([]byte{}, "x")`, "unsupported string copy:"},
-		{"string_convert", `_ = string(65)`, "unsupported string conversion:"},
+		{"string_convert", `_ = string(x)`, "unsupported string conversion:"},
 		{"string_runtime_min", `s:=""; _ = min(s, "x")`, "unsupported string min:"},
 		{"string_min", `_ = min("a", "b")`, "unsupported string min:"},
 		{"string_index", `s:="x"; return int(s[0])`, "unsupported string index:"},

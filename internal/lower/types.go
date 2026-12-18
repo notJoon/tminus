@@ -21,7 +21,6 @@ type typeTable struct {
 	typeIDs          map[ir.Type]ir.TypeID // structural keys contain only scalar fields
 	basicIDs         map[types.BasicKind]ir.TypeID
 	distinctBasicIDs bool
-	basics           map[*types.Basic]bool
 	named            map[*types.Named]ir.TypeID
 	structs          map[*types.Struct]ir.TypeID
 	interfaces       map[types.Type]ir.TypeID
@@ -40,7 +39,6 @@ func newTypeTable(pkg *frontend.TypedPackage, selection Selection) typeTable {
 		typeIDs:          map[ir.Type]ir.TypeID{},
 		basicIDs:         map[types.BasicKind]ir.TypeID{},
 		distinctBasicIDs: selection.usesInterfaces || len(selection.worlds.explicit) > 0,
-		basics:           selection.basics,
 		named:            map[*types.Named]ir.TypeID{},
 		structs:          map[*types.Struct]ir.TypeID{},
 		interfaces:       map[types.Type]ir.TypeID{},

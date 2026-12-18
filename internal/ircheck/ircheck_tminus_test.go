@@ -266,3 +266,12 @@ func VerifyFlowStateNonMonotonicBlockIDCounterexample(depth int) {
 
 	tm.Assert(!allowedIntoSibling)
 }
+
+func VerifyImportedExpect(s string) {
+	tm.Assert(ir.ValidExpect(s) == (s == "sat" || s == "unsat" || s == "error" || s == "vacuous"))
+}
+
+func VerifyGenericRange(id ir.TypeID, index int, n int) {
+	tm.Assert(inRange(id, n) == (id >= 0 && int(id) < n))
+	tm.Assert(inRange[int](index, n) == (index >= 0 && index < n))
+}

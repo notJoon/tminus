@@ -186,7 +186,7 @@ Predicate names retain the field path and encode each index as a dot followed by
 
 **Strings.** Equality and inequality compare bytes. Go `len(s)` counts bytes and is zero exactly when `s == ""`. A symbolic string can differ from every literal in the Case. An SMT-LIB string literal escapes an embedded double quote by doubling it. JSON escaping also applies.
 
-During symbolic execution, adding an empty string preserves the other operand. Two literals concatenate exactly up to 4,096 result bytes. Other concatenations use the uninterpreted function `$str_concat`. The report marks the verdict conditional because the model does not relate the result's bytes or length to its inputs. Such counterexamples can be spurious and native playback skips them.
+Adding an empty string preserves the other operand. Queries with symbolic concatenation use SMT sequences of 8-bit values, so concatenation, equality and length preserve Go bytes, including invalid UTF-8. The executor folds literal pairs up to 4,096 result bytes. Larger literal pairs and further additions to those abstract results use the uninterpreted function `$str_concat` to bound repeated doubling. These cases are conditional and native playback skips them.
 
 **Arrays.** A predicate reads an element with `select`, e.g. `(select pre_a 1)`. For a pointer to an array, the compatibility bindings `pre_a_ptr`, `pre_a_elems_arr`, and `pre_a_elems_len` expose its identity, contents, and fixed length. The same suffixes apply to later snapshots.
 
@@ -230,7 +230,7 @@ For example, `"contracts":{"example.org/dep.Identity":["(= result0 arg0)"]}` ass
 
 ## Interfaces
 
-An interface declaration has a symbolic dynamic type and payload. For example, `"implementors":{"Score":["Low","High"]}` lists two distinct concrete types implementing `Score`. For keys absent from the map, candidates are inferred from selected declarations, including supported basic types for empty interfaces.
+An interface declaration has a symbolic dynamic type and payload. For example, `"implementors":{"Score":["Low","High"]}` lists two distinct concrete types implementing `Score`. For keys absent from the map, candidates are inferred from selected declarations. Empty interfaces such as `any` stay open unless explicitly configured.
 
 | Candidate count | Dispatch | Predicate tag |
 | --- | --- | --- |
@@ -248,7 +248,7 @@ An interface symbol refers directly to the tag. For a declaration `v` of type `S
 | `vacuous` | The premises are unsatisfiable. |
 | `error` | Verification failed. The report identifies the failing stage. |
 | `unknown` | The solver could not decide the query. |
-| `timeout` | The Case exceeded its solver time budget. The premises check shares that budget. |
+| `timeout` | The Case exceeded its wall-clock budget. Discovery, lowering, verification, the premises check and optional playback share that budget. |
 
 ### Expected verdicts
 

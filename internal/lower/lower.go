@@ -71,6 +71,9 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 		fileIDs:     make(map[*token.File]ir.FileID, len(pkg.Files)),
 		funcIDs:     make(map[*types.Func]ir.FuncID),
 		contractIDs: selection.contractIDs,
+		targets:     selection.targets,
+		tables:      selection.tables,
+		opaqueError: selection.opaqueError,
 		dispatchIDs: make(map[dispatchKey]ir.FuncID),
 	}
 
@@ -92,9 +95,13 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 	for _, obj := range selection.Decls {
 		switch d := obj.(type) {
 		case *types.Func:
+			if ctx := selection.contexts[obj]; ctx != nil {
+				l.pkg = ctx
+			}
 			if err := l.lowerFuncDecl(selection.nodes[obj].(*ast.FuncDecl), selection.bodies[obj]); err != nil {
 				return nil, err
 			}
+			l.pkg = pkg
 		case *types.TypeName:
 			if _, err := l.types.lower(d.Type()); err != nil {
 				return nil, fmt.Errorf("%s: type %s: %w", l.posOf(d.Pos()), d.Name(), err)
@@ -135,6 +142,9 @@ type lowerer struct {
 	types       typeTable
 	fileIDs     map[*token.File]ir.FileID
 	funcIDs     map[*types.Func]ir.FuncID
+	opaqueError *types.Named
+	tables      map[types.Object]*ast.CompositeLit
+	targets     map[types.Type]*types.Func
 	contractIDs map[*types.Func]*ir.ContractID
 	dispatchIDs map[dispatchKey]ir.FuncID
 	dispatchers []ir.Func
@@ -185,6 +195,7 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 	if !ok {
 		return fmt.Errorf("%s: func %s: missing type info", l.pos(decl), name)
 	}
+	name = callName(l.pkg, obj)
 	sig := obj.Type().(*types.Signature)
 	if sig.Variadic() {
 		return fmt.Errorf("%s: func %s: variadic parameter requires packing arguments into a callee slice (#8)", l.pos(decl), name)
@@ -216,8 +227,6 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 			return fmt.Errorf("%s: expected named receiver", l.pos(decl.Recv))
 		}
 		fb.fn.Recv = &ir.Receiver{Type: id, Ptr: isPtr}
-		name = callName(l.pkg, obj)
-		fb.fn.Name = name
 		fields = append(slices.Clone(decl.Recv.List), fields...)
 	}
 	for _, field := range fields {
@@ -416,15 +425,16 @@ func (b *irBuilder) operandType(v ir.Operand) ir.TypeID {
 // funcBuilder lowers one Go source function body into IR.
 type funcBuilder struct {
 	irBuilder
-	order       *effectAnalyzer
-	locals      map[*types.Var]ir.LocalID
-	labels      map[string]ir.LabelID
-	results     []ir.LocalID
-	resultTypes *types.Tuple
-	defers      []ir.Unwind
-	epilogue    *ir.LabelID
-	inLoop      bool
-	breakTo     breakTo
+	harness, claimed bool
+	order            *effectAnalyzer
+	locals           map[*types.Var]ir.LocalID
+	labels           map[string]ir.LabelID
+	results          []ir.LocalID
+	resultTypes      *types.Tuple
+	defers           []ir.Unwind
+	epilogue         *ir.LabelID
+	inLoop           bool
+	breakTo          breakTo
 }
 
 func (fb *funcBuilder) addLocal(v *types.Var, span *ir.Span) (ir.LocalID, error) {

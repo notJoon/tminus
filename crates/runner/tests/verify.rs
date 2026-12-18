@@ -839,6 +839,13 @@ fn go_harness_verdicts_and_witnesses() {
     for (package, spec) in [
         ("internal/ir", "VerifyRootFieldChain"),
         ("internal/ir", "VerifyIntTypeEquality"),
+        ("internal/ir", "VerifyBitsSignature"),
+        (
+            "internal/ir",
+            "VerifyOriginEmbeddedPromotionAndSpanAliasing",
+        ),
+        ("internal/ircheck", "VerifyGenericRange"),
+        ("internal/ircheck", "VerifyImportedExpect"),
         ("internal/frontend", "VerifyCasesPresentTransition"),
     ] {
         let check = run(&[package, "--only", spec]);
@@ -1069,7 +1076,66 @@ func longLoop() { for i := 0; i < 10000; i++ {} }
     fs::write(
         dir.join("sample_tminus_test.go"),
         r#"package sample
-import "github.com/notJoon/tminus/tm"
+import (
+    "errors"
+    "fmt"
+    "path/filepath"
+    "github.com/notJoon/tminus/tm"
+)
+type pair struct { a,b int }
+func isValue[T any](v any) bool {
+    _, ok := v.(T)
+    return ok
+}
+func VerifyBox(a [2]int) {
+    var v any = a
+    tm.Assert(isValue[[2]int](v))
+    tm.Assert(!isValue[pair](v))
+}
+func VerifyComposite(p pair, q *pair, a [2]int) {
+    tm.LoopFuel(2)
+    bad := min(p.a, p.b) < 0
+    tm.Assume(!bad && max(p.a, p.b) <= 10)
+    tmp := [2]int{p.a, p.b}
+    for i := 0; i < 2; i++ {
+        tm.Assert(tmp[i] >= 0 && tmp[i] <= 10)
+        a[i] = tmp[i]
+    }
+    if q != nil {
+        q.a = a[0]
+        tm.Assert(q.a == p.a)
+    }
+    tm.Assert(a == tmp)
+}
+func VerifyEmpty() {
+    tm.Expect("vacuous")
+    tm.Assume(false)
+    tm.Assert(false)
+}
+func VerifyErrors(n int) {
+    err := errors.New("failure")
+    wrapped := fmt.Errorf("item %d: %w", n, err)
+    tm.Assert(wrapped != nil)
+}
+func VerifySuffix(s string) {
+    tm.Assert(s+"_test.go"!="")
+    tm.Assert(len(s+"!")>0)
+}
+func VerifyBytes(s string) {
+    tm.Expect("sat")
+    tm.Assume(len(s)==1)
+    tm.Assert(s+string(filepath.Separator)!="\xff"+string(filepath.Separator))
+}
+func VerifyCompositeFailure(p pair) {
+    tm.Expect("sat")
+    tm.Assert(p.a != p.b)
+}
+func VerifyFuel() {
+    tm.Expect("sat")
+    tm.LoopFuel(1)
+    for i:=0;i<2;i++ {}
+    tm.Assert(true)
+}
 func VerifyInput(x int) {
     tm.Expect("sat")
     tm.Assume(x == 1)
@@ -1132,32 +1198,27 @@ func VerifyLoop() {
             "VerifyInput",
             "VerifyLength",
             "VerifyMixedLength",
+            "VerifyBytes",
             "VerifyHelper",
         ] {
             assert_eq!(playback(id)["status"], "reproduced", "{}", playback(id));
         }
         assert_eq!(playback("VerifyLoop")["status"], "skipped");
+        assert_eq!(playback("VerifyCompositeFailure")["status"], "skipped");
+        assert_eq!(playback("VerifyFuel")["status"], "skipped");
         assert_eq!(playback("VerifyHuge")["status"], "skipped");
     }
 }
 
 #[test]
 fn string_abstractions_and_contract_literals() {
-    let (text, rows) = spec_report("testdata/strings/concat.spec.json");
+    let (_, rows) = spec_report("testdata/strings/concat.spec.json");
     let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
-    for id in ["Symbolic_concat", "Bounded_concat"] {
-        let r = row(id);
-        assert_eq!(r["conditional"], true);
-        let sites = r["assumptions"].as_array().unwrap();
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0]["kind"], "uninterpreted");
-        assert_eq!(sites[0]["target"], "$str_concat");
-    }
-    assert!(
-        text.contains(
-            "**Symbolic_concat**\n\nsat under assumptions\n\nuninterpreted $str_concat at "
-        )
-    );
+    assert_eq!(row("Symbolic_concat")["conditional"], false);
+    assert_eq!(row("Symbolic_concat")["verdict"], "unsat");
+    let bounded = row("Bounded_concat");
+    assert_eq!(bounded["conditional"], true);
+    assert_eq!(bounded["assumptions"][0]["target"], "$str_concat");
     assert_eq!(row("Literal_concat")["conditional"], false);
     assert_eq!(row("Bound_literal")["verdict"], "unsat");
 }

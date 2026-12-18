@@ -73,6 +73,7 @@ pub enum TermOp {
     Bool(bool),
     StringLiteral(String),
     StringLen,
+    StringConcat,
     /// Free symbol from Choose or a spec decl.
     Var(String),
     Not,
@@ -263,10 +264,15 @@ impl Terms {
                     None,
                 )
             }
-            _ => (
+            (TermOp::StringLiteral(_), TermOp::StringLiteral(_)) => (
                 self.intern(TermOp::Apply(CONCAT.into()), Ty::Str, [x, y]),
                 Some(CONCAT),
             ),
+            (TermOp::Apply(name), _) | (_, TermOp::Apply(name)) if name == CONCAT => (
+                self.intern(TermOp::Apply(CONCAT.into()), Ty::Str, [x, y]),
+                Some(CONCAT),
+            ),
+            _ => (self.intern(TermOp::StringConcat, Ty::Str, [x, y]), None),
         }
     }
 

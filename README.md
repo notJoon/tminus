@@ -101,7 +101,9 @@ calls or address-taking. At ordinary Go runtime a false premise panics.
 ## Specification
 
 In a same-package `*_tminus_test.go` file, write a `VerifyXxx` function with named
-integer, boolean or string inputs. Go's build constraints apply. For example,
+inputs. The input types follow the same rules as [safety scans](#safety-scan),
+including structs, scalar arrays and nullable pointers. Go's build constraints apply.
+For example,
 [the Quotient harnesses](testdata/quotient/quotient_tminus_test.go) include this proof.
 
 ```go
@@ -112,9 +114,36 @@ func VerifyQuotient(d int) {
 }
 ```
 
-Import `github.com/notJoon/tminus/tm`. Place premises first, then straight-line
-calls and assignments, then one or more assertions. Same-package predicates
-can be ordinary Go functions. In premises they take scalar arguments by value.
+Import `github.com/notJoon/tminus/tm`. Put `tm.Assume` calls at the start of the
+harness. You can introduce local variables with pure expressions before a premise.
+Premises support `len`, integer `min` and `max`, and boolean predicates with scalar
+parameters and scalar value receivers. A false `tm.Assume` inside a helper panics
+and creates a safety obligation. To share a premise, write a boolean helper and
+call `tm.Assume(valid(x))` directly in the harness.
+
+Use `tm.Assert` between steps, in branches or in loops. Set the per-loop bound
+with `tm.LoopFuel(n)` before the first premise or statement, after `tm.Expect`
+if present. The bound defaults to 34 and applies to callees as well. Reaching the
+bound with another iteration pending creates a loop exhaustion obligation.
+
+```go
+func VerifyPair(xs [2]int, limit int) {
+    tm.LoopFuel(2)
+    largest := max(xs[0], xs[1])
+    tm.Assume(largest <= limit)
+    for i := 0; i < 2; i++ {
+        tm.Assert(xs[i] <= limit)
+    }
+}
+```
+
+Harnesses can call modeled functions from other packages in the same module,
+generic helpers with concrete type arguments and closed interface methods.
+`errors.New` and `fmt.Errorf` produce non-nil errors. Arguments are evaluated,
+and formatting that might invoke user methods is rejected. Error messages and
+unwrapping are outside this model. Private package maps with constant keys and
+scalar or flat struct literals can be read if every use is an index read.
+
 Run the package tests to type-check the harness, and tminus to verify it.
 
 ```sh
@@ -126,8 +155,10 @@ Omit `--only` to run the harnesses and JSON specs in that directory. Go harnesse
 To test that a counterexample exists, put `tm.Expect("sat")` first in the harness,
 before any premises. A witness for a failed assertion or safety check then counts
 as a pass, and `unsat` fails. You can also write `tm.Expect("unsat")` explicitly.
-Both expectations require a matching solver verdict; contradictory premises and
-verification errors fail the check. The Quotient package checks both an incorrect assertion and a zero divisor with `tm.Expect("sat")`.
+Contradictory premises fail these checks. Use `tm.Expect("vacuous")` to check
+that the premises themselves are inconsistent. Verification errors always fail.
+The `--playback` option replays concrete scalar inputs and nil pointers. Reports
+mark unsupported inputs, including structs, arrays and non-nil pointers, as skipped.
 
 JSON specs support external targets, SMT-LIB predicates and explicit call contracts.
 

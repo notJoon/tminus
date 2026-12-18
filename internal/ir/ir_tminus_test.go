@@ -2,18 +2,6 @@ package ir
 
 import "github.com/notJoon/tminus/tm"
 
-func isValidTrapKind(k TrapKind) bool {
-	return k.Valid()
-}
-
-func isValidBindRole(r BindRole) bool {
-	return r.Valid()
-}
-
-func hasLen5(s string) bool {
-	return len(s) == 5
-}
-
 func typeFixedBitWidth(t Type) int {
 	switch v := t.(type) {
 	case IntType:
@@ -51,7 +39,7 @@ func VerifyValidExpectGoHarnessSubsetCounterexample(s string) {
 
 func VerifyValidExpectFiveByteNonMemberCounterexample(s string) {
 	tm.Expect("sat")
-	tm.Assume(hasLen5(s))
+	tm.Assume(len(s) == 5)
 	tm.Assert(ValidExpect(s))
 }
 
@@ -72,14 +60,14 @@ func VerifyTrapKindValidEquivalence(k TrapKind) {
 }
 
 func VerifyTrapKindLengthBounds(k TrapKind) {
-	tm.Assume(isValidTrapKind(k))
+	tm.Assume(k.Valid())
 	n := len(k)
 	tm.Assert(n >= 6 && n <= 14)
 }
 
 func VerifyTrapPanicWireSpellingCounterexample(k TrapKind) {
 	tm.Expect("sat")
-	tm.Assume(isValidTrapKind(k))
+	tm.Assume(k.Valid())
 	tm.Assert(k != "no_panic")
 }
 
@@ -96,7 +84,7 @@ func VerifyBindRoleValidEquivalence(r BindRole) {
 
 func VerifyBindRoleCompositionCounterexample(prefix BindRole, suffix BindRole) {
 	tm.Expect("sat")
-	tm.Assume(isValidBindRole(prefix) && isValidBindRole(suffix))
+	tm.Assume(prefix.Valid() && suffix.Valid())
 	combined := BindRole(string(prefix) + "_" + string(suffix))
 	ok := combined.Valid()
 	tm.Assert(ok)
@@ -110,7 +98,8 @@ func VerifyOriginEmbeddedPromotionAndSpanAliasing(stmtID StmtID, file FileID, st
 		Origin:   Origin{Stmt: stmtID, Span: &sp},
 	}
 	sp.End = sp.End + delta
-	got := assign.origin()
+	var stmt Stmt = assign
+	got := stmt.origin()
 	tm.Assert(got.Stmt == stmtID && got.Span == &sp && got.Span.File == file && got.Span.Start == start && got.Span.End == end+delta && got.Spec == nil)
 }
 
@@ -147,4 +136,10 @@ func VerifyIntTypeEquality(a, b int, x, y bool) {
 	right := IntType{Bits: b, Signed: y}
 	tm.Assert((left == right) == (a == b && x == y))
 	tm.Assert((left != right) == (a != b || x != y))
+}
+
+func VerifyBitsSignature(name string) {
+	sig, ok := BitsSignature(name)
+	tm.Assert(ok == (sig.Width == 32 || sig.Width == 64))
+	tm.Assert((name == "bits.Div32") == (sig.Width == 32))
 }

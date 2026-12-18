@@ -90,6 +90,18 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 	case *ast.AssignStmt:
 		return fb.lowerAssign(s)
 	case *ast.ExprStmt:
+		if fb.harness {
+			kind, arg, err := fb.harnessStatement(s)
+			if err != nil {
+				return err
+			}
+			if kind == "Assert" {
+				return fb.lowerAssert(s, arg)
+			}
+			if kind != "" {
+				return fmt.Errorf("%s: %s requires a leading harness statement", fb.l.pos(s), kind)
+			}
+		}
 		if call, ok := s.X.(*ast.CallExpr); ok {
 			_, err := fb.call(call)
 			return err

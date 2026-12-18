@@ -13,21 +13,28 @@ import (
 // LowerScan selects one function independently so an unsupported sibling cannot
 // hide its result or extend its interface candidate set.
 func LowerScan(pkg *frontend.TypedPackage, f *types.Func) (*ir.Program, error) {
+	if err := checkInputs(f); err != nil {
+		return nil, err
+	}
+	return lowerRoot(pkg, f, rootScan)
+}
+
+func checkInputs(f *types.Func) error {
 	name := LocalFuncName(f)
 	var pointee types.Type
 	for _, p := range scanParams(f) {
 		if !scanInput(p.Type(), true) {
-			return nil, fmt.Errorf("%s: unsupported symbolic input %s (%s)", name, p.Name(), p.Type())
+			return fmt.Errorf("%s: unsupported symbolic input %s (%s)", name, p.Name(), p.Type())
 		}
 		if ptr, ok := p.Type().Underlying().(*types.Pointer); ok {
 			// Separate heap objects cannot represent overlapping fields or array windows.
 			if pointee != nil && (!harnessScalar(ptr.Elem()) || !types.Identical(pointee, ptr.Elem())) {
-				return nil, fmt.Errorf("%s: multiple symbolic pointers require the same scalar element type", name)
+				return fmt.Errorf("%s: multiple symbolic pointers require the same scalar element type", name)
 			}
 			pointee = ptr.Elem()
 		}
 	}
-	return lowerRoot(pkg, f, rootScan)
+	return nil
 }
 
 // LowerFunction lowers a single declaration and its dependencies without constraining its input types.

@@ -68,29 +68,20 @@ func VerifyLiteralSpanWidth(start, end, rawLen int, val string) {
 	tm.Assert((width == 0) == (span.Start == span.End))
 }
 
-// Verifies casesPresent named-bool pointer state transition (first vs duplicate cases).
-func markCasesPresent(seen *casesPresent) bool {
-	if *seen {
-		return false
-	}
-	*seen = true
-	return true
-}
-
 func VerifyCasesPresentTransition(initial casesPresent) {
 	seen := initial
-	firstOK := markCasesPresent(&seen)
-	secondOK := markCasesPresent(&seen)
+	first := seen.UnmarshalJSON(nil)
+	tm.Assert((first == nil) == !bool(initial))
+	second := seen.UnmarshalJSON(nil)
 	tm.Assert(bool(seen))
-	tm.Assert(firstOK == (initial == false))
-	tm.Assert(!secondOK)
+	tm.Assert(second != nil)
 }
 
 // Counterexample + concrete playback on named bool `casesPresent` when already seen.
 func VerifyCasesPresentDuplicateSat(seen casesPresent) {
 	tm.Expect("sat")
-	ok := markCasesPresent(&seen)
-	tm.Assert(ok)
+	err := seen.UnmarshalJSON(nil)
+	tm.Assert(err == nil)
 }
 
 // Counterexample + concrete playback on out-of-bounds CallStep.Args index access.

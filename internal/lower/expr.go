@@ -36,6 +36,15 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 		return fb.constOperand(tyID, tv.Value)
 	}
 
+	if e, ok := expr.(*ast.IndexExpr); ok {
+		if table := fb.table(e); table != nil {
+			vals, err := fb.tableLookup(e, table)
+			if err != nil {
+				return nil, err
+			}
+			return vals[0], nil
+		}
+	}
 	switch e := expr.(type) {
 	case *ast.Ident, *ast.StarExpr, *ast.SelectorExpr, *ast.IndexExpr:
 		p, err := fb.place(e)
@@ -58,6 +67,11 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 			if len(e.Elts) == 0 {
 				return fb.load(e, tyID, fb.tempLocal(tyID)), nil
 			}
+			ptr, err := fb.address(e, fb.l.types.intern(ir.PointerType{Elem: tyID}))
+			if err != nil {
+				return nil, err
+			}
+			return fb.load(e, tyID, ir.Deref{Ptr: ptr}), nil
 		case ir.SliceType:
 			return fb.sliceLiteral(e, tyID, base.Elem)
 		}
@@ -308,6 +322,12 @@ func (b *irBuilder) structEquality(n ast.Node, op ir.Op, result ir.TypeID, st ir
 func (fb *funcBuilder) exprList(es []ast.Expr) ([]ir.Operand, error) {
 	if len(es) == 1 {
 		switch x := ast.Unparen(es[0]).(type) {
+		case *ast.IndexExpr:
+			if _, tuple := fb.l.pkg.Info.TypeOf(x).(*types.Tuple); tuple {
+				if table := fb.table(x); table != nil {
+					return fb.tableLookup(x, table)
+				}
+			}
 		case *ast.TypeAssertExpr:
 			if _, tuple := fb.l.pkg.Info.TypeOf(x).(*types.Tuple); tuple {
 				return fb.assertion(x, true)

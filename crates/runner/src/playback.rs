@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
-use vcgen::ir::{LocalDecl, Program, Spec, TrapKind, Type};
+use vcgen::ir::{LocalDecl, Program, Spec, Stmt, TrapKind, Type};
 use vcgen::{Obligation, ObligationKind};
 
 struct TempFileGuard(PathBuf);
@@ -225,6 +225,7 @@ fn build_go_args(
             .underlying(local.ty)
             .map_err(|_| format!("parameter {} type out of range", local.name))?;
         match ty {
+            Type::Pointer { .. } if raw == "nil" => Ok(raw.clone()),
             Type::Int { .. } => normalize_int_literal(raw),
             Type::Bool if raw == "true" || raw == "false" => Ok(raw.clone()),
             Type::Bool => Err(format!("non-boolean witness {raw:?} for {}", local.name)),
@@ -241,14 +242,12 @@ fn build_go_args(
     };
     if func.params.is_empty() {
         // Go harness parameters are lowered to input choices in local declaration order.
-        return func
-            .locals
+        let count = func
+            .body
             .iter()
-            .filter(|local| {
-                !local.name.is_empty() && model.contains_key(&format!("input {}", local.name))
-            })
-            .map(argument)
-            .collect();
+            .filter(|stmt| matches!(stmt, Stmt::Choose { input: Some(_), .. }))
+            .count();
+        return func.locals.iter().take(count).map(argument).collect();
     }
     func.params
         .iter()

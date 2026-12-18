@@ -80,12 +80,12 @@ func LoadHarnesses(dir, only string) (*TypedPackage, []*ast.FuncDecl, error) {
 	if len(names) == len(files.GoFiles) {
 		return nil, nil, fmt.Errorf("no same-package *_tminus_test.go files in %s", dir)
 	}
-	pkg, err := Load(dir, names)
+	pkg, err := load(dir, names, "", false, true)
 	if err != nil {
 		return nil, nil, err
 	}
 	var roots []*ast.FuncDecl
-	for _, file := range pkg.Files[len(files.GoFiles):] {
+	for _, file := range pkg.Files[len(files.GoFiles):len(names)] {
 		for _, decl := range file.Decls {
 			f, ok := decl.(*ast.FuncDecl)
 			if !ok || f.Recv != nil {

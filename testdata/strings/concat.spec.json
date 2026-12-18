@@ -9,7 +9,7 @@
         "id": "Symbolic_concat",
         "preconditions": ["(= pre_s \"a\")"],
         "postconditions": ["(= post_v \"ab\")"],
-        "expect": "sat"
+        "expect": "unsat"
       }]
     },
     {

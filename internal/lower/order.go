@@ -98,7 +98,7 @@ func (ea *effectAnalyzer) effects(e ast.Expr) exprEffects {
 		}
 		switch x := n.(type) {
 		case *ast.CallExpr:
-			if f, _ := calleeFunc(info, x.Fun); f != nil && f.Pkg() == ea.pkg.Pkg || builtinName(info, x.Fun) == "copy" {
+			if f, _ := calleeFunc(info, x.Fun); f != nil && ea.pkg.Sources[f.Pkg()] || builtinName(info, x.Fun) == "copy" {
 				fx.calls++
 			}
 		case *ast.UnaryExpr:
