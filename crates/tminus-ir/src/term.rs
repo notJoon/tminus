@@ -113,6 +113,13 @@ pub enum Ty {
     Sort(String),
 }
 
+/// Whether `hex` is the canonical byte encoding used by [`TermOp::StringLiteral`].
+pub fn is_string_literal_hex(hex: &str) -> bool {
+    let has_even_length = hex.len().is_multiple_of(2);
+    let has_only_lowercase_hex_digits = hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    has_even_length && has_only_lowercase_hex_digits
+}
+
 /// Operator tag of a [`Term`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TermOp {

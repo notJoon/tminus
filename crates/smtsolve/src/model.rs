@@ -1,10 +1,12 @@
 //! Render a failing obligation using the Go type of each witness.
-use smtenc::{SmtQuery, WitnessSource};
+use super::Models;
+use smtenc::{ProbeId, SmtQuery, Witness, WitnessSource, WitnessValue};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
-use tminus_ir::ObligationId;
 use tminus_ir::ir::{Program, Type, TypeId};
-use z3::ast::{Array, Ast, Dynamic, Int};
+use z3::ast::{Array, Ast, Dynamic, Int, Seq};
+
+const MAX_STRING_BYTES: u64 = 4096;
 
 struct Printer<'a> {
     program: &'a Program,
@@ -41,12 +43,67 @@ fn string_candidate(length: Option<u64>, mut index: usize) -> Option<String> {
     (index == 0).then_some(candidate)
 }
 
+fn format_scalar(raw: String) -> String {
+    raw.strip_prefix("(- ")
+        .and_then(|s| s.strip_suffix(')'))
+        .map(|n| format!("-{n}"))
+        .unwrap_or(raw)
+}
+
+fn format_interface(
+    program: &Program,
+    ast: &Dynamic,
+    implementors: &[TypeId],
+    uses_program_tag: bool,
+) -> String {
+    let tag = ast.as_int().and_then(|i| i.as_u64());
+    if tag == Some(0) {
+        return "nil".into();
+    }
+    let index = tag.and_then(|n| usize::try_from(n - 1).ok());
+    let concrete = index.and_then(|i| {
+        if uses_program_tag {
+            (i < program.types.len()).then_some(TypeId(i as u32))
+        } else {
+            implementors.get(i).copied()
+        }
+    });
+    match concrete.and_then(|id| program.type_labels.get(&id)) {
+        Some(name) => format!("{name}(…)"),
+        None => format!("<dynamic type {ast}>"),
+    }
+}
+
+fn format_byte_sequence(model: &z3::Model, seq: &Seq) -> Option<String> {
+    let len = model.eval(&seq.length(), true)?.as_u64()?;
+    if len > MAX_STRING_BYTES {
+        return Some(format!("<string length {len}>"));
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    for i in 0..len {
+        let byte = model
+            .eval(&seq.nth(Int::from_u64(i)), true)?
+            .as_bv()?
+            .as_u64()?;
+        bytes.push(byte as u8);
+    }
+    Some(quote_bytes(bytes))
+}
+
+fn modeled_string_length(model: &z3::Model, ast: &Dynamic) -> Option<u64> {
+    let length = z3::FuncDecl::new(smtenc::STRING_LEN, &[&ast.get_sort()], &z3::Sort::int());
+    if !model.has_interp(&length) {
+        return None;
+    }
+    model.eval(&length.apply(&[ast]), false)?.as_int()?.as_u64()
+}
+
 impl<'a> Printer<'a> {
     fn new(program: &'a Program, model: &'a z3::Model, query: &SmtQuery) -> Self {
         let by_name: HashMap<_, _> = query
             .string_literals
             .iter()
-            .map(|(name, hex)| (name.as_str(), hex))
+            .map(|lit| (lit.name.as_str(), lit.hex.as_str()))
             .collect();
         let mut literals = HashMap::new();
         for decl in model.iter() {
@@ -93,98 +150,58 @@ impl<'a> Printer<'a> {
 
     fn value(&mut self, id: TypeId, ast: &Dynamic, internal_tag: bool) -> Result<String, String> {
         let ty = self.program.underlying(id).map_err(|e| e.to_string())?;
-        Ok(match ty {
-            Type::Pointer { .. } => match ast.to_string().as_str() {
+        match ty {
+            Type::Pointer { .. } => Ok(match ast.to_string().as_str() {
                 "0" => "nil".into(),
                 n => format!("non-nil(#{n})"),
-            },
-            Type::String => self.string(ast),
-            Type::Array { len, elem } => self.sequence(*elem, *len, ast)?,
-            Type::Struct { .. } => self.flat_value(
-                id,
-                &ast.as_array().ok_or("expected struct snapshot")?,
-                &mut 0,
-            )?,
+            }),
+            Type::String => Ok(self.string(ast)),
+            Type::Array { len, elem } => self.sequence(*elem, *len, ast),
+            Type::Struct { .. } => {
+                let array = ast.as_array().ok_or("expected struct snapshot")?;
+                self.flat_value(id, &array, &mut 0)
+            }
             Type::Interface {
                 open, implementors, ..
-            } => {
-                let tag = ast.as_int().and_then(|i| i.as_u64());
-                if tag == Some(0) {
-                    return Ok("nil".into());
-                }
-                let concrete = tag.and_then(|n| usize::try_from(n - 1).ok()).and_then(|i| {
-                    if internal_tag || *open {
-                        (i < self.program.types.len()).then_some(TypeId(i as u32))
-                    } else {
-                        implementors.get(i).copied()
-                    }
-                });
-                match concrete.and_then(|id| self.program.type_labels.get(&id)) {
-                    Some(name) => format!("{name}(…)"),
-                    None => format!("<dynamic type {ast}>"),
-                }
-            }
-            _ => {
-                let raw = ast.to_string();
-                raw.strip_prefix("(- ")
-                    .and_then(|s| s.strip_suffix(')'))
-                    .map(|n| format!("-{n}"))
-                    .unwrap_or(raw)
-            }
-        })
+            } => Ok(format_interface(
+                self.program,
+                ast,
+                implementors,
+                internal_tag || *open,
+            )),
+            _ => Ok(format_scalar(ast.to_string())),
+        }
     }
 
     fn string(&mut self, ast: &Dynamic) -> String {
-        if let Some(seq) = ast.as_seq() {
-            let Some(n) = self
-                .model
-                .eval(&seq.length(), true)
-                .and_then(|v| v.as_u64())
-            else {
-                return "<symbolic string>".into();
-            };
-            if n > 4096 {
-                return format!("<string length {n}>");
+        match ast.as_seq() {
+            Some(seq) => {
+                format_byte_sequence(self.model, &seq).unwrap_or_else(|| "<symbolic string>".into())
             }
-            let mut bytes = Vec::with_capacity(n as usize);
-            for i in 0..n {
-                let Some(b) = self
-                    .model
-                    .eval(&seq.nth(Int::from_u64(i)), true)
-                    .and_then(|v| v.as_bv()?.as_u64())
-                else {
-                    return "<symbolic string>".into();
-                };
-                bytes.push(b as u8);
-            }
-            return quote_bytes(bytes);
+            None => self.uninterpreted_string(ast),
         }
+    }
+
+    fn uninterpreted_string(&mut self, ast: &Dynamic) -> String {
         let key = ast.to_string();
-        let strings = &mut self.strings;
-        if let Some(value) = strings.get(&key) {
+        if let Some(value) = self.strings.get(&key) {
             return value.clone();
         }
-        let f = z3::FuncDecl::new(smtenc::STRING_LEN, &[&ast.get_sort()], &z3::Sort::int());
-        // Unmeasured strings can inherit a negative or already occupied zero default.
-        let length = self
-            .model
-            .has_interp(&f)
-            .then(|| self.model.eval(&f.apply(&[ast]), false))
-            .flatten()
-            .and_then(|v| v.as_int()?.as_u64())
-            .filter(|&n| n != 0 || !strings.values().any(|s| s == "\"\""));
+        // An unmeasured string can inherit zero even when another value represents "".
+        let length = modeled_string_length(self.model, ast)
+            .filter(|&n| n != 0 || !self.strings.values().any(|s| s == "\"\""));
         if let Some(n) = length
-            && n > 4096
+            && n > MAX_STRING_BYTES
         {
             return format!("<string {key}, length {n}>");
         }
-        let candidate = (0..=strings.len())
+        let candidate = (0..=self.strings.len())
             .map_while(|i| string_candidate(length, i))
-            .find(|s| !strings.values().any(|used| used == s));
+            .find(|s| !self.strings.values().any(|used| used == s));
         let Some(candidate) = candidate else {
             return format!("<string {key}>");
         };
-        strings.insert(key, candidate.clone());
+        self.strings.insert(key, candidate.clone());
         candidate
     }
 
@@ -226,74 +243,113 @@ impl<'a> Printer<'a> {
     }
 }
 
-pub(super) fn extract_witnesses(
-    query: &SmtQuery,
-    model: &z3::Model,
-    program: Option<&Program>,
-) -> Result<BTreeMap<ObligationId, BTreeMap<String, String>>, String> {
-    let mut models = BTreeMap::new();
-    let declarations: BTreeMap<_, _> = model
-        .iter()
-        .filter(|d| d.arity() == 0)
-        .map(|d| (d.name(), d))
-        .collect();
-    let eval = |i: usize| {
-        let name = query
-            .probes
-            .get(i)
-            .ok_or_else(|| format!("spec {}: unknown probe {i}", query.spec))?;
-        declarations
-            .get(name)
-            .and_then(|d| model.get_const_interp(&d.apply(&[])))
-            .ok_or_else(|| format!("spec {}: missing model declaration {name}", query.spec))
-    };
-    let boolean = |i| {
-        eval(i)?.as_bool().and_then(|b| b.as_bool()).ok_or_else(|| {
-            format!(
-                "spec {}: model did not determine an obligation or call guard",
-                query.spec
-            )
-        })
-    };
-    let mut printer = program.map(|p| Printer::new(p, model, query));
-    for w in &query.witnesses {
-        if boolean(w.holds)? {
-            continue;
+struct ModelProbes<'a> {
+    query: &'a SmtQuery,
+    model: &'a z3::Model,
+    declarations: BTreeMap<String, z3::FuncDecl>,
+}
+
+impl<'a> ModelProbes<'a> {
+    fn new(query: &'a SmtQuery, model: &'a z3::Model) -> Self {
+        let declarations = model
+            .iter()
+            .filter(|decl| decl.arity() == 0)
+            .map(|decl| (decl.name(), decl))
+            .collect();
+        Self {
+            query,
+            model,
+            declarations,
         }
-        let mut values = BTreeMap::new();
-        for value in &w.values {
-            if let WitnessSource::Execution { guard, .. } = value.source
-                && !boolean(guard)?
-            {
-                continue;
+    }
+
+    fn value(&self, id: ProbeId) -> Result<Dynamic, String> {
+        let spec = &self.query.spec;
+        let name = self
+            .query
+            .probe(id)
+            .ok_or_else(|| format!("spec {spec}: unknown probe {id}"))?;
+        self.declarations
+            .get(name)
+            .and_then(|decl| self.model.get_const_interp(&decl.apply(&[])))
+            .ok_or_else(|| format!("spec {spec}: missing model declaration {name}"))
+    }
+
+    fn boolean(&self, id: ProbeId) -> Result<bool, String> {
+        self.value(id)?
+            .as_bool()
+            .and_then(|b| b.as_bool())
+            .ok_or_else(|| {
+                format!(
+                    "spec {}: model did not determine an obligation or call guard",
+                    self.query.spec
+                )
+            })
+    }
+}
+
+fn render_witness_value(
+    value: &WitnessValue,
+    probes: &ModelProbes<'_>,
+    printer: Option<&mut Printer<'_>>,
+) -> Result<Option<String>, String> {
+    if let WitnessSource::Execution { guard, .. } = value.source
+        && !probes.boolean(guard)?
+    {
+        return Ok(None);
+    }
+    let ast = probes.value(value.probe)?;
+    let rendered = match (printer, value.source) {
+        (Some(printer), WitnessSource::Slice { ty, len, non_nil }) => {
+            if probes.boolean(non_nil)? {
+                let len = probes
+                    .value(len)?
+                    .as_int()
+                    .and_then(|i| i.as_u64())
+                    .ok_or("invalid model slice length")?;
+                printer.slice(ty, len, &ast)?
+            } else {
+                "nil".into()
             }
-            let ast = eval(value.probe)?;
-            let rendered = match (&mut printer, value.source) {
-                (Some(printer), WitnessSource::Slice { ty, len, non_nil }) => {
-                    if boolean(non_nil)? {
-                        let len = eval(len)?
-                            .as_int()
-                            .and_then(|i| i.as_u64())
-                            .ok_or("invalid model slice length")?;
-                        printer.slice(ty, len, &ast)?
-                    } else {
-                        "nil".into()
-                    }
-                }
-                (Some(printer), WitnessSource::Binding(Some(ty))) => {
-                    printer.value(ty, &ast, false)?
-                }
-                (Some(printer), WitnessSource::Execution { ty, .. }) => {
-                    printer.value(ty, &ast, true)?
-                }
-                _ => ast.to_string(),
-            };
+        }
+        (Some(printer), WitnessSource::Binding(Some(ty))) => printer.value(ty, &ast, false)?,
+        (Some(printer), WitnessSource::Execution { ty, .. }) => printer.value(ty, &ast, true)?,
+        (None, _) | (_, WitnessSource::Binding(None)) => ast.to_string(),
+    };
+    Ok(Some(rendered))
+}
+
+fn witness_values(
+    witness: &Witness,
+    probes: &ModelProbes<'_>,
+    mut printer: Option<&mut Printer<'_>>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut values = BTreeMap::new();
+    for value in &witness.values {
+        if let Some(rendered) = render_witness_value(value, probes, printer.as_deref_mut())? {
             values.insert(value.name.clone(), rendered);
         }
-        if printer.is_some() {
-            join_interface_payloads(&mut values, &w.values);
+    }
+    if printer.is_some() {
+        join_interface_payloads(&mut values, &witness.values);
+    }
+    Ok(values)
+}
+
+pub(super) fn extract_witnesses<'a>(
+    query: &SmtQuery,
+    witnesses: impl Iterator<Item = &'a Witness>,
+    model: &z3::Model,
+    program: Option<&Program>,
+) -> Result<Models, String> {
+    let probes = ModelProbes::new(query, model);
+    let mut printer = program.map(|p| Printer::new(p, model, query));
+    let mut models = Models::new();
+    for witness in witnesses {
+        if !probes.boolean(witness.holds)? {
+            let values = witness_values(witness, &probes, printer.as_mut())?;
+            models.insert(witness.obligation, values);
         }
-        models.insert(w.obligation, values);
     }
     if models.is_empty() {
         return Err(format!(
@@ -304,10 +360,7 @@ pub(super) fn extract_witnesses(
     Ok(models)
 }
 
-fn join_interface_payloads(
-    values: &mut BTreeMap<String, String>,
-    witnesses: &[smtenc::WitnessValue],
-) {
+fn join_interface_payloads(values: &mut BTreeMap<String, String>, witnesses: &[WitnessValue]) {
     for witness in witnesses {
         let Some((name, call)) = witness.name.split_once(" (type tag)") else {
             continue;

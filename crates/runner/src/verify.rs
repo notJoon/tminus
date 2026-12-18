@@ -355,7 +355,7 @@ fn solve(
     names: Option<&Program>,
 ) -> Result<SolverOutcome, smtenc::EncodeError> {
     let start = Instant::now();
-    let mut query = encode(
+    let query = encode(
         vc,
         EncoderConfig {
             check_safety: spec.check_safety,
@@ -363,7 +363,7 @@ fn solve(
     )?;
     let remaining = timeout.saturating_sub(start.elapsed());
     Ok(match query_kind {
-        QueryKind::Scan => run_safety_scan(&mut query, spec.expect, remaining, names),
+        QueryKind::Scan => run_safety_scan(&query, spec.expect, remaining, names),
         QueryKind::Check => run_with_model(&query, spec.expect, remaining, names),
     })
 }

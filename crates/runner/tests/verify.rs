@@ -815,7 +815,7 @@ fn model_probes_are_looked_up_by_declaration() {
     assert_eq!(outcome.models[&tminus_ir::ObligationId(1)]["post_r"], "4");
 
     let holds = query.witnesses[1].holds;
-    query.probes[holds] = "missing_probe".into();
+    query.probes[holds.index()] = "missing_probe".into();
     let outcome = solve(&query);
     assert_eq!(outcome.verdict, runner::Verdict::Sat);
     assert_eq!(
@@ -830,10 +830,10 @@ fn model_probes_are_looked_up_by_declaration() {
 
 #[test]
 fn safety_scan_keeps_a_model_when_the_remaining_goal_is_unknown() {
-    use smtenc::{EncoderConfig, SmtQuery, Witness};
+    use smtenc::{EncoderConfig, ProbeId, SmtQuery, Witness};
     use tminus_ir::{ObligationId, ir::Expect};
 
-    let mut query = SmtQuery {
+    let query = SmtQuery {
         spec: "partial".into(),
         logic: "ALL".into(),
         body: "(declare-const x Real)(declare-const a Bool)(declare-const b Bool)
@@ -845,17 +845,17 @@ fn safety_scan_keeps_a_model_when_the_remaining_goal_is_unknown() {
         witnesses: (0..2)
             .map(|i| Witness {
                 obligation: ObligationId(i as u32),
-                holds: i,
+                holds: ProbeId(i),
                 values: vec![],
             })
             .collect(),
         string_literals: vec![],
         assumptions: vec![],
         raws: vec![],
-        config: EncoderConfig { check_safety: true },
+        config: EncoderConfig::default(),
     };
     let outcome = runner::run_safety_scan(
-        &mut query,
+        &query,
         Expect::Unsat,
         std::time::Duration::from_secs(5),
         None,
@@ -1321,6 +1321,9 @@ fn string_abstractions_and_contract_literals() {
     let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
     assert_eq!(row("Symbolic_concat")["conditional"], false);
     assert_eq!(row("Symbolic_concat")["verdict"], "unsat");
+    let model = &row("Symbolic_concat_wrong")["obligations"][0]["model"];
+    assert_eq!(model["pre_s"], "\"a\"");
+    assert_eq!(model["post_v"], "\"ab\"");
     let bounded = row("Bounded_concat");
     assert_eq!(bounded["conditional"], true);
     assert_eq!(bounded["assumptions"][0]["target"], "$str_concat");
