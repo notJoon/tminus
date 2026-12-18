@@ -143,3 +143,25 @@ func VerifyBitsSignature(name string) {
 	tm.Assert(ok == (sig.Width == 32 || sig.Width == 64))
 	tm.Assert((name == "bits.Div32") == (sig.Width == 32))
 }
+
+// VerifyBitsSignatureShape proves every supported math/bits signature takes one
+// to three word arguments, returns one or two results, and that exactly the
+// single-argument functions return a signed int.
+func VerifyBitsSignatureShape(name string) {
+	sig, ok := BitsSignature(name)
+	tm.Assert(!ok || sig.Args >= 1 && sig.Args <= 3)
+	tm.Assert(!ok || sig.Results >= 1 && sig.Results <= 2)
+	tm.Assert(!ok || sig.SignedResult == (sig.Args == 1))
+	tm.Assert(!ok || (sig.Results == 1) == (sig.Args == 1))
+}
+
+// VerifyRootStopsAtIndex proves Root strips only field selections: a field of
+// an indexed element roots at the Index, not at the underlying local, which is
+// why ircheck rejects taking the address of an array element.
+func VerifyRootStopsAtIndex(id LocalID, idx ValueID, field int) {
+	elem := Index{Base: Local{Local: id}, Index: Value{ID: idx}}
+	root := Root(FieldOf{Base: FieldOf{Base: elem, Field: field}, Field: 0})
+	got, ok := root.(Index)
+	tm.Assert(ok)
+	tm.Assert(got.Base.(Local).Local == id && got.Index.(Value).ID == idx)
+}

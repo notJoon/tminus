@@ -188,3 +188,22 @@ func VerifyBreakTargetClassification(label ir.LabelID) {
 	tm.Assert(loop.kind == breakLoop && loop.kind != breakLabel)
 	tm.Assert(labeled.kind == breakLabel && labeled.label == label)
 }
+
+// Verifies intrinsicKind.String is nonempty exactly for the four tm intrinsics and is injective.
+func VerifyIntrinsicKindString(k, j intrinsicKind) {
+	name := k.String()
+	tm.Assert((name != "") == (k >= intrinsicAssume && k <= intrinsicLoopFuel))
+	tm.Assert(name == "" || k == j || name != j.String())
+}
+
+// Verifies irBuilder.origin and specBuilder.specOrigin share one counter, so interleaved
+// source and spec origins never reuse a StmtID.
+func VerifyInterleavedOriginsUnique(specID, field string, start ir.StmtID, line int) {
+	tm.Assume(boundedStmtID(start))
+	sb := specBuilder{irBuilder: irBuilder{nextStmt: start}, spec: &spec.Case{ID: specID}}
+	a := sb.origin(&ir.Span{Line: line})
+	b := sb.specOrigin(field)
+	c := sb.origin(nil)
+	tm.Assert(a.Stmt == start && b.Stmt == start+1 && c.Stmt == start+2)
+	tm.Assert(a.Spec == nil && c.Spec == nil && b.Spec != nil && b.Spec.Field == field)
+}

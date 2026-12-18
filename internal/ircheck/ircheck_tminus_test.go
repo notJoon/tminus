@@ -282,3 +282,40 @@ func VerifyImportedBitsSignature(name string) {
 	sig, ok := ir.BitsSignature(name)
 	tm.Assert(!ok || (sig.Width == 32 || sig.Width == 64))
 }
+
+// VerifyFlowDefineSingleAssignment proves flowState.define accepts each in-range
+// ValueID exactly once and that checkDefined then accepts only that ID.
+func VerifyFlowDefineSingleAssignment(v ir.ValueID, w ir.ValueID) {
+	f := flowState{seen: make([]bool, 3), defined: make([]bool, 3)}
+	first := f.define(v)
+	tm.Assert((first == nil) == inRange(v, 3))
+	tm.Assert((f.checkDefined(w) == nil) == (first == nil && w == v))
+	tm.Assert(f.define(v) != nil)
+}
+
+// VerifyFlowDefineAfterRestoreStillRejected proves restoring path-local
+// availability does not reopen a ValueID for definition: SSA uniqueness is
+// function-wide even when the value is unavailable on the current path.
+func VerifyFlowDefineAfterRestoreStillRejected(v ir.ValueID) {
+	tm.Assume(v >= 0 && v < 3)
+	f := flowState{seen: make([]bool, 3), defined: make([]bool, 3)}
+	before := make([]bool, 3)
+	tm.Assert(f.define(v) == nil)
+	f.restore(before)
+	tm.Assert(f.checkDefined(v) != nil)
+	tm.Assert(f.define(v) != nil)
+}
+
+// VerifyEvalArityTable proves every accepted Eval op takes at most three operands,
+// that slice is the only three-operand op and panicked the only nullary one, and
+// that type tests and map_has are not routed through the arity table.
+func VerifyEvalArityTable(op ir.Op) {
+	n, ok := evalArity[op]
+	tm.Assert(!ok || n >= 0 && n <= 3)
+	tm.Assert(!ok || (n == 3) == (op == ir.OpSlice))
+	tm.Assert(!ok || (n == 0) == (op == ir.OpPanicked))
+	_, typeIs := evalArity[ir.OpTypeIs]
+	_, typeAssert := evalArity[ir.OpTypeAssert]
+	_, mapHas := evalArity[ir.OpMapHas]
+	tm.Assert(!typeIs && !typeAssert && !mapHas)
+}
