@@ -62,7 +62,7 @@ func validDraft() *ir.Program {
 }
 
 func TestCheckAcceptsValidDraft(t *testing.T) {
-	checked, err := ircheck.Check(validDraft())
+	checked, err := ircheck.Validate(validDraft())
 	if err != nil {
 		t.Fatalf("Check failed on valid draft: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestCheckRejectsBrokenIR(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d := validDraft()
 			tc.mutate(d)
-			if _, err := ircheck.Check(d); err == nil {
+			if _, err := ircheck.Validate(d); err == nil {
 				t.Fatalf("expected %s to fail", tc.name)
 			}
 		})
@@ -194,7 +194,7 @@ func TestClosedInterfaceConvert(t *testing.T) {
 	f := &d.Funcs[1]
 	f.Values = append(f.Values, 2)
 	f.Body = append(ir.Block{ir.Eval{Op: ir.OpConvert, Dst: 3, Type: 2, Args: []ir.Operand{ir.Const{Type: 0}}}}, f.Body...)
-	_, err := ircheck.Check(d)
+	_, err := ircheck.Validate(d)
 	if err == nil || !strings.Contains(err.Error(), "func Quotient body[0]: convert: type 0 is not an implementor of interface 2") {
 		t.Fatalf("unexpected diagnostic: %v", err)
 	}
@@ -213,7 +213,7 @@ func TestInterfaceCandidatesMustBeConcrete(t *testing.T) {
 		t.Run(tc.field, func(t *testing.T) {
 			d := validDraft()
 			d.Types = append(d.Types, tc.iface, ir.NamedType{Underlying: 2}, ir.NamedType{Underlying: 3})
-			_, err := ircheck.Check(d)
+			_, err := ircheck.Validate(d)
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("unexpected diagnostic: %v", err)
 			}
@@ -237,7 +237,7 @@ func TestInterfaceTypeTestMembership(t *testing.T) {
 			}
 			f.Values = append(f.Values, dst)
 			f.Body = append(ir.Block{ir.Eval{Op: op, Dst: 3, Type: tc.target, Args: []ir.Operand{ir.Const{Type: 2}}}}, f.Body...)
-			_, err := ircheck.Check(d)
+			_, err := ircheck.Validate(d)
 			if tc.valid && err != nil || !tc.valid && (err == nil || !strings.Contains(err.Error(), "func Quotient body[0]") || !strings.Contains(err.Error(), "outside implementors")) {
 				t.Errorf("%s %+v: %v", op, tc, err)
 			}
@@ -260,7 +260,7 @@ func TestInterfaceConvertSubset(t *testing.T) {
 		f := &d.Funcs[1]
 		f.Values = append(f.Values, 3)
 		f.Body = append(ir.Block{ir.Eval{Op: ir.OpConvert, Dst: 3, Type: 3, Args: []ir.Operand{ir.Const{Type: 2}}}}, f.Body...)
-		_, err := ircheck.Check(d)
+		_, err := ircheck.Validate(d)
 		if tc.valid && err != nil || !tc.valid && (err == nil || !strings.Contains(err.Error(), "func Quotient body[0]: convert:")) {
 			t.Errorf("%+v: %v", tc, err)
 		}
@@ -283,7 +283,7 @@ func TestResultLoopExits(t *testing.T) {
 			p := validDraft()
 			p.Funcs[1].Labels = 1
 			p.Funcs[1].Body = ir.Block{ir.Loop{Cond: always, Body: tc.body}, ir.Label{Target: 0}}
-			_, err := ircheck.Check(p)
+			_, err := ircheck.Validate(p)
 			if (err != nil) != tc.missingReturn || err != nil && !strings.Contains(err.Error(), "finished without returning") {
 				t.Fatalf("unexpected loop check: %v", err)
 			}
@@ -299,7 +299,7 @@ func TestUnwindJumpPastReturnIsRejected(t *testing.T) {
 		ir.Return{Vals: []ir.Operand{ir.Const{Type: 0, Int: big.NewInt(1)}}},
 		ir.Label{Target: 0},
 	}
-	_, err := ircheck.Check(p)
+	_, err := ircheck.Validate(p)
 	if err == nil || !strings.Contains(err.Error(), "finished without returning") {
 		t.Fatalf("expected missing-return error, got %v", err)
 	}
@@ -308,13 +308,13 @@ func TestUnwindJumpPastReturnIsRejected(t *testing.T) {
 func TestPointerZeroSizeAndContractBindings(t *testing.T) {
 	badPtr := validDraft()
 	badPtr.Types = append(badPtr.Types, ir.PointerType{Elem: 0, ZeroSize: true})
-	if _, err := ircheck.Check(badPtr); err == nil || !strings.Contains(err.Error(), "zero_size: expected false") {
+	if _, err := ircheck.Validate(badPtr); err == nil || !strings.Contains(err.Error(), "zero_size: expected false") {
 		t.Fatalf("expected zero_size mismatch error, got %v", err)
 	}
 
 	badZeroArr := validDraft()
 	badZeroArr.Types = append(badZeroArr.Types, ir.ArrayType{Len: 0, Elem: 0}, ir.PointerType{Elem: 2, ZeroSize: false})
-	if _, err := ircheck.Check(badZeroArr); err == nil || !strings.Contains(err.Error(), "zero_size: expected true") {
+	if _, err := ircheck.Validate(badZeroArr); err == nil || !strings.Contains(err.Error(), "zero_size: expected true") {
 		t.Fatalf("expected zero-array pointer error, got %v", err)
 	}
 
@@ -333,7 +333,7 @@ func TestPointerZeroSizeAndContractBindings(t *testing.T) {
 	contractProg.Specs[0].Contracts = map[ir.ContractID][]ir.Predicate{
 		cid: {{Text: "(= result0 0)", Symbols: []string{"result0"}}},
 	}
-	if _, err := ircheck.Check(contractProg); err == nil || !strings.Contains(err.Error(), "cannot observe pointers to zero-size type") {
+	if _, err := ircheck.Validate(contractProg); err == nil || !strings.Contains(err.Error(), "cannot observe pointers to zero-size type") {
 		t.Fatalf("expected contract zero-size pointer error, got %v", err)
 	}
 }

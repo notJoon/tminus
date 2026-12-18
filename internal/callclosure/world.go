@@ -1,4 +1,4 @@
-package call_closure
+package callclosure
 
 import (
 	"fmt"
@@ -14,7 +14,7 @@ import (
 
 const maxImplementors = 8
 
-func configuredWorld(pkg *frontend.TypedPackage, suite *spec.Suite) (map[types.Type][]types.Type, []*types.TypeName, error) {
+func configuredWorld(pkg *frontend.Package, suite *spec.Suite) (map[types.Type][]types.Type, []*types.TypeName, error) {
 	worlds := map[types.Type][]types.Type{}
 	var names []*types.TypeName
 	for _, key := range slices.Sorted(maps.Keys(suite.Implementors)) {
@@ -99,7 +99,7 @@ func (w *WorldCache) Lookup(t types.Type) ([]types.Type, bool) {
 	return entry.types, false
 }
 
-// Implementors satisfies eval_order.WorldLookup, reporting known concrete
+// Implementors satisfies evalorder.WorldLookup, reporting known concrete
 // implementors and whether unknown external implementors may exist.
 func (w *WorldCache) Implementors(ty types.Type) ([]types.Type, bool) {
 	world, configured := w.Lookup(ty)

@@ -1,4 +1,4 @@
-// Package frontend parses and type-checks Go/Gno sources into a TypedPackage
+// Package frontend parses and type-checks Go/Gno sources into a Package
 // using go/parser, go/types, and `go list` (with GOTOOLCHAIN=local and GOPROXY=off).
 package frontend
 
@@ -25,11 +25,11 @@ import (
 	"github.com/notJoon/tminus/internal/spec"
 )
 
-// TypedPackage is the frontend output and owns the unified go/types.Info across
+// Package is the frontend output and owns the unified go/types.Info across
 // Pkg and every source-loaded dependency in Sources (including dependency-ordered
 // InitOrder). AST nodes and types.Info keys stay inside this Go process and never
 // cross the IR boundary.
-type TypedPackage struct {
+type Package struct {
 	Sources   map[*types.Package]bool
 	Fset      *token.FileSet
 	Files     []*ast.File // root package files first, then dependency files in import order
@@ -55,7 +55,7 @@ func FuncName(f *types.Func) string {
 }
 
 // Funcs returns every function and method declared in the root package, in file and declaration order.
-func (pkg *TypedPackage) Funcs() []*types.Func {
+func (pkg *Package) Funcs() []*types.Func {
 	var out []*types.Func
 	for _, file := range pkg.Files[:pkg.rootFiles] {
 		for _, decl := range file.Decls {
@@ -73,7 +73,7 @@ func (pkg *TypedPackage) Funcs() []*types.Func {
 
 // ExportedFuncs returns exported functions and exported methods of exported receiver types
 // declared in the root package, in file and declaration order.
-func (pkg *TypedPackage) ExportedFuncs() []*types.Func {
+func (pkg *Package) ExportedFuncs() []*types.Func {
 	var out []*types.Func
 	for _, f := range pkg.Funcs() {
 		// FuncName is receiver-qualified for methods, so IsExported checks receiver visibility too.
@@ -85,7 +85,7 @@ func (pkg *TypedPackage) ExportedFuncs() []*types.Func {
 }
 
 // PosOf returns the source position of obj in pkg's FileSet without adjusting for line directives.
-func (pkg *TypedPackage) PosOf(obj types.Object) token.Position {
+func (pkg *Package) PosOf(obj types.Object) token.Position {
 	if pkg == nil || pkg.Fset == nil || obj == nil {
 		return token.Position{}
 	}
@@ -102,7 +102,7 @@ type loadConfig struct {
 
 // LoadSuite parses and type-checks the package targeted by s, recording source
 // paths relative to s.SourceRoot() when set. Invokes `go list` for imports.
-func LoadSuite(s *spec.Suite) (*TypedPackage, error) {
+func LoadSuite(s *spec.Suite) (*Package, error) {
 	if s == nil {
 		return nil, errors.New("nil Suite")
 	}
@@ -117,7 +117,7 @@ func LoadSuite(s *spec.Suite) (*TypedPackage, error) {
 // Load parses and type-checks the listed Go/Gno source files inside dir.
 // If files is empty, non-test Go/Gno files in dir are discovered automatically.
 // Invokes `go list` to load export data for imports.
-func Load(dir string, files []string) (*TypedPackage, error) {
+func Load(dir string, files []string) (*Package, error) {
 	return load(loadConfig{dir: dir, files: files})
 }
 
@@ -156,102 +156,141 @@ func discoverFiles(dir string) ([]string, error) {
 	return names, nil
 }
 
-func load(cfg loadConfig) (*TypedPackage, error) {
-	dir, names, root, stdlib, harness := cfg.dir, cfg.files, cfg.root, cfg.stdlib, cfg.harness
-	if len(names) == 0 {
-		var err error
-		names, err = discoverFiles(dir)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if len(names) == 0 {
-		return nil, fmt.Errorf("no package source files in %s", dir)
-	}
-	if root == "" {
-		var err error
-		root, err = moduleRoot(dir)
-		if err != nil {
-			return nil, err
-		}
+func load(cfg loadConfig) (*Package, error) {
+	names, root, err := resolveLoadInputs(cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	fset := token.NewFileSet()
-	parsed, err := parseSources(fset, root, dir, names)
+	parsed, err := parseSources(fset, root, cfg.dir, names)
 	if err != nil {
 		return nil, err
 	}
-	info := NewTypeInfo()
+
 	var goRoot string
-	if stdlib {
+	if cfg.stdlib {
 		goRoot = root
 	}
-	exports, err := importExports(dir, parsed, goRoot, harness)
+	exports, err := importExports(cfg.dir, parsed, goRoot, cfg.harness)
 	if err != nil {
 		return nil, err
 	}
-	conf := types.Config{Importer: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
-		entry := exports[path]
-		if entry.Error != nil {
-			return nil, errors.New(entry.Error.Err)
-		}
-		return os.Open(entry.Export)
-	})}
+
+	info := NewTypeInfo()
 	sources := map[*types.Package]bool{}
 	var dependencies []*ast.File
 	var initOrder []*types.Initializer
-	if harness {
-		gc := conf.Importer
-		loaded := map[string]*types.Package{}
-		conf.Importer = importFunc(func(path string) (*types.Package, error) {
-			if pkg := loaded[path]; pkg != nil {
-				return pkg, nil
-			}
-			entry := exports[path]
-			local := entry.sourceIn(root)
-			// The gc importer owns a separate package cache. Check consumers of
-			// source types with this importer so both paths share named types.
-			if !local && !slices.ContainsFunc(entry.Deps, func(dep string) bool {
-				return exports[dep].sourceIn(root)
-			}) {
-				return gc.Import(path)
-			}
-			if entry.Error != nil {
-				return nil, errors.New(entry.Error.Err)
-			}
-			cfg, facts, base, names := conf, info, root, entry.GoFiles
-			if !local {
-				cfg.IgnoreFuncBodies = true
-				facts, base, names = nil, "", entry.CompiledGoFiles
-			}
-			files, err := parseSources(fset, base, entry.Dir, names)
-			if err != nil {
-				return nil, err
-			}
-			pkg, err := cfg.Check(path, fset, files, facts)
-			if err != nil {
-				return nil, err
-			}
-			loaded[path] = pkg
-			if local {
-				sources[pkg] = true
-				dependencies = append(dependencies, files...)
-				// go/types overwrites Info.InitOrder on each Check call; accumulate
-				// imported source packages in topological import order.
-				initOrder = append(initOrder, info.InitOrder...)
-			}
-			return pkg, nil
-		})
+	conf := types.Config{Importer: gcImporter(fset, exports)}
+	if cfg.harness {
+		conf.Importer = harnessImporter(fset, root, exports, conf, info, sources, &dependencies, &initOrder)
 	}
+
 	pkg, err := conf.Check(parsed[0].Name.Name, fset, parsed, info)
 	if err != nil {
-		return nil, fmt.Errorf("type-check %s: %w", dir, err)
+		return nil, fmt.Errorf("type-check %s: %w", cfg.dir, err)
 	}
 	if len(initOrder) > 0 {
 		info.InitOrder = append(initOrder, info.InitOrder...)
 	}
 	sources[pkg] = true
-	return &TypedPackage{Sources: sources, Fset: fset, Files: append(parsed, dependencies...), rootFiles: len(parsed), Pkg: pkg, Info: info}, nil
+	return &Package{
+		Sources:   sources,
+		Fset:      fset,
+		Files:     append(parsed, dependencies...),
+		rootFiles: len(parsed),
+		Pkg:       pkg,
+		Info:      info,
+	}, nil
+}
+
+func resolveLoadInputs(cfg loadConfig) (names []string, root string, err error) {
+	names = cfg.files
+	if len(names) == 0 {
+		names, err = discoverFiles(cfg.dir)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	if len(names) == 0 {
+		return nil, "", fmt.Errorf("no package source files in %s", cfg.dir)
+	}
+	root = cfg.root
+	if root == "" {
+		root, err = moduleRoot(cfg.dir)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	return names, root, nil
+}
+
+func gcImporter(fset *token.FileSet, exports map[string]exportInfo) types.Importer {
+	return importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+		entry := exports[path]
+		if entry.Error != nil {
+			return nil, errors.New(entry.Error.Err)
+		}
+		return os.Open(entry.Export)
+	})
+}
+
+func harnessImporter(
+	fset *token.FileSet,
+	root string,
+	exports map[string]exportInfo,
+	conf types.Config,
+	info *types.Info,
+	sources map[*types.Package]bool,
+	dependencies *[]*ast.File,
+	initOrder *[]*types.Initializer,
+) types.Importer {
+	gc := conf.Importer
+	loaded := map[string]*types.Package{}
+	var imp types.Importer
+	imp = importFunc(func(path string) (*types.Package, error) {
+		if pkg := loaded[path]; pkg != nil {
+			return pkg, nil
+		}
+		entry := exports[path]
+		local := entry.sourceIn(root)
+		// The gc importer owns a separate package cache. Check consumers of
+		// source types with this importer so both paths share named types.
+		if !local && !slices.ContainsFunc(entry.Deps, func(dep string) bool {
+			return exports[dep].sourceIn(root)
+		}) {
+			return gc.Import(path)
+		}
+		if entry.Error != nil {
+			return nil, errors.New(entry.Error.Err)
+		}
+
+		subConf := conf
+		subConf.Importer = imp
+		facts, base, names := info, root, entry.GoFiles
+		if !local {
+			subConf.IgnoreFuncBodies = true
+			facts, base, names = nil, "", entry.CompiledGoFiles
+		}
+		files, err := parseSources(fset, base, entry.Dir, names)
+		if err != nil {
+			return nil, err
+		}
+		pkg, err := subConf.Check(path, fset, files, facts)
+		if err != nil {
+			return nil, err
+		}
+		loaded[path] = pkg
+		if local {
+			sources[pkg] = true
+			*dependencies = append(*dependencies, files...)
+			// go/types overwrites Info.InitOrder on each Check call; accumulate
+			// imported source packages in topological import order.
+			*initOrder = append(*initOrder, info.InitOrder...)
+		}
+		return pkg, nil
+	})
+	return imp
 }
 
 type importFunc func(string) (*types.Package, error)
@@ -331,36 +370,22 @@ func exportToolchainError(message string) error {
 }
 
 func importExports(dir string, files []*ast.File, goRoot string, harness bool) (map[string]exportInfo, error) {
-	var paths []string
-	for _, file := range files {
-		for _, imp := range file.Imports {
-			path, err := strconv.Unquote(imp.Path.Value)
-			if err != nil {
-				return nil, err
-			}
-			if path != "unsafe" && path != "C" {
-				paths = append(paths, path)
-			}
-		}
+	paths, err := collectImportPaths(files)
+	if err != nil || len(paths) == 0 {
+		return nil, err
 	}
-	if len(paths) == 0 {
-		return nil, nil
-	}
-	slices.Sort(paths)
-	paths = slices.Compact(paths)
-	mod := "-mod=readonly"
-	goBin := "go"
+
+	mod, goBin := "-mod=readonly", "go"
 	if goRoot != "" {
 		mod = "-mod=vendor"
 		goBin = filepath.Join(goRoot, "bin", "go")
 	}
-	args := []string{"list", mod, "-e", "-export"}
+	args := []string{"list", mod, "-e", "-export", "-json=ImportPath,Export,Error"}
 	if harness {
-		args = append(args, "-deps", "-compiled", "-json=ImportPath,Export,Error,Module,Dir,GoFiles,CgoFiles,CompiledGoFiles,Deps")
-	} else {
-		args = append(args, "-json=ImportPath,Export,Error")
+		args = []string{"list", mod, "-e", "-export", "-deps", "-compiled", "-json=ImportPath,Export,Error,Module,Dir,GoFiles,CgoFiles,CompiledGoFiles,Deps"}
 	}
 	args = append(append(args, "--"), paths...)
+
 	cmd := exec.Command(goBin, args...)
 	cmd.Dir = dir
 	// Keep go list's PWD consistent with the module path even through symlinks.
@@ -377,6 +402,27 @@ func importExports(dir string, files []*ast.File, goRoot string, harness bool) (
 	if err != nil {
 		return nil, fmt.Errorf("go list %s: %w: %s", strings.Join(paths, " "), err, strings.TrimSpace(stderr.String()))
 	}
+	return decodeExports(out)
+}
+
+func collectImportPaths(files []*ast.File) ([]string, error) {
+	var paths []string
+	for _, file := range files {
+		for _, imp := range file.Imports {
+			path, err := strconv.Unquote(imp.Path.Value)
+			if err != nil {
+				return nil, err
+			}
+			if path != "unsafe" && path != "C" {
+				paths = append(paths, path)
+			}
+		}
+	}
+	slices.Sort(paths)
+	return slices.Compact(paths), nil
+}
+
+func decodeExports(out []byte) (map[string]exportInfo, error) {
 	exports := map[string]exportInfo{}
 	dec := json.NewDecoder(bytes.NewReader(out))
 	for dec.More() {

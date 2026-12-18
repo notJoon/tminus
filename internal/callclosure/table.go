@@ -1,4 +1,4 @@
-package call_closure
+package callclosure
 
 import (
 	"go/ast"
@@ -17,34 +17,42 @@ func (s *selector) constantTable(v *types.Var) *ast.CompositeLit {
 		return nil
 	}
 	lit, ok := init.Rhs.(*ast.CompositeLit)
-	if !ok {
+	if !ok || !isConstantMapLit(s.pkg.Info, m, lit) || !s.isReadOnlyTable(v) {
 		return nil
 	}
-	info := s.pkg.Info
+	return lit
+}
+
+func isConstantMapLit(info *types.Info, m *types.Map, lit *ast.CompositeLit) bool {
 	for _, entry := range lit.Elts {
 		pair := entry.(*ast.KeyValueExpr)
 		if info.Types[pair.Key].Value == nil {
-			return nil
+			return false
 		}
 		if info.Types[pair.Value].Value != nil && IsScalar(m.Elem()) {
 			continue
 		}
 		st, ok := pair.Value.(*ast.CompositeLit)
 		if !ok {
-			return nil
+			return false
 		}
 		if _, ok := m.Elem().Underlying().(*types.Struct); !ok {
-			return nil
+			return false
 		}
 		for _, field := range st.Elts {
 			if kv, ok := field.(*ast.KeyValueExpr); ok {
 				field = kv.Value
 			}
 			if info.Types[field].Value == nil || !IsScalar(info.TypeOf(field)) {
-				return nil
+				return false
 			}
 		}
 	}
+	return true
+}
+
+func (s *selector) isReadOnlyTable(v *types.Var) bool {
+	info := s.pkg.Info
 	safe := true
 	for _, file := range s.pkg.Files {
 		ast.PreorderStack(file, nil, func(n ast.Node, stack []ast.Node) bool {
@@ -73,8 +81,8 @@ func (s *selector) constantTable(v *types.Var) *ast.CompositeLit {
 			return safe
 		})
 		if !safe {
-			return nil
+			return false
 		}
 	}
-	return lit
+	return true
 }

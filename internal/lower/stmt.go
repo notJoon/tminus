@@ -8,8 +8,8 @@ import (
 	"go/types"
 	"math/big"
 
-	"github.com/notJoon/tminus/internal/call_closure"
-	"github.com/notJoon/tminus/internal/eval_order"
+	"github.com/notJoon/tminus/internal/callclosure"
+	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 )
 
@@ -25,29 +25,7 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 		}
 		return nil
 	case *ast.IfStmt:
-		if err := fb.lowerStmt(s.Init); err != nil {
-			return err
-		}
-		if v := fb.l.pkg.Info.Types[s.Cond].Value; v != nil {
-			if constant.BoolVal(v) {
-				return fb.lowerStmt(s.Body)
-			}
-			return fb.lowerStmt(s.Else)
-		}
-		cond, err := fb.evalExpr(s.Cond)
-		if err != nil {
-			return err
-		}
-		then, err := fb.capture(func() error { return fb.lowerStmt(s.Body) })
-		if err != nil {
-			return err
-		}
-		els, err := fb.capture(func() error { return fb.lowerStmt(s.Else) })
-		if err != nil {
-			return err
-		}
-		fb.emitIf(s, cond, then, els)
-		return nil
+		return fb.lowerIf(s)
 	case *ast.TypeSwitchStmt:
 		return fb.lowerTypeSwitch(s)
 	case *ast.SwitchStmt:
@@ -60,27 +38,7 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 		fb.emit(ir.Label{Origin: fb.at(s.Label), Target: fb.label(s.Label)})
 		return fb.lowerStmt(s.Stmt)
 	case *ast.BranchStmt:
-		if s.Label == nil {
-			switch {
-			case s.Tok == token.BREAK && fb.breakTo.kind == breakLabel:
-				fb.emit(ir.Jump{Origin: fb.at(s), Target: fb.breakTo.label})
-				return nil
-			case s.Tok == token.BREAK && fb.breakTo.kind == breakLoop:
-				fb.emit(ir.Break{Origin: fb.at(s)})
-				return nil
-			case s.Tok == token.CONTINUE && fb.inLoop:
-				fb.emit(ir.Continue{Origin: fb.at(s)})
-				return nil
-			}
-		}
-		if s.Tok != token.GOTO {
-			return fmt.Errorf("%s: unsupported %s statement", fb.l.pos(s), s.Tok)
-		}
-		if fb.l.pkg.Info.Uses[s.Label].Pos() <= s.Pos() {
-			return fmt.Errorf("%s: backward goto %s", fb.l.pos(s), s.Label)
-		}
-		fb.emit(ir.Jump{Origin: fb.at(s), Target: fb.label(s.Label)})
-		return nil
+		return fb.lowerBranch(s)
 	case *ast.DeclStmt:
 		return fb.lowerDecl(s)
 	case *ast.IncDecStmt:
@@ -92,23 +50,7 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 	case *ast.AssignStmt:
 		return fb.lowerAssign(s)
 	case *ast.ExprStmt:
-		if fb.harness {
-			kind, arg, err := fb.harnessStatement(s)
-			if err != nil {
-				return err
-			}
-			if kind == intrinsicAssert {
-				return fb.lowerAssert(s, arg)
-			}
-			if kind != intrinsicNone {
-				return fmt.Errorf("%s: %s requires a leading harness statement", fb.l.pos(s), kind)
-			}
-		}
-		if call, ok := s.X.(*ast.CallExpr); ok {
-			_, err := fb.call(call)
-			return err
-		}
-		return fmt.Errorf("%s: unsupported expression statement", fb.l.pos(s))
+		return fb.lowerExprStmt(s)
 	case *ast.DeferStmt:
 		return fb.lowerDefer(s)
 	case *ast.ReturnStmt:
@@ -116,6 +58,77 @@ func (fb *funcBuilder) lowerStmt(stmt ast.Stmt) error {
 	default:
 		return fmt.Errorf("%s: unsupported Go statement %T", fb.l.pos(stmt), stmt)
 	}
+}
+
+func (fb *funcBuilder) lowerIf(s *ast.IfStmt) error {
+	if err := fb.lowerStmt(s.Init); err != nil {
+		return err
+	}
+	if v := fb.l.pkg.Info.Types[s.Cond].Value; v != nil {
+		if constant.BoolVal(v) {
+			return fb.lowerStmt(s.Body)
+		}
+		return fb.lowerStmt(s.Else)
+	}
+	cond, err := fb.evalExpr(s.Cond)
+	if err != nil {
+		return err
+	}
+	then, err := fb.capture(func() error { return fb.lowerStmt(s.Body) })
+	if err != nil {
+		return err
+	}
+	els, err := fb.capture(func() error { return fb.lowerStmt(s.Else) })
+	if err != nil {
+		return err
+	}
+	fb.emitIf(s, cond, then, els)
+	return nil
+}
+
+func (fb *funcBuilder) lowerBranch(s *ast.BranchStmt) error {
+	if s.Label == nil {
+		switch {
+		case s.Tok == token.BREAK && fb.breakTo.kind == breakLabel:
+			fb.emit(ir.Jump{Origin: fb.at(s), Target: fb.breakTo.label})
+			return nil
+		case s.Tok == token.BREAK && fb.breakTo.kind == breakLoop:
+			fb.emit(ir.Break{Origin: fb.at(s)})
+			return nil
+		case s.Tok == token.CONTINUE && fb.inLoop:
+			fb.emit(ir.Continue{Origin: fb.at(s)})
+			return nil
+		}
+	}
+	if s.Tok != token.GOTO {
+		return fmt.Errorf("%s: unsupported %s statement", fb.l.pos(s), s.Tok)
+	}
+	if fb.l.pkg.Info.Uses[s.Label].Pos() <= s.Pos() {
+		return fmt.Errorf("%s: backward goto %s", fb.l.pos(s), s.Label)
+	}
+	fb.emit(ir.Jump{Origin: fb.at(s), Target: fb.label(s.Label)})
+	return nil
+}
+
+func (fb *funcBuilder) lowerExprStmt(s *ast.ExprStmt) error {
+	if fb.harness {
+		kind, arg, err := fb.harnessStatement(s)
+		if err != nil {
+			return err
+		}
+		if kind == intrinsicAssert {
+			return fb.lowerAssert(s, arg)
+		}
+		if kind != intrinsicNone {
+			return fmt.Errorf("%s: %s requires a leading harness statement", fb.l.pos(s), kind)
+		}
+	}
+	call, ok := s.X.(*ast.CallExpr)
+	if !ok {
+		return fmt.Errorf("%s: unsupported expression statement", fb.l.pos(s))
+	}
+	_, err := fb.call(call)
+	return err
 }
 
 func (fb *funcBuilder) lowerReturn(s *ast.ReturnStmt) error {
@@ -157,46 +170,9 @@ func (fb *funcBuilder) lowerDefer(s *ast.DeferStmt) error {
 	if fb.inLoop {
 		return fmt.Errorf("%s: unsupported defer inside loop", fb.l.pos(s))
 	}
-	info := fb.l.pkg.Info
-	var emit func() error
-	if f, sel := eval_order.CalleeFunc(info, s.Call.Fun); isSyncMutexOp(f) {
-		ptr, err := fb.evalMutexReceiver(s.Call, sel)
-		if err != nil || ptr == nil {
-			return err
-		}
-		ty := fb.operandType(ptr)
-		saved := fb.tempLocal(ty)
-		fb.emit(ir.Assign{Origin: fb.at(s), Dst: saved, Src: ptr})
-		emit = func() error {
-			fb.nilTrap(s.Call, fb.load(s, ty, saved))
-			return nil
-		}
-	} else if lit, ok := ast.Unparen(s.Call.Fun).(*ast.FuncLit); ok {
-		if len(s.Call.Args) > 0 {
-			return fmt.Errorf("%s: unsupported defer func literal with arguments", fb.l.pos(s))
-		}
-		var bad ast.Node
-		ast.Inspect(lit.Body, func(n ast.Node) bool {
-			if bad != nil {
-				return false
-			}
-			switch n.(type) {
-			case *ast.ReturnStmt, *ast.DeferStmt:
-				bad = n
-				return false
-			}
-			return true
-		})
-		if bad != nil {
-			return fmt.Errorf("%s: unsupported %T inside deferred func literal", fb.l.pos(bad), bad)
-		}
-		emit = func() error { return fb.lowerStmt(lit.Body) }
-	} else {
-		var err error
-		emit, err = fb.prepareDeferredCall(s)
-		if err != nil {
-			return err
-		}
+	emit, err := fb.prepareDeferredAction(s)
+	if err != nil || emit == nil {
+		return err
 	}
 	active := fb.tempLocal(fb.l.types.boolType())
 	fb.emit(ir.Assign{
@@ -218,6 +194,45 @@ func (fb *funcBuilder) lowerDefer(s *ast.DeferStmt) error {
 	}
 	fb.defers = append(fb.defers, ir.Unwind{Origin: fb.at(s), Body: action})
 	return nil
+}
+
+func (fb *funcBuilder) prepareDeferredAction(s *ast.DeferStmt) (func() error, error) {
+	info := fb.l.pkg.Info
+	if f, sel := frontend.CalleeFunc(info, s.Call.Fun); isSyncMutexOp(f) {
+		ptr, err := fb.evalMutexReceiver(s.Call, sel)
+		if err != nil || ptr == nil {
+			return nil, err
+		}
+		ty := fb.operandType(ptr)
+		saved := fb.tempLocal(ty)
+		fb.emit(ir.Assign{Origin: fb.at(s), Dst: saved, Src: ptr})
+		return func() error {
+			fb.nilTrap(s.Call, fb.load(s, ty, saved))
+			return nil
+		}, nil
+	}
+	if lit, ok := ast.Unparen(s.Call.Fun).(*ast.FuncLit); ok {
+		if len(s.Call.Args) > 0 {
+			return nil, fmt.Errorf("%s: unsupported defer func literal with arguments", fb.l.pos(s))
+		}
+		var bad ast.Node
+		ast.Inspect(lit.Body, func(n ast.Node) bool {
+			if bad != nil {
+				return false
+			}
+			switch n.(type) {
+			case *ast.ReturnStmt, *ast.DeferStmt:
+				bad = n
+				return false
+			}
+			return true
+		})
+		if bad != nil {
+			return nil, fmt.Errorf("%s: unsupported %T inside deferred func literal", fb.l.pos(bad), bad)
+		}
+		return func() error { return fb.lowerStmt(lit.Body) }, nil
+	}
+	return fb.prepareDeferredCall(s)
 }
 
 func (fb *funcBuilder) emitDefers(origin ast.Node) {
@@ -277,7 +292,7 @@ func (fb *funcBuilder) lowerDecl(s *ast.DeclStmt) error {
 
 func (fb *funcBuilder) lowerAssign(s *ast.AssignStmt) error {
 	if s.Tok != token.DEFINE && s.Tok != token.ASSIGN {
-		op := call_closure.AssignOp(s.Tok)
+		op := callclosure.AssignOp(s.Tok)
 		if op == "" {
 			return fmt.Errorf("%s: unsupported assignment operator %s", fb.l.pos(s), s.Tok)
 		}
@@ -417,75 +432,87 @@ func (fb *funcBuilder) lowerRange(s *ast.RangeStmt) error {
 	if v := fb.order.AddressedIn(s.Pos(), s.End()); v != nil {
 		return fmt.Errorf("%s: unsupported address of loop variable %s", fb.l.pos(s), v.Name())
 	}
-	info := fb.l.pkg.Info
-	xType := info.TypeOf(s.X).Underlying()
-	idxTy := fb.l.types.int64Type()
-	boolTy := fb.l.types.boolType()
-
+	xType := fb.l.pkg.Info.TypeOf(s.X).Underlying()
 	if p, ok := xType.(*types.Pointer); ok && !rangeReadsElement(s) {
 		xType = p.Elem().Underlying()
 	}
 	switch t := xType.(type) {
 	case *types.Slice:
-		sv, err := fb.evalExpr(s.X)
-		if err != nil {
-			return err
-		}
-		sliceLocal := fb.tempLocal(fb.operandType(sv))
-		fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: sliceLocal, Src: sv})
-		lenOp := fb.emitEval(s.X, ir.OpLen, idxTy, fb.load(s.X, fb.operandType(sv), sliceLocal))
-		limLocal := fb.tempLocal(idxTy)
-		fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: limLocal, Src: lenOp})
-		if !rangeReadsElement(s) {
-			return fb.lowerRangeLoop(s, idxTy, boolTy, limLocal, nil)
-		}
-		slice, err := fb.requireSlice(s.X, sv)
-		if err != nil {
-			return err
-		}
-		return fb.lowerRangeLoop(s, idxTy, boolTy, limLocal, func(idx ir.Operand) ir.Operand {
-			sl := fb.load(s.X, fb.fn.Locals[sliceLocal.Local].Type, sliceLocal)
-			return fb.load(s.X, slice.Elem, ir.SliceIndex{Slice: sl, Index: idx})
-		})
+		return fb.lowerRangeSlice(s)
 	case *types.Array:
-		limLocal := fb.tempLocal(idxTy)
-		fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: limLocal, Src: ir.Const{Type: idxTy, Int: big.NewInt(t.Len())}})
-		if !rangeReadsElement(s) {
-			if !constantArrayLen(info, s.X) {
-				if _, err := fb.evalExpr(s.X); err != nil {
-					return err
-				}
-			}
-			return fb.lowerRangeLoop(s, idxTy, boolTy, limLocal, nil)
-		}
-		av, err := fb.evalExpr(s.X)
-		if err != nil {
-			return err
-		}
-		arrLocal := fb.tempLocal(fb.operandType(av))
-		fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: arrLocal, Src: av})
-		elemTy, err := fb.l.types.lower(t.Elem())
-		if err != nil {
-			return fmt.Errorf("%s: %w", fb.l.pos(s.X), err)
-		}
-		return fb.lowerRangeLoop(s, idxTy, boolTy, limLocal, func(idx ir.Operand) ir.Operand {
-			return fb.load(s.X, elemTy, ir.Index{Base: arrLocal, Index: idx})
-		})
+		return fb.lowerRangeArray(s, t)
 	case *types.Basic:
-		if t.Info()&types.IsInteger == 0 {
-			return fmt.Errorf("%s: unsupported range over %s", fb.l.pos(s), t)
-		}
-		nv, err := fb.evalExpr(s.X)
-		if err != nil {
-			return err
-		}
-		keyTy := fb.operandType(nv)
-		limLocal := fb.tempLocal(keyTy)
-		fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: limLocal, Src: nv})
-		return fb.lowerRangeLoop(s, keyTy, boolTy, limLocal, nil)
+		return fb.lowerRangeInt(s, t)
 	default:
 		return fmt.Errorf("%s: unsupported Go statement *ast.RangeStmt over %s", fb.l.pos(s), xType)
 	}
+}
+
+func (fb *funcBuilder) lowerRangeSlice(s *ast.RangeStmt) error {
+	idxTy := fb.l.types.int64Type()
+	boolTy := fb.l.types.boolType()
+	sv, err := fb.evalExpr(s.X)
+	if err != nil {
+		return err
+	}
+	sliceLocal := fb.tempLocal(fb.operandType(sv))
+	fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: sliceLocal, Src: sv})
+	lenOp := fb.emitEval(s.X, ir.OpLen, idxTy, fb.load(s.X, fb.operandType(sv), sliceLocal))
+	limLocal := fb.tempLocal(idxTy)
+	fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: limLocal, Src: lenOp})
+	if !rangeReadsElement(s) {
+		return fb.lowerRangeLoop(s, idxTy, boolTy, limLocal, nil)
+	}
+	slice, err := fb.requireSlice(s.X, sv)
+	if err != nil {
+		return err
+	}
+	return fb.lowerRangeLoop(s, idxTy, boolTy, limLocal, func(idx ir.Operand) ir.Operand {
+		sl := fb.load(s.X, fb.fn.Locals[sliceLocal.Local].Type, sliceLocal)
+		return fb.load(s.X, slice.Elem, ir.SliceIndex{Slice: sl, Index: idx})
+	})
+}
+
+func (fb *funcBuilder) lowerRangeArray(s *ast.RangeStmt, t *types.Array) error {
+	idxTy := fb.l.types.int64Type()
+	boolTy := fb.l.types.boolType()
+	limLocal := fb.tempLocal(idxTy)
+	fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: limLocal, Src: ir.Const{Type: idxTy, Int: big.NewInt(t.Len())}})
+	if !rangeReadsElement(s) {
+		if !constantArrayLen(fb.l.pkg.Info, s.X) {
+			if _, err := fb.evalExpr(s.X); err != nil {
+				return err
+			}
+		}
+		return fb.lowerRangeLoop(s, idxTy, boolTy, limLocal, nil)
+	}
+	av, err := fb.evalExpr(s.X)
+	if err != nil {
+		return err
+	}
+	arrLocal := fb.tempLocal(fb.operandType(av))
+	fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: arrLocal, Src: av})
+	elemTy, err := fb.l.types.lower(t.Elem())
+	if err != nil {
+		return fmt.Errorf("%s: %w", fb.l.pos(s.X), err)
+	}
+	return fb.lowerRangeLoop(s, idxTy, boolTy, limLocal, func(idx ir.Operand) ir.Operand {
+		return fb.load(s.X, elemTy, ir.Index{Base: arrLocal, Index: idx})
+	})
+}
+
+func (fb *funcBuilder) lowerRangeInt(s *ast.RangeStmt, t *types.Basic) error {
+	if t.Info()&types.IsInteger == 0 {
+		return fmt.Errorf("%s: unsupported range over %s", fb.l.pos(s), t)
+	}
+	nv, err := fb.evalExpr(s.X)
+	if err != nil {
+		return err
+	}
+	keyTy := fb.operandType(nv)
+	limLocal := fb.tempLocal(keyTy)
+	fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: limLocal, Src: nv})
+	return fb.lowerRangeLoop(s, keyTy, fb.l.types.boolType(), limLocal, nil)
 }
 
 func (fb *funcBuilder) lowerRangeLoop(
@@ -618,9 +645,9 @@ func (fb *funcBuilder) switchCases(block *ast.BlockStmt, testCase func(ast.Expr)
 		c := stmt.(*ast.CaseClause)
 		if c.List == nil {
 			fallback = c
-		} else {
-			cases = append(cases, c)
+			continue
 		}
+		cases = append(cases, c)
 	}
 	var chain func(int) error
 	chain = func(i int) error {

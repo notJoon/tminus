@@ -1,4 +1,4 @@
-package call_closure
+package callclosure
 
 import (
 	"fmt"
@@ -26,7 +26,7 @@ type PathStep struct {
 
 // resolvePath parses and validates a spec observe/set_field path against decls,
 // marking any accessed struct fields in fields.
-func resolvePath(pkg *frontend.TypedPackage, decls map[string]types.Type, fields FieldUses, path string) (ResolvedPath, error) {
+func resolvePath(pkg *frontend.Package, decls map[string]types.Type, fields FieldUses, path string) (ResolvedPath, error) {
 	var p ResolvedPath
 	expr, err := parser.ParseExpr(path)
 	if err != nil {
@@ -80,7 +80,7 @@ func resolvePath(pkg *frontend.TypedPackage, decls map[string]types.Type, fields
 }
 
 // constantIndex evaluates a constant integer index expression in pkg's scope.
-func constantIndex(pkg *frontend.TypedPackage, e ast.Expr) (int64, bool) {
+func constantIndex(pkg *frontend.Package, e ast.Expr) (int64, bool) {
 	info := types.Info{Types: make(map[ast.Expr]types.TypeAndValue)}
 	if err := types.CheckExpr(pkg.Fset, pkg.Pkg, token.NoPos, e, &info); err != nil {
 		return 0, false

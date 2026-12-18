@@ -5,8 +5,8 @@ import (
 	"go/ast"
 	"go/types"
 
-	"github.com/notJoon/tminus/internal/call_closure"
-	"github.com/notJoon/tminus/internal/eval_order"
+	"github.com/notJoon/tminus/internal/callclosure"
+	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 )
 
@@ -45,7 +45,7 @@ func (fb *funcBuilder) evalMutexReceiver(c *ast.CallExpr, sel *ast.SelectorExpr)
 	if selection == nil || selection.Kind() != types.MethodVal {
 		return nil, fmt.Errorf("%s: unsupported mutex method expression", fb.l.pos(c))
 	}
-	if addr, _ := eval_order.RecvMode(fb.l.pkg.Info, sel); addr && len(selection.Index()) == 1 {
+	if addr, _ := frontend.RecvMode(fb.l.pkg.Info, sel); addr && len(selection.Index()) == 1 {
 		p, err := fb.place(sel.X)
 		if err != nil {
 			return nil, err
@@ -59,7 +59,7 @@ func (fb *funcBuilder) evalMutexReceiver(c *ast.CallExpr, sel *ast.SelectorExpr)
 
 func (fb *funcBuilder) callee(c *ast.CallExpr) (*types.Func, *ast.SelectorExpr) {
 	info := fb.l.pkg.Info
-	f, sel := eval_order.CalleeFunc(info, c.Fun)
+	f, sel := frontend.CalleeFunc(info, c.Fun)
 	if f != nil && f.Type().(*types.Signature).TypeParams().Len() > 0 {
 		if target := fb.l.sel.Target(info.TypeOf(c.Fun)); target != nil {
 			f = target
@@ -73,11 +73,11 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	if info.Types[c.Fun].IsType() {
 		return fb.lowerConversion(c)
 	}
-	if builtin := eval_order.BuiltinName(info, c.Fun); builtin != "" {
+	if builtin := frontend.BuiltinName(info, c.Fun); builtin != "" {
 		return fb.lowerBuiltin(c, builtin)
 	}
 	f, sel := fb.callee(c)
-	if call_closure.ErrorConstructor(f) {
+	if callclosure.ErrorConstructor(f) {
 		return fb.lowerError(c, f)
 	}
 	if isSyncMutexOp(f) {
@@ -172,7 +172,7 @@ func (fb *funcBuilder) lowerBuiltin(c *ast.CallExpr, builtin string) ([]ir.Opera
 		return []ir.Operand{fb.load(c, ty, best)}, nil
 	case "len", "cap":
 		argTy := info.TypeOf(c.Args[0])
-		if _, ok := argTy.Underlying().(*types.Slice); !ok && !(builtin == "len" && call_closure.IsString(argTy)) {
+		if _, ok := argTy.Underlying().(*types.Slice); !ok && !(builtin == "len" && callclosure.IsString(argTy)) {
 			return nil, fmt.Errorf("%s: unsupported nonconstant %s of %s", fb.l.pos(c), builtin, argTy)
 		}
 		value, err := fb.evalExpr(c.Args[0])
@@ -190,7 +190,7 @@ func (fb *funcBuilder) lowerBuiltin(c *ast.CallExpr, builtin string) ([]ir.Opera
 		}
 		return []ir.Operand{fb.emitEval(c, ir.Op(builtin), ty, value)}, nil
 	case "panic":
-		operands, err := call_closure.PanicOperands(fb.l.pkg, c.Args[0])
+		operands, err := callclosure.PanicOperands(fb.l.pkg, c.Args[0])
 		if err != nil {
 			return nil, err
 		}
@@ -250,10 +250,10 @@ func (fb *funcBuilder) callTarget(c *ast.CallExpr, f *types.Func, sel *ast.Selec
 	case !deferred && f.Pkg() != nil && f.Pkg().Path() == "math/bits":
 		callee = ir.Callee{Kind: ir.CalleeIntrinsic, Name: "bits." + f.Name()}
 		if _, ok := ir.BitsSignature(callee.Name); !ok {
-			callee = ir.Callee{Kind: ir.CalleeExtern, Name: call_closure.CallName(fb.l.pkg, f)}
+			callee = ir.Callee{Kind: ir.CalleeExtern, Name: callclosure.CallName(fb.l.pkg, f)}
 		}
 	case external:
-		callee = ir.Callee{Kind: ir.CalleeExtern, Name: call_closure.CallName(fb.l.pkg, f)}
+		callee = ir.Callee{Kind: ir.CalleeExtern, Name: callclosure.CallName(fb.l.pkg, f)}
 	case deferred:
 		return ir.Callee{}, fmt.Errorf("%s: unsupported deferred call to %s", fb.l.pos(c), f.FullName())
 	default:
@@ -370,7 +370,7 @@ func (fb *funcBuilder) evalReceiver(c *ast.CallExpr, recvSel *ast.SelectorExpr, 
 		}
 		return fb.adaptReceiver(c, base, t, want)
 	}
-	addr, deref := eval_order.RecvMode(fb.l.pkg.Info, recvSel)
+	addr, deref := frontend.RecvMode(fb.l.pkg.Info, recvSel)
 	if addr {
 		return fb.address(recv, ty)
 	}

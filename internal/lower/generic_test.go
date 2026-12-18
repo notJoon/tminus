@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/notJoon/tminus/internal/call_closure"
+	"github.com/notJoon/tminus/internal/callclosure"
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 	"github.com/notJoon/tminus/internal/ircheck"
@@ -32,7 +32,7 @@ func Run(x int) int { return table[x] + read(x) + id(x) }`
 		t.Fatal(err)
 	}
 	root := pkg.Pkg.Scope().Lookup("Run").(*types.Func)
-	sel, err := call_closure.BuildRoot(pkg, &spec.Suite{Specs: []spec.Case{{ID: "Run"}}}, root, ModeFunction)
+	sel, err := callclosure.Build(pkg, &spec.Suite{Specs: []spec.Case{{ID: "Run"}}}, root, ModeFunction)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,11 +81,11 @@ func Run() int { return first() + second() }
 	run := pkg.Pkg.Scope().Lookup("Run").(*types.Func)
 	var baseline []byte
 	for range 8 {
-		prog, err := LowerFunc(pkg, run, ModeFunction)
+		prog, err := Func(pkg, run, ModeFunction)
 		if err != nil {
 			t.Fatal(err)
 		}
-		checked, err := ircheck.Check(prog)
+		checked, err := ircheck.Validate(prog)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -125,11 +125,11 @@ func CallErrorMethod() string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prog, err := LowerFunc(pkg, pkg.Pkg.Scope().Lookup("MakeErr").(*types.Func), ModeFunction)
+	prog, err := Func(pkg, pkg.Pkg.Scope().Lookup("MakeErr").(*types.Func), ModeFunction)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ircheck.Check(prog); err != nil {
+	if _, err := ircheck.Validate(prog); err != nil {
 		t.Fatal(err)
 	}
 	var foundOpenError bool
@@ -146,7 +146,7 @@ func CallErrorMethod() string {
 	}
 
 	callErr := pkg.Pkg.Scope().Lookup("CallErrorMethod").(*types.Func)
-	if _, err := LowerFunc(pkg, callErr, ModeFunction); err == nil || !strings.Contains(err.Error(), "sample.go:11:") || !strings.Contains(err.Error(), "opaque errors do not model Error") {
+	if _, err := Func(pkg, callErr, ModeFunction); err == nil || !strings.Contains(err.Error(), "sample.go:11:") || !strings.Contains(err.Error(), "opaque errors do not model Error") {
 		t.Fatalf("expected positioned opaque Error() rejection, got %v", err)
 	}
 }
@@ -206,7 +206,7 @@ func LocalInterfaceUpdateOrder(x int) int {
 		{"LocalInterfaceUpdateOrder", "unsupported compound assignment evaluation order"},
 	} {
 		fn := pkg.Pkg.Scope().Lookup(tc.fn).(*types.Func)
-		if _, err := LowerFunc(pkg, fn, ModeFunction); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if _, err := Func(pkg, fn, ModeFunction); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("%s: expected %q, got %v", tc.fn, tc.want, err)
 		}
 	}
@@ -230,7 +230,7 @@ func Run() int { return B }`
 		t.Fatal(err)
 	}
 	root := pkg.Pkg.Scope().Lookup("Run").(*types.Func)
-	sel, err := call_closure.BuildRoot(pkg, &spec.Suite{Specs: []spec.Case{{ID: "Run"}}}, root, ModeFunction)
+	sel, err := callclosure.Build(pkg, &spec.Suite{Specs: []spec.Case{{ID: "Run"}}}, root, ModeFunction)
 	if err != nil {
 		t.Fatal(err)
 	}

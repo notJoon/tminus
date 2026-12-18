@@ -135,80 +135,45 @@ func parseSMTStructure(raw string, allowTopDefine bool, predicate *Predicate) er
 			}
 			i++
 		case '"':
-			start := i
 			if depth == 0 {
 				topCount++
 			}
 			expectDepth = -1
-			i++
-			closed := false
-			for i < n {
-				if raw[i] == '"' {
-					if i+1 < n && raw[i+1] == '"' {
-						i += 2
-						continue
-					}
-					i++
-					closed = true
-					break
-				}
-				i++
-			}
-			if !closed {
-				return fmt.Errorf("unterminated string literal in SMT expression: %q", raw)
+			next, lit, err := scanSMTString(raw, i)
+			if err != nil {
+				return err
 			}
 			if predicate != nil {
-				value := strings.ReplaceAll(raw[start+1:i-1], `""`, `"`)
-				predicate.Literals = append(predicate.Literals, LiteralSpan{start, i, value})
+				predicate.Literals = append(predicate.Literals, lit)
 			}
+			i = next
 		case '|':
 			if depth == 0 {
 				topCount++
 			}
-			start := i + 1
-			i++
-			closed := false
-			for i < n {
-				if raw[i] == '\\' {
-					return fmt.Errorf("backslash in quoted symbol in SMT expression: %q", raw)
-				}
-				if raw[i] == '|' {
-					sym := raw[start:i]
-					if predicate != nil {
-						predicate.Symbols[sym] = true
-					}
-					if err := checkHead(strings.ToLower(sym)); err != nil {
-						return err
-					}
-					i++
-					closed = true
-					break
-				}
-				i++
+			next, sym, err := scanSMTQuotedSymbol(raw, i)
+			if err != nil {
+				return err
 			}
-			if !closed {
-				return fmt.Errorf("unterminated quoted symbol in SMT expression: %q", raw)
-			}
-		default:
-			if depth == 0 {
-				topCount++
-			}
-			start := i
-			for i < n {
-				c := raw[i]
-				r, width := utf8.DecodeRuneInString(raw[i:])
-				if unicode.IsSpace(r) || c == '(' || c == ')' || c == ';' || c == '"' || c == '|' {
-					break
-				}
-				i += width
-			}
-			sym := raw[start:i]
 			if predicate != nil {
 				predicate.Symbols[sym] = true
 			}
 			if err := checkHead(strings.ToLower(sym)); err != nil {
 				return err
 			}
+			i = next
+		default:
+			if depth == 0 {
+				topCount++
+			}
+			next, sym := scanSMTSymbol(raw, i)
+			if predicate != nil {
+				predicate.Symbols[sym] = true
+			}
+			if err := checkHead(strings.ToLower(sym)); err != nil {
+				return err
+			}
+			i = next
 		}
 	}
 
@@ -222,6 +187,49 @@ func parseSMTStructure(raw string, allowTopDefine bool, predicate *Predicate) er
 		return fmt.Errorf("smt_defs entry must be a single (define-fun ...) or (define-sort ...), got %q", raw)
 	}
 	return nil
+}
+
+func scanSMTString(raw string, start int) (int, LiteralSpan, error) {
+	i := start + 1
+	for i < len(raw) {
+		if raw[i] != '"' {
+			i++
+			continue
+		}
+		if i+1 < len(raw) && raw[i+1] == '"' {
+			i += 2
+			continue
+		}
+		end := i + 1
+		value := strings.ReplaceAll(raw[start+1:i], `""`, `"`)
+		return end, LiteralSpan{Start: start, End: end, Value: value}, nil
+	}
+	return 0, LiteralSpan{}, fmt.Errorf("unterminated string literal in SMT expression: %q", raw)
+}
+
+func scanSMTQuotedSymbol(raw string, start int) (int, string, error) {
+	for i := start + 1; i < len(raw); i++ {
+		if raw[i] == '\\' {
+			return 0, "", fmt.Errorf("backslash in quoted symbol in SMT expression: %q", raw)
+		}
+		if raw[i] == '|' {
+			return i + 1, raw[start+1 : i], nil
+		}
+	}
+	return 0, "", fmt.Errorf("unterminated quoted symbol in SMT expression: %q", raw)
+}
+
+func scanSMTSymbol(raw string, start int) (int, string) {
+	i := start
+	for i < len(raw) {
+		c := raw[i]
+		r, width := utf8.DecodeRuneInString(raw[i:])
+		if unicode.IsSpace(r) || c == '(' || c == ')' || c == ';' || c == '"' || c == '|' {
+			break
+		}
+		i += width
+	}
+	return i, raw[start:i]
 }
 
 // Validate checks every case and SMT predicate in s, returning a normalized copy
@@ -277,23 +285,58 @@ func validateCase(c *Case) error {
 		cache = make(map[string]*Predicate)
 	}
 	c.predicates = cache
-	predicate := func(text string) error {
+	checkPred := func(text string) error {
 		p, err := c.Predicate(text)
-		if err == nil {
-			cache[text] = p
+		if err != nil {
+			return err
 		}
-		return err
+		cache[text] = p
+		return nil
 	}
+
 	if c.RecursionDepth != nil && *c.RecursionDepth < 0 {
 		return fmt.Errorf("spec %s: negative recursion_depth", c.ID)
 	}
+	if err := normalizeCaseExpect(c); err != nil {
+		return err
+	}
+	if !c.Outcome.Valid() {
+		return fmt.Errorf("spec %s: invalid outcome %q", c.ID, c.Outcome)
+	}
 	for name, exprs := range c.Contracts {
 		for i, e := range exprs {
-			if err := predicate(e); err != nil {
+			if err := checkPred(e); err != nil {
 				return fmt.Errorf("spec %s contracts[%s][%d]: %w", c.ID, name, i, err)
 			}
 		}
 	}
+	for i, def := range c.SMTDefs {
+		if err := validateSMTDef(def); err != nil {
+			return fmt.Errorf("spec %s smt_defs[%d]: %w", c.ID, i, err)
+		}
+	}
+
+	seenDecls, err := validateCaseDecls(c.ID, c.Decls)
+	if err != nil {
+		return err
+	}
+	for i, pre := range c.Preconditions {
+		if err := checkPred(pre); err != nil {
+			return fmt.Errorf("spec %s preconditions[%d]: %w", c.ID, i, err)
+		}
+	}
+	if err := validateCaseSteps(c.ID, c.Steps, seenDecls); err != nil {
+		return err
+	}
+	for i, post := range c.Postconditions {
+		if err := checkPred(post); err != nil {
+			return fmt.Errorf("spec %s postconditions[%d]: %w", c.ID, i, err)
+		}
+	}
+	return nil
+}
+
+func normalizeCaseExpect(c *Case) error {
 	expect := ir.Expect(strings.ToLower(strings.TrimSpace(string(c.Expect))))
 	if expect == "" {
 		expect = ir.ExpectUnsat
@@ -302,40 +345,35 @@ func validateCase(c *Case) error {
 		return fmt.Errorf("spec %s: invalid expect %q", c.ID, c.Expect)
 	}
 	c.Expect = expect
-	if !c.Outcome.Valid() {
-		return fmt.Errorf("spec %s: invalid outcome %q", c.ID, c.Outcome)
-	}
-	for i, def := range c.SMTDefs {
-		if err := validateSMTDef(def); err != nil {
-			return fmt.Errorf("spec %s smt_defs[%d]: %w", c.ID, i, err)
-		}
-	}
-	seenDecls := make(map[string]bool, len(c.Decls))
-	for i, d := range c.Decls {
+	return nil
+}
+
+func validateCaseDecls(id string, decls []Decl) (map[string]bool, error) {
+	seen := make(map[string]bool, len(decls))
+	for i, d := range decls {
 		if err := validateSMTIdent(d.Name); err != nil {
-			return fmt.Errorf("spec %s decls[%d].name: %w", c.ID, i, err)
+			return nil, fmt.Errorf("spec %s decls[%d].name: %w", id, i, err)
 		}
-		if seenDecls[d.Name] {
-			return fmt.Errorf("spec %s decls[%d].name: duplicate decl %q", c.ID, i, d.Name)
+		if seen[d.Name] {
+			return nil, fmt.Errorf("spec %s decls[%d].name: duplicate decl %q", id, i, d.Name)
 		}
-		seenDecls[d.Name] = true
+		seen[d.Name] = true
 	}
-	for i, pre := range c.Preconditions {
-		if err := predicate(pre); err != nil {
-			return fmt.Errorf("spec %s preconditions[%d]: %w", c.ID, i, err)
-		}
-	}
+	return seen, nil
+}
+
+func validateCaseSteps(id string, steps []Step, seenDecls map[string]bool) error {
 	labels := map[string]bool{"pre": true, "post": true}
-	for i, st := range c.Steps {
+	for i, st := range steps {
 		switch {
 		case st.SetField != "" && st.FieldValue == "":
-			return fmt.Errorf("spec %s steps[%d]: set_field requires field_value", c.ID, i)
+			return fmt.Errorf("spec %s steps[%d]: set_field requires field_value", id, i)
 		case st.FieldValue != "" && st.SetField == "":
-			return fmt.Errorf("spec %s steps[%d]: field_value requires set_field", c.ID, i)
+			return fmt.Errorf("spec %s steps[%d]: field_value requires set_field", id, i)
 		case st.SetField != "" && (st.Call != "" || st.Receiver != "" || len(st.Args)+len(st.Returns) > 0):
-			return fmt.Errorf("spec %s steps[%d]: set_field cannot include call operands", c.ID, i)
+			return fmt.Errorf("spec %s steps[%d]: set_field cannot include call operands", id, i)
 		case st.Call == "" && st.SetField == "":
-			return fmt.Errorf("spec %s steps[%d]: missing call target", c.ID, i)
+			return fmt.Errorf("spec %s steps[%d]: missing call target", id, i)
 		}
 		if st.Snapshot != "" {
 			if err := validateSMTIdent(st.Snapshot); err != nil {
@@ -347,28 +385,25 @@ func validateCase(c *Case) error {
 			labels[st.Snapshot] = true
 		}
 		for j, r := range st.Returns {
-			if r != "" && r != "_" {
-				if err := validateSMTIdent(r); err != nil {
-					return fmt.Errorf("spec %s steps[%d].returns[%d]: %w", c.ID, i, j, err)
-				}
+			if r == "" || r == "_" {
+				continue
+			}
+			if err := validateSMTIdent(r); err != nil {
+				return fmt.Errorf("spec %s steps[%d].returns[%d]: %w", id, i, j, err)
 			}
 		}
 		if st.FieldValue != "" {
 			if err := validateStepValue(st.FieldValue); err != nil {
-				return fmt.Errorf("spec %s steps[%d].field_value: %w", c.ID, i, err)
+				return fmt.Errorf("spec %s steps[%d].field_value: %w", id, i, err)
 			}
 		}
 		for j, arg := range st.Args {
-			if !seenDecls[arg] {
-				if err := validateStepValue(arg); err != nil {
-					return fmt.Errorf("spec %s steps[%d].args[%d]: %w", c.ID, i, j, err)
-				}
+			if seenDecls[arg] {
+				continue
 			}
-		}
-	}
-	for i, post := range c.Postconditions {
-		if err := predicate(post); err != nil {
-			return fmt.Errorf("spec %s postconditions[%d]: %w", c.ID, i, err)
+			if err := validateStepValue(arg); err != nil {
+				return fmt.Errorf("spec %s steps[%d].args[%d]: %w", id, i, j, err)
+			}
 		}
 	}
 	return nil

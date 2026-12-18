@@ -23,7 +23,7 @@ func scanPackage(dir, only string, out io.Writer) error {
 		if only != "" && name != only {
 			continue
 		}
-		prog, err := lower.LowerFunc(pkg, f, lower.ModeScan)
+		prog, err := lower.Func(pkg, f, lower.ModeScan)
 		if err := writeProgramRow(enc, name, prog, err); err != nil {
 			return err
 		}
@@ -38,11 +38,11 @@ func scanPackage(dir, only string, out io.Writer) error {
 func writeProgramRow(enc *json.Encoder, name string, prog *ir.Program, err error) error {
 	row := struct {
 		ID      string                  `json:"id"`
-		Program *ircheck.CheckedProgram `json:"program,omitempty"`
+		Program *ircheck.Program `json:"program,omitempty"`
 		Error   string                  `json:"error,omitempty"`
 	}{ID: name}
 	if err == nil {
-		row.Program, err = ircheck.Check(prog)
+		row.Program, err = ircheck.Validate(prog)
 	}
 	if err != nil {
 		row.Error = err.Error()

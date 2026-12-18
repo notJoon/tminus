@@ -1,4 +1,4 @@
-package call_closure
+package callclosure
 
 import (
 	"fmt"
@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/notJoon/tminus/internal/eval_order"
 	"github.com/notJoon/tminus/internal/frontend"
 )
 
@@ -122,7 +121,7 @@ func isPanicFormatCall(f *types.Func) bool {
 
 // PanicOperands collects the sub-expressions evaluated by a panic payload in evaluation order.
 // Selection and lowering must visit the same operands in the same order.
-func PanicOperands(pkg *frontend.TypedPackage, expr ast.Expr) ([]ast.Expr, error) {
+func PanicOperands(pkg *frontend.Package, expr ast.Expr) ([]ast.Expr, error) {
 	info := pkg.Info
 	var operands []ast.Expr
 	var collect func(ast.Expr) error
@@ -140,7 +139,7 @@ func PanicOperands(pkg *frontend.TypedPackage, expr ast.Expr) ([]ast.Expr, error
 			if info.Types[e.Fun].IsType() && len(e.Args) == 1 && IsString(info.TypeOf(e)) {
 				return collect(e.Args[0])
 			}
-			f, _ := eval_order.CalleeFunc(info, e.Fun)
+			f, _ := frontend.CalleeFunc(info, e.Fun)
 			if isPanicFormatCall(f) {
 				for _, arg := range e.Args {
 					if f.Pkg().Path() == "fmt" && !safeFormatArg(info.TypeOf(arg)) {

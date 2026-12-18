@@ -1,6 +1,6 @@
-// Package eval_order performs intra-function Go evaluation-order and memory
+// Package evalorder performs intra-function Go evaluation-order and memory
 // write interference analysis on type-checked function bodies.
-package eval_order
+package evalorder
 
 import (
 	"fmt"
@@ -28,21 +28,26 @@ type Effects struct {
 // tracking local address captures, expression read/call effects, and potential
 // memory writes across source functions, copy, and interface dispatchers.
 type Analyzer struct {
-	pkg       *frontend.TypedPackage
+	pkg       *frontend.Package
 	worlds    WorldLookup
 	addressed map[types.Object]bool
 	cache     map[ast.Expr]Effects
 }
 
 // New constructs an Analyzer for body, scanning address captures upfront.
-func New(pkg *frontend.TypedPackage, worlds WorldLookup, body *ast.BlockStmt) *Analyzer {
+func New(pkg *frontend.Package, worlds WorldLookup, body *ast.BlockStmt) *Analyzer {
 	a := &Analyzer{
 		pkg:       pkg,
 		worlds:    worlds,
 		addressed: make(map[types.Object]bool),
 		cache:     make(map[ast.Expr]Effects),
 	}
-	info := pkg.Info
+	a.scanAddressed(body)
+	return a
+}
+
+func (a *Analyzer) scanAddressed(body *ast.BlockStmt) {
+	info := a.pkg.Info
 	ast.Inspect(body, func(n ast.Node) bool {
 		var e ast.Expr
 		switch x := n.(type) {
@@ -51,7 +56,7 @@ func New(pkg *frontend.TypedPackage, worlds WorldLookup, body *ast.BlockStmt) *A
 				e = x.X
 			}
 		case *ast.SelectorExpr:
-			if addr, _ := RecvMode(info, x); addr {
+			if addr, _ := frontend.RecvMode(info, x); addr {
 				e = x.X
 			}
 		case *ast.SliceExpr:
@@ -59,68 +64,21 @@ func New(pkg *frontend.TypedPackage, worlds WorldLookup, body *ast.BlockStmt) *A
 				e = x.X
 			}
 		}
-		if e != nil {
-			for {
-				sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
-				if !ok {
-					break
-				}
-				e = sel.X
+		if e == nil {
+			return true
+		}
+		for {
+			sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
+			if !ok {
+				break
 			}
-			if id, ok := ast.Unparen(e).(*ast.Ident); ok {
-				a.addressed[info.Uses[id]] = true
-			}
+			e = sel.X
+		}
+		if id, ok := ast.Unparen(e).(*ast.Ident); ok {
+			a.addressed[info.Uses[id]] = true
 		}
 		return true
 	})
-	return a
-}
-
-// RecvMode reports whether a method call on sel takes the address of its
-// receiver (pointer method on a value) or dereferences it (value method on a pointer).
-func RecvMode(info *types.Info, sel *ast.SelectorExpr) (addr, deref bool) {
-	s := info.Selections[sel]
-	if s == nil || s.Kind() != types.MethodVal {
-		return false, false
-	}
-	_, want := s.Obj().Type().(*types.Signature).Recv().Type().Underlying().(*types.Pointer)
-	base := s.Recv()
-	for _, i := range s.Index()[:len(s.Index())-1] {
-		if ptr, ok := base.Underlying().(*types.Pointer); ok {
-			base = ptr.Elem()
-		}
-		base = base.Underlying().(*types.Struct).Field(i).Type()
-	}
-	_, got := base.Underlying().(*types.Pointer)
-	return want && !got, got && !want
-}
-
-// BuiltinName returns the Go builtin name if fun refers to a predeclared builtin.
-func BuiltinName(info *types.Info, fun ast.Expr) string {
-	if id, ok := ast.Unparen(fun).(*ast.Ident); ok {
-		if b, ok := info.Uses[id].(*types.Builtin); ok {
-			return b.Name()
-		}
-	}
-	return ""
-}
-
-// CalleeFunc resolves a static function or method expression, unwrapping generic instantiation indices.
-func CalleeFunc(info *types.Info, fun ast.Expr) (*types.Func, *ast.SelectorExpr) {
-	switch x := ast.Unparen(fun).(type) {
-	case *ast.IndexExpr:
-		return CalleeFunc(info, x.X)
-	case *ast.IndexListExpr:
-		return CalleeFunc(info, x.X)
-	case *ast.Ident:
-		f, _ := info.Uses[x].(*types.Func)
-		return f, nil
-	case *ast.SelectorExpr:
-		f, _ := info.Uses[x.Sel].(*types.Func)
-		return f, x
-	default:
-		return nil, nil
-	}
 }
 
 func (a *Analyzer) pos(n ast.Node) token.Position {
@@ -162,17 +120,19 @@ func (a *Analyzer) Effects(e ast.Expr) Effects {
 				fx.Read = true
 			}
 		case *ast.SelectorExpr:
-			if sel := info.Selections[x]; sel != nil {
-				if sel.Kind() == types.MethodVal {
-					addr, deref := RecvMode(info, x)
-					if _, local := ast.Unparen(x.X).(*ast.Ident); local && addr && !sel.Indirect() {
-						return false
-					}
-					fx.Read = fx.Read || deref || len(sel.Index()) > 1 && sel.Indirect()
-				} else {
-					fx.Read = fx.Read || sel.Indirect()
-				}
+			sel := info.Selections[x]
+			if sel == nil {
+				return true
 			}
+			if sel.Kind() != types.MethodVal {
+				fx.Read = fx.Read || sel.Indirect()
+				return true
+			}
+			addr, deref := frontend.RecvMode(info, x)
+			if _, local := ast.Unparen(x.X).(*ast.Ident); local && addr && !sel.Indirect() {
+				return false
+			}
+			fx.Read = fx.Read || deref || len(sel.Index()) > 1 && sel.Indirect()
 		}
 		return true
 	})
@@ -217,7 +177,7 @@ func (a *Analyzer) CheckUpdate(n ast.Node, lhs, rhs ast.Expr) error {
 func (a *Analyzer) CheckReceiver(recvSel *ast.SelectorExpr, args []ast.Expr) error {
 	recv := recvSel.X
 	sel := a.pkg.Info.Selections[recvSel]
-	addr, deref := RecvMode(a.pkg.Info, recvSel)
+	addr, deref := frontend.RecvMode(a.pkg.Info, recvSel)
 	if (sel.Indirect() && len(sel.Index()) > 1 || !addr && (deref || a.Effects(recv).Read)) &&
 		slices.ContainsFunc(args, func(arg ast.Expr) bool { return a.Effects(arg).Calls > 0 }) {
 		return fmt.Errorf("%s: unsupported receiver evaluation order", a.pos(recv))
@@ -271,10 +231,10 @@ func (a *Analyzer) CheckAssign(targets, rhs []ast.Expr) error {
 
 func (a *Analyzer) isStatefulCall(c *ast.CallExpr) bool {
 	info := a.pkg.Info
-	if BuiltinName(info, c.Fun) == "copy" {
+	if frontend.BuiltinName(info, c.Fun) == "copy" {
 		return true
 	}
-	f, sel := CalleeFunc(info, c.Fun)
+	f, sel := frontend.CalleeFunc(info, c.Fun)
 	if sel != nil && info.Selections[sel] != nil && types.IsInterface(info.TypeOf(sel.X)) {
 		return true
 	}
@@ -325,46 +285,55 @@ func (a *Analyzer) callMayWrite(e ast.Expr, local types.Object) bool {
 	if a.Effects(e).Calls == 0 {
 		return false
 	}
-	info := a.pkg.Info
-	reaches := func(arg ast.Expr, ty types.Type, implicitAddr bool) bool {
-		if u, ok := ast.Unparen(arg).(*ast.UnaryExpr); ok && u.Op == token.AND {
-			arg, implicitAddr = u.X, true
-		}
-		if implicitAddr {
-			if id, ok := ast.Unparen(arg).(*ast.Ident); ok && local != nil {
-				obj := info.Uses[id]
-				return obj == local || a.typeCanReach(obj.Type(), local, map[types.Type]bool{})
-			}
-		}
-		return a.typeCanReach(ty, local, map[types.Type]bool{})
-	}
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
 		c, ok := n.(*ast.CallExpr)
 		if found || !ok {
 			return !found
 		}
-		if info.Types[c.Fun].IsType() {
-			return true
-		}
-		if BuiltinName(info, c.Fun) == "copy" && len(c.Args) > 0 {
-			found = reaches(c.Args[0], info.TypeOf(c.Args[0]), false)
-			return !found
-		}
-		if _, sel := CalleeFunc(info, c.Fun); sel != nil {
-			if s := info.Selections[sel]; s != nil && s.Kind() == types.MethodVal {
-				addr, _ := RecvMode(info, sel)
-				recvTy := s.Obj().Type().(*types.Signature).Recv().Type()
-				if types.IsInterface(s.Recv()) {
-					recvTy = s.Recv()
-				}
-				found = reaches(sel.X, recvTy, addr)
-			}
-		}
-		for _, arg := range c.Args {
-			found = found || reaches(arg, info.TypeOf(arg), false)
-		}
+		found = a.callExprMayWrite(c, local)
 		return !found
 	})
 	return found
+}
+
+func (a *Analyzer) callExprMayWrite(c *ast.CallExpr, local types.Object) bool {
+	info := a.pkg.Info
+	if info.Types[c.Fun].IsType() {
+		return false
+	}
+	if frontend.BuiltinName(info, c.Fun) == "copy" && len(c.Args) > 0 {
+		return a.argReaches(c.Args[0], info.TypeOf(c.Args[0]), false, local)
+	}
+	if _, sel := frontend.CalleeFunc(info, c.Fun); sel != nil {
+		if s := info.Selections[sel]; s != nil && s.Kind() == types.MethodVal {
+			addr, _ := frontend.RecvMode(info, sel)
+			recvTy := s.Obj().Type().(*types.Signature).Recv().Type()
+			if types.IsInterface(s.Recv()) {
+				recvTy = s.Recv()
+			}
+			if a.argReaches(sel.X, recvTy, addr, local) {
+				return true
+			}
+		}
+	}
+	for _, arg := range c.Args {
+		if a.argReaches(arg, info.TypeOf(arg), false, local) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Analyzer) argReaches(arg ast.Expr, ty types.Type, implicitAddr bool, local types.Object) bool {
+	if u, ok := ast.Unparen(arg).(*ast.UnaryExpr); ok && u.Op == token.AND {
+		arg, implicitAddr = u.X, true
+	}
+	if implicitAddr {
+		if id, ok := ast.Unparen(arg).(*ast.Ident); ok && local != nil {
+			obj := a.pkg.Info.Uses[id]
+			return obj == local || a.typeCanReach(obj.Type(), local, map[types.Type]bool{})
+		}
+	}
+	return a.typeCanReach(ty, local, map[types.Type]bool{})
 }

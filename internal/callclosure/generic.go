@@ -1,4 +1,4 @@
-package call_closure
+package callclosure
 
 import (
 	"fmt"
@@ -32,6 +32,28 @@ outer:
 	if decl.Body == nil {
 		return nil, fmt.Errorf("%s: generic function %s has no body", s.pkg.Fset.PositionFor(callPos, false), f)
 	}
+	scopePkg, names := s.buildSpecializationScope(f, args)
+	ctx := *s.pkg
+	// The body is shared by every instantiation, so each needs its own Info.
+	ctx.Info = frontend.NewTypeInfo()
+	sig := *decl.Type
+	sig.TypeParams = nil
+	lit := &ast.FuncLit{Type: &sig, Body: decl.Body}
+	if err := types.CheckExpr(ctx.Fset, scopePkg, token.NoPos, lit, ctx.Info); err != nil {
+		return nil, fmt.Errorf("instantiate %s: %w", f.Name(), err)
+	}
+	name := f.Name() + "[" + strings.Join(names, ",") + "]"
+	concrete := types.NewFunc(f.Pos(), f.Pkg(), name, ctx.Info.TypeOf(lit).(*types.Signature))
+	ctx.Info.Defs[decl.Name] = concrete
+	copyDecl := *decl
+	copyDecl.Type = &sig
+	s.sel.nodes[concrete] = &copyDecl
+	s.sel.contexts[concrete] = &ctx
+	s.instances[f] = append(s.instances[f], specialization{args, concrete})
+	return concrete, nil
+}
+
+func (s *selector) buildSpecializationScope(f *types.Func, args *types.TypeList) (*types.Package, []string) {
 	scopePkg := types.NewPackage(f.Pkg().Path(), f.Pkg().Name())
 	scope := scopePkg.Scope()
 	names := make([]string, args.Len())
@@ -57,24 +79,7 @@ outer:
 	for _, name := range f.Pkg().Scope().Names() {
 		scope.Insert(f.Pkg().Scope().Lookup(name))
 	}
-	ctx := *s.pkg
-	// The body is shared by every instantiation, so each needs its own Info.
-	ctx.Info = frontend.NewTypeInfo()
-	sig := *decl.Type
-	sig.TypeParams = nil
-	lit := &ast.FuncLit{Type: &sig, Body: decl.Body}
-	if err := types.CheckExpr(ctx.Fset, scopePkg, token.NoPos, lit, ctx.Info); err != nil {
-		return nil, fmt.Errorf("instantiate %s: %w", f.Name(), err)
-	}
-	name := f.Name() + "[" + strings.Join(names, ",") + "]"
-	concrete := types.NewFunc(f.Pos(), f.Pkg(), name, ctx.Info.TypeOf(lit).(*types.Signature))
-	ctx.Info.Defs[decl.Name] = concrete
-	copyDecl := *decl
-	copyDecl.Type = &sig
-	s.sel.nodes[concrete] = &copyDecl
-	s.sel.contexts[concrete] = &ctx
-	s.instances[f] = append(s.instances[f], specialization{args, concrete})
-	return concrete, nil
+	return scopePkg, names
 }
 
 func copyTableInfo(dst, src *types.Info, lit *ast.CompositeLit) {

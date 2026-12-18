@@ -1,7 +1,7 @@
-// Package call_closure computes the immutable reachability, generic
+// Package callclosure computes the immutable reachability, generic
 // specialization, struct field projection, constant-table, opaque-error, and
 // interface-world facts required before IR emission.
-package call_closure
+package callclosure
 
 import (
 	"fmt"

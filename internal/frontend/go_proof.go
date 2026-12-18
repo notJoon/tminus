@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/types"
 	"os/exec"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -61,7 +62,7 @@ func isHarnessFile(name string) bool {
 
 // LoadProduction loads only the production Go files selected by the active build.
 // Invokes `go list` to discover active build files and import export data.
-func LoadProduction(dir string) (*TypedPackage, error) {
+func LoadProduction(dir string) (*Package, error) {
 	files, err := lowerableFiles(dir)
 	if err != nil {
 		return nil, err
@@ -71,7 +72,7 @@ func LoadProduction(dir string) (*TypedPackage, error) {
 
 // LoadCoverage shares one type check between the package-only and Go harness
 // views of the same production declarations. Invokes `go list`.
-func LoadCoverage(dir string) (production, harness *TypedPackage, err error) {
+func LoadCoverage(dir string) (production, harness *Package, err error) {
 	files, err := lowerableFiles(dir)
 	if err != nil {
 		return nil, nil, err
@@ -89,12 +90,12 @@ func LoadCoverage(dir string) (production, harness *TypedPackage, err error) {
 // LoadGoProofs uses the Go command's active build configuration (`go list`) to select
 // production and same-package Go proof (*_tminus_test.go) files. Ordinary tests are
 // independent. A nonempty only keeps the named VerifyXxx function; no match yields no roots.
-func LoadGoProofs(dir, only string) (*TypedPackage, []*types.Func, error) {
+func LoadGoProofs(dir, only string) (*Package, []*types.Func, error) {
 	files, err := lowerableFiles(dir)
 	if err != nil {
 		return nil, nil, err
 	}
-	names := files.GoFiles
+	names := slices.Clone(files.GoFiles)
 	for _, name := range files.TestGoFiles {
 		if isHarnessFile(name) {
 			names = append(names, name)
@@ -103,26 +104,39 @@ func LoadGoProofs(dir, only string) (*TypedPackage, []*types.Func, error) {
 	if len(names) == len(files.GoFiles) {
 		return nil, nil, fmt.Errorf("no same-package *_tminus_test.go files in %s", dir)
 	}
+
 	pkg, err := load(loadConfig{dir: dir, files: names, harness: true})
 	if err != nil {
 		return nil, nil, err
 	}
+	roots := findVerifyRoots(pkg, pkg.Files[len(files.GoFiles):len(names)], only)
+	if len(roots) == 0 && only == "" {
+		return nil, nil, fmt.Errorf("no VerifyXxx harness in %s", dir)
+	}
+	return pkg, roots, nil
+}
+
+func findVerifyRoots(pkg *Package, files []*ast.File, only string) []*types.Func {
 	var roots []*types.Func
-	for _, file := range pkg.Files[len(files.GoFiles):len(names)] {
+	for _, file := range files {
 		for _, decl := range file.Decls {
 			fd, ok := decl.(*ast.FuncDecl)
 			if !ok || fd.Recv != nil {
 				continue
 			}
 			suffix, ok := strings.CutPrefix(fd.Name.Name, "Verify")
-			first, _ := utf8.DecodeRuneInString(suffix)
-			if ok && suffix != "" && !unicode.IsLower(first) && (only == "" || only == fd.Name.Name) {
-				roots = append(roots, pkg.Info.Defs[fd.Name].(*types.Func))
+			if !ok || suffix == "" {
+				continue
 			}
+			first, _ := utf8.DecodeRuneInString(suffix)
+			if unicode.IsLower(first) {
+				continue
+			}
+			if only != "" && only != fd.Name.Name {
+				continue
+			}
+			roots = append(roots, pkg.Info.Defs[fd.Name].(*types.Func))
 		}
 	}
-	if len(roots) == 0 && only == "" {
-		return nil, nil, fmt.Errorf("no VerifyXxx harness in %s", dir)
-	}
-	return pkg, roots, nil
+	return roots
 }

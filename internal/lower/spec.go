@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/notJoon/tminus/internal/call_closure"
+	"github.com/notJoon/tminus/internal/callclosure"
 	"github.com/notJoon/tminus/internal/ir"
 	"github.com/notJoon/tminus/internal/spec"
 )
@@ -22,7 +22,7 @@ type declSlot struct {
 
 type specBuilder struct {
 	irBuilder
-	call_closure.SpecSelection
+	callclosure.SpecSelection
 	spec    *spec.Case
 	decls   map[string]declSlot
 	returns map[string]bool
@@ -42,7 +42,7 @@ func harnessSpec(id string, harness ir.FuncID) ir.Spec {
 	return ir.Spec{ID: id, Harness: harness, Expect: ir.ExpectUnsat, CheckSafety: true, LoopFuel: defaultLoopFuel}
 }
 
-func (l *lowerer) lowerSpec(c *spec.Case, suiteDefs []string, selected call_closure.SpecSelection) error {
+func (l *lowerer) lowerSpec(c *spec.Case, suiteDefs []string, selected callclosure.SpecSelection) error {
 	if len(c.Postconditions) == 0 && c.Outcome != spec.OutcomePanics {
 		return fmt.Errorf("spec %s: postconditions must not be empty", c.ID)
 	}
@@ -103,7 +103,19 @@ func (l *lowerer) lowerSpec(c *spec.Case, suiteDefs []string, selected call_clos
 
 	harnessID := ir.FuncID(len(l.prog.Funcs))
 	l.prog.Funcs = append(l.prog.Funcs, sb.fn)
+	l.prog.Specs = append(l.prog.Specs, l.buildIRSpec(c, suiteDefs, selected, sb.Reserved, harnessID, checkSafety, loopFuel))
+	return nil
+}
 
+func (l *lowerer) buildIRSpec(
+	c *spec.Case,
+	suiteDefs []string,
+	selected callclosure.SpecSelection,
+	reserved map[string]bool,
+	harnessID ir.FuncID,
+	checkSafety bool,
+	loopFuel int,
+) ir.Spec {
 	var defs []ir.RawDef
 	for i, text := range suiteDefs {
 		defs = append(defs, ir.RawDef{Text: text, Spec: ir.SpecPath{Spec: c.ID, Field: fmt.Sprintf("suite.smt_defs[%d]", i)}})
@@ -116,7 +128,7 @@ func (l *lowerer) lowerSpec(c *spec.Case, suiteDefs []string, selected call_clos
 		id := *l.sel.ContractID(f)
 		contracts[id] = make([]ir.Predicate, len(predicates))
 		for i, p := range predicates {
-			text, lits := rewriteLiterals(p, sb.Reserved)
+			text, lits := rewriteLiterals(p, reserved)
 			contracts[id][i] = ir.Predicate{
 				Text:     text,
 				Symbols:  slices.Sorted(maps.Keys(p.Symbols)),
@@ -124,7 +136,7 @@ func (l *lowerer) lowerSpec(c *spec.Case, suiteDefs []string, selected call_clos
 			}
 		}
 	}
-	l.prog.Specs = append(l.prog.Specs, ir.Spec{
+	return ir.Spec{
 		OpaqueFunction: c.OpaqueFunction,
 		Opaque:         c.Opaque,
 		Contracts:      contracts,
@@ -138,8 +150,7 @@ func (l *lowerer) lowerSpec(c *spec.Case, suiteDefs []string, selected call_clos
 		CheckSafety:    checkSafety,
 		SkipInit:       c.SkipInit,
 		LoopFuel:       loopFuel,
-	})
-	return nil
+	}
 }
 
 func (sb *specBuilder) initDecl(field, name string, tyID ir.TypeID) ir.Value {
@@ -458,24 +469,28 @@ func (sb *specBuilder) fieldPath(field, path string, writing bool) (specPlace, e
 			p.place = ir.Deref{Ptr: v}
 			t = ptr.Elem()
 		}
-		if step.Field {
-			i := int(step.Index)
-			p.name += "." + call_closure.FieldStruct(t).Field(i).Name()
-			var err error
-			p.place, t, err = sb.selectionPath(nil, p.place, t, []int{i})
-			if err != nil {
-				return p, err
-			}
-		} else {
-			p.place = ir.Index{Base: p.place, Index: ir.Const{Type: sb.l.types.int64Type(), Int: big.NewInt(step.Index)}}
-			p.name += fmt.Sprintf(".%d", step.Index)
-			t = t.Underlying().(*types.Array).Elem()
-		}
 		var err error
+		p, t, err = sb.advanceFieldPath(p, t, step)
+		if err != nil {
+			return p, err
+		}
 		p.ty, err = sb.l.types.lower(t)
 		if err != nil {
 			return p, err
 		}
 	}
 	return p, nil
+}
+
+func (sb *specBuilder) advanceFieldPath(p specPlace, t types.Type, step callclosure.PathStep) (specPlace, types.Type, error) {
+	if !step.Field {
+		p.place = ir.Index{Base: p.place, Index: ir.Const{Type: sb.l.types.int64Type(), Int: big.NewInt(step.Index)}}
+		p.name += fmt.Sprintf(".%d", step.Index)
+		return p, t.Underlying().(*types.Array).Elem(), nil
+	}
+	i := int(step.Index)
+	p.name += "." + callclosure.FieldStruct(t).Field(i).Name()
+	var err error
+	p.place, t, err = sb.selectionPath(nil, p.place, t, []int{i})
+	return p, t, err
 }

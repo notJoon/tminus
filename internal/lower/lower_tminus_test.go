@@ -4,7 +4,7 @@ import (
 	"go/types"
 	"math/bits"
 
-	"github.com/notJoon/tminus/internal/call_closure"
+	"github.com/notJoon/tminus/internal/callclosure"
 	"github.com/notJoon/tminus/internal/ir"
 	"github.com/notJoon/tminus/internal/spec"
 	"github.com/notJoon/tminus/tm"
@@ -65,7 +65,7 @@ func VerifyIsUntypedNilSentinelSat(ty ir.TypeID) {
 func VerifyIsHarnessRootModeAndPointer(mode FuncMode) {
 	root := &types.Func{}
 	other := &types.Func{}
-	l := lowerer{sel: call_closure.WithRoot(root, mode)}
+	l := lowerer{sel: callclosure.WithRoot(root, mode)}
 	tm.Assert(l.isGoProofRoot(root) == (mode == ModeGoProof))
 	tm.Assert(!l.isGoProofRoot(other))
 	tm.Assert(!l.isGoProofRoot(nil))
@@ -74,7 +74,7 @@ func VerifyIsHarnessRootModeAndPointer(mode FuncMode) {
 // Counterexample + playback: when l.sel.Root is nil and mode == ModeGoProof (1), isGoProofRoot(nil) is true.
 func VerifyIsHarnessRootZeroReceiverNilMatchSat(mode FuncMode) {
 	tm.Expect("sat")
-	l := lowerer{sel: call_closure.WithRoot(nil, mode)}
+	l := lowerer{sel: callclosure.WithRoot(nil, mode)}
 	matched := l.isGoProofRoot(nil)
 	tm.Assert(!matched)
 }

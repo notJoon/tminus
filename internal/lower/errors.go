@@ -5,7 +5,7 @@ import (
 	"go/ast"
 	"go/types"
 
-	"github.com/notJoon/tminus/internal/call_closure"
+	"github.com/notJoon/tminus/internal/callclosure"
 	"github.com/notJoon/tminus/internal/ir"
 )
 
@@ -16,7 +16,7 @@ func (fb *funcBuilder) lowerError(c *ast.CallExpr, f *types.Func) ([]ir.Operand,
 			return nil, fmt.Errorf("%s: unsupported multi-result formatting call", fb.l.pos(c))
 		}
 		for _, arg := range c.Args[1:] {
-			if !call_closure.CanFormatErrorArg(info, &fb.l.types.worlds, arg) {
+			if !callclosure.CanFormatErrorArg(info, &fb.l.types.worlds, arg) {
 				return nil, fmt.Errorf("%s: unsupported formatting of %s: may invoke user methods", fb.l.pos(arg), info.TypeOf(arg))
 			}
 		}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/notJoon/tminus/internal/callclosure"
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 	"github.com/notJoon/tminus/internal/ircheck"
@@ -50,11 +51,11 @@ func TestLowerGolden(t *testing.T) {
 			if err != nil {
 				t.Fatalf("LoadPackage: %v", err)
 			}
-			draft, err := lower.Lower(pkg, suite)
+			draft, err := lower.Suite(pkg, suite)
 			if err != nil {
 				t.Fatalf("Lower: %v", err)
 			}
-			checked, err := ircheck.Check(draft)
+			checked, err := ircheck.Validate(draft)
 			if err != nil {
 				t.Fatalf("ircheck.Check: %v", err)
 			}
@@ -93,7 +94,7 @@ func TestSelection(t *testing.T) {
 	}
 	spec := tmspec.Case{ID: "count", Steps: []tmspec.Step{{Call: "Count"}}, Decls: []tmspec.Decl{{Name: "w", Type: "*Word"}}, Postconditions: []string{"true"}}
 	suite := &tmspec.Suite{Specs: []tmspec.Case{spec}}
-	sel, err := lower.Select(pkg, suite)
+	sel, err := callclosure.Build(pkg, suite, nil, lower.ModeFunction)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,14 +109,14 @@ func TestSelection(t *testing.T) {
 		t.Fatalf("initializers %v", sel.InitOrder)
 	}
 	suite.Specs[0].SkipInit = true
-	sel, err = lower.Select(pkg, suite)
+	sel, err = callclosure.Build(pkg, suite, nil, lower.ModeFunction)
 	if err != nil || len(sel.Decls) != 4 || len(sel.InitOrder) != 2 {
 		t.Fatalf("skip_init: %v %v", sel, err)
 	}
 
-	constSel, err := lower.Select(pkg, &tmspec.Suite{Specs: []tmspec.Case{
+	constSel, err := callclosure.Build(pkg, &tmspec.Suite{Specs: []tmspec.Case{
 		{ID: "constant", Steps: []tmspec.Step{{Call: "Constant"}}},
-	}})
+	}}, nil, lower.ModeFunction)
 	if err != nil || len(constSel.Decls) != 2 || constSel.Decls[0].Name() != "Word" || constSel.Decls[1].Name() != "Constant" {
 		t.Fatalf("typed constant selection: %v %v", constSel.Decls, err)
 	}
@@ -124,7 +125,7 @@ func TestSelection(t *testing.T) {
 	suite.Specs[0].Steps[0].Call = "Simple"
 	suite.SMTDefs = []string{"(define-sort I () Int)"}
 	suite.Specs[0].SMTDefs = []string{"(define-fun one () I 1)"}
-	draft, err := lower.Lower(pkg, suite)
+	draft, err := lower.Suite(pkg, suite)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +134,7 @@ func TestSelection(t *testing.T) {
 		t.Fatalf("defs = %v", defs)
 	}
 	suite.Specs[0].Steps[0].Call = "Unused"
-	if _, err := lower.Lower(pkg, suite); err == nil || !strings.Contains(err.Error(), "testdata/selection/a.gno:16:17: unsupported call target") {
+	if _, err := lower.Suite(pkg, suite); err == nil || !strings.Contains(err.Error(), "testdata/selection/a.gno:16:17: unsupported call target") {
 		t.Fatalf("lower Unused: %v", err)
 	}
 }
@@ -214,7 +215,7 @@ func TestLowerRejectsUnsupportedSpecFeatures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.spec.Postconditions = []string{"true"}
 			suite := &tmspec.Suite{Specs: []tmspec.Case{tc.spec}}
-			_, err := lower.Lower(pkg, suite)
+			_, err := lower.Suite(pkg, suite)
 			if err == nil {
 				t.Fatalf("expected error for %s", tc.name)
 			}
@@ -263,9 +264,9 @@ func TestUnsupportedOperationsHavePosition(t *testing.T) {
 			if err == nil {
 				spec := tmspec.Case{ID: "reject", Decls: []tmspec.Decl{{Name: "x", Type: "int"}}, Steps: []tmspec.Step{{Call: "F", Args: []string{"x"}, Returns: []string{"r"}}}, Postconditions: []string{"true"}}
 				var prog *ir.Program
-				prog, err = lower.Lower(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
+				prog, err = lower.Suite(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 				if err == nil {
-					_, err = ircheck.Check(prog)
+					_, err = ircheck.Validate(prog)
 				}
 			}
 			if err == nil || !strings.Contains(err.Error(), line) || !strings.Contains(err.Error(), tc.want) {
@@ -292,7 +293,7 @@ func TestReviewLowering(t *testing.T) {
 			default:
 				spec.Steps = []tmspec.Step{{Call: name}}
 			}
-			draft, err := lower.Lower(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
+			draft, err := lower.Suite(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 			if name == "Unsafe" {
 				if err == nil || !strings.Contains(err.Error(), "lowering.go:38:") || !strings.Contains(err.Error(), "evaluation order") {
 					t.Fatalf("assignment order error = %v", err)
@@ -302,7 +303,7 @@ func TestReviewLowering(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = ircheck.Check(draft); err != nil {
+			if _, err = ircheck.Validate(draft); err != nil {
 				t.Fatal(err)
 			}
 			if name == "Ptr" {
@@ -330,7 +331,7 @@ func TestLowerStepIntLiterals(t *testing.T) {
 
 	valid := []struct {
 		name  string
-		pkg   *frontend.TypedPackage
+		pkg   *frontend.Package
 		decls []tmspec.Decl
 		step  tmspec.Step
 	}{
@@ -350,11 +351,11 @@ func TestLowerStepIntLiterals(t *testing.T) {
 				Steps:          []tmspec.Step{tc.step},
 				Postconditions: []string{"true"},
 			}
-			draft, err := lower.Lower(tc.pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
+			draft, err := lower.Suite(tc.pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 			if err != nil {
 				t.Fatalf("Lower: %v", err)
 			}
-			if _, err := ircheck.Check(draft); err != nil {
+			if _, err := ircheck.Validate(draft); err != nil {
 				t.Fatalf("Check: %v", err)
 			}
 		})
@@ -362,7 +363,7 @@ func TestLowerStepIntLiterals(t *testing.T) {
 
 	invalid := []struct {
 		name  string
-		pkg   *frontend.TypedPackage
+		pkg   *frontend.Package
 		decls []tmspec.Decl
 		step  tmspec.Step
 		want  string
@@ -389,7 +390,7 @@ func TestLowerStepIntLiterals(t *testing.T) {
 				Steps:          []tmspec.Step{tc.step},
 				Postconditions: []string{"true"},
 			}
-			_, err := lower.Lower(tc.pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
+			_, err := lower.Suite(tc.pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want substring %q", err, tc.want)
 			}
@@ -404,7 +405,7 @@ func TestInvalidObservations(t *testing.T) {
 	}
 	for _, path := range []string{"m.Inner.Bytes[i]", "m.Inner.Bytes[2]", "m.Inner.Missing", "missing.X"} {
 		spec := tmspec.Case{ID: "invalid", Decls: []tmspec.Decl{{Name: "m", Type: "Links"}, {Name: "i", Type: "int"}}, Observe: []string{path}, Postconditions: []string{"true"}}
-		_, err := lower.Lower(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
+		_, err := lower.Suite(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 		if err == nil || !strings.Contains(err.Error(), "observe[0]") {
 			t.Errorf("%s: got %v", path, err)
 		}
@@ -418,7 +419,7 @@ func TestUnknownContractTarget(t *testing.T) {
 	}
 	for _, key := range []string{"Hiddden", "example.net/dep.Identity", "Reader.ReadValue"} {
 		spec := tmspec.Case{ID: "bad_contract", Contracts: map[string][]string{key: {"true"}}}
-		_, err := lower.Select(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
+		_, err := callclosure.Build(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}}, nil, lower.ModeFunction)
 		if want := fmt.Sprintf("spec bad_contract: unknown contract function %q", key); err == nil || err.Error() != want {
 			t.Errorf("got %v, want %s", err, want)
 		}
@@ -441,13 +442,13 @@ func TestOpaqueFunctionInputErrors(t *testing.T) {
 		{"Record.Read", nil, "field Other"},
 	} {
 		spec := tmspec.Case{ID: "bad", Opaque: tc.opaque, OpaqueFunction: []string{tc.name}}
-		_, err := lower.Select(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
+		_, err := callclosure.Build(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}}, nil, lower.ModeFunction)
 		if err == nil || !strings.Contains(err.Error(), "spec bad opaque_function[0]") || !strings.Contains(err.Error(), tc.reason) {
 			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
 	spec := tmspec.Case{ID: "bad", Opaque: []string{"Hidden", "Hidden"}}
-	_, err = lower.Select(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
+	_, err = callclosure.Build(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}}, nil, lower.ModeFunction)
 	if err == nil || !strings.Contains(err.Error(), `spec bad opaque[1]: duplicate opaque target "Hidden"`) {
 		t.Fatalf("duplicate opaque: %v", err)
 	}
@@ -474,11 +475,11 @@ func Lookup(k int) int { return get(k, 0) }
 		t.Fatal(err)
 	}
 	spec := tmspec.Case{ID: "lookup", Decls: []tmspec.Decl{{Name: "k", Type: "int"}}, Steps: []tmspec.Step{{Call: "Lookup", Args: []string{"k"}, Returns: []string{"r"}}}, Postconditions: []string{"true"}}
-	draft, err := lower.Lower(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
+	draft, err := lower.Suite(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ircheck.Check(draft); err != nil {
+	if _, err := ircheck.Validate(draft); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -534,7 +535,7 @@ func FormatMethod(p *T) { var x Stringer; panic(fmt.Sprint(&x)) }
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec := tmspec.Case{ID: "test", Decls: []tmspec.Decl{{Name: "p", Type: "*T"}}, Steps: []tmspec.Step{{Call: tc.name, Args: []string{"p"}}}, Postconditions: []string{"true"}}
-			draft, err := lower.Lower(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
+			draft, err := lower.Suite(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("got %v, want %q", err, tc.wantErr)
@@ -544,7 +545,7 @@ func FormatMethod(p *T) { var x Stringer; panic(fmt.Sprint(&x)) }
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := ircheck.Check(draft); err != nil {
+			if _, err := ircheck.Validate(draft); err != nil {
 				t.Fatal(err)
 			}
 			if tc.payload == nil {
@@ -572,7 +573,7 @@ func TestScanRejectsImpurePremise(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = lower.LowerFunc(pkg, pkg.Pkg.Scope().Lookup("ImpurePremise").(*types.Func), lower.ModeScan)
+	_, err = lower.Func(pkg, pkg.Pkg.Scope().Lookup("ImpurePremise").(*types.Func), lower.ModeScan)
 	if err == nil || !strings.Contains(err.Error(), "scan premise must read inputs") {
 		t.Fatalf("unexpected scan diagnostic: %v", err)
 	}
@@ -591,7 +592,7 @@ func TestSelectedDeclarationDiagnostics(t *testing.T) {
 		{"admitText", "generic.go:3:1: unsupported generic declaration admitText"},
 	} {
 		spec := tmspec.Case{ID: "reject", Steps: []tmspec.Step{{Call: tc.call}}, Postconditions: []string{"true"}}
-		_, err := lower.Lower(pkg, &tmspec.Suite{Implementors: map[string][]string{"Kind": {"First"}}, Specs: []tmspec.Case{spec}})
+		_, err := lower.Suite(pkg, &tmspec.Suite{Implementors: map[string][]string{"Kind": {"First"}}, Specs: []tmspec.Case{spec}})
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: got %v, want %q", tc.call, err, tc.want)
 		}
@@ -603,7 +604,7 @@ func TestSliceFieldIndexLowers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := lower.LowerFunc(pkg, pkg.Pkg.Scope().Lookup("FirstValue").(*types.Func), lower.ModeFunction); err != nil {
+	if _, err := lower.Func(pkg, pkg.Pkg.Scope().Lookup("FirstValue").(*types.Func), lower.ModeFunction); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -618,7 +619,7 @@ func TestAssertionWorldMembership(t *testing.T) {
 	} {
 		spec := tmspec.Case{ID: tc.call, Decls: []tmspec.Decl{{Name: "k", Type: "Kind"}}, Steps: []tmspec.Step{{Call: tc.call, Args: []string{"k"}}}, Postconditions: []string{"true"}}
 		for _, world := range [][]string{{"First"}, {"Second"}, {}} {
-			_, err := lower.Lower(pkg, &tmspec.Suite{Implementors: map[string][]string{"Kind": world}, Specs: []tmspec.Case{spec}})
+			_, err := lower.Suite(pkg, &tmspec.Suite{Implementors: map[string][]string{"Kind": world}, Specs: []tmspec.Case{spec}})
 			if len(world) == 1 && world[0] == "First" {
 				want := tc.pos + ": assertion type lowering.Second outside implementors of lowering.Kind"
 				if err == nil || !strings.Contains(err.Error(), want) {
@@ -640,7 +641,7 @@ func TestSelectedInterfaceMethodKeepsGoIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	draft, err := lower.Lower(pkg, suite)
+	draft, err := lower.Suite(pkg, suite)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -650,7 +651,7 @@ func TestSelectedInterfaceMethodKeepsGoIndex(t *testing.T) {
 			if len(methods) != 1 || methods[0].Name != "Value" || methods[0].Index != 3 || len(methods[0].Results) != 1 {
 				t.Fatalf("Store methods = %+v", methods)
 			}
-			if _, err := ircheck.Check(draft); err != nil {
+			if _, err := ircheck.Validate(draft); err != nil {
 				t.Fatal(err)
 			}
 			return
@@ -695,11 +696,11 @@ func Check(x, d int) int {
 			Postconditions: []string{"(= post_r pre_x)"},
 		}},
 	}
-	prog, err := lower.Lower(pkg, suite)
+	prog, err := lower.Suite(pkg, suite)
 	if err != nil {
 		t.Fatalf("Lower failed: %v", err)
 	}
-	if _, err := ircheck.Check(prog); err != nil {
+	if _, err := ircheck.Validate(prog); err != nil {
 		t.Fatalf("ircheck failed: %v", err)
 	}
 	// Verify that 10/d inside panic(fmt.Sprintf(...)) still emitted TrapDivZero!
@@ -797,17 +798,17 @@ func DeferInLoop(n int) {
 			},
 		},
 	}
-	prog, err := lower.Lower(pkg, suite)
+	prog, err := lower.Suite(pkg, suite)
 	if err != nil {
 		t.Fatalf("Lower failed: %v", err)
 	}
-	if _, err := ircheck.Check(prog); err != nil {
+	if _, err := ircheck.Validate(prog); err != nil {
 		t.Fatalf("ircheck failed: %v", err)
 	}
 
 	for _, name := range []string{"MutexMethodExpr", "MutexIndex"} {
 		fn := pkg.Pkg.Scope().Lookup(name).(*types.Func)
-		if _, err := lower.LowerFunc(pkg, fn, lower.ModeFunction); err == nil || !strings.Contains(err.Error(), "unsupported") {
+		if _, err := lower.Func(pkg, fn, lower.ModeFunction); err == nil || !strings.Contains(err.Error(), "unsupported") {
 			t.Errorf("%s: expected unsupported receiver, got %v", name, err)
 		}
 	}
@@ -821,7 +822,7 @@ func DeferInLoop(n int) {
 			Postconditions: []string{"true"},
 		}},
 	}
-	if _, err := lower.Lower(pkg, badSuite); err == nil || !strings.Contains(err.Error(), "unsupported defer inside loop") {
+	if _, err := lower.Suite(pkg, badSuite); err == nil || !strings.Contains(err.Error(), "unsupported defer inside loop") {
 		t.Fatalf("expected loop defer rejection, got %v", err)
 	}
 }
@@ -875,11 +876,11 @@ func InvertWords(x uint64) uint64 {
 			},
 		},
 	}
-	prog, err := lower.Lower(pkg, suite)
+	prog, err := lower.Suite(pkg, suite)
 	if err != nil {
 		t.Fatalf("Lower failed: %v", err)
 	}
-	if _, err := ircheck.Check(prog); err != nil {
+	if _, err := ircheck.Validate(prog); err != nil {
 		t.Fatalf("ircheck failed: %v", err)
 	}
 }
@@ -933,9 +934,9 @@ func Length(x alias.Values) int { return len(x) }`,
 	} {
 		t.Run(tc.typ, func(t *testing.T) {
 			spec := tmspec.Case{ID: "decl", Decls: []tmspec.Decl{{Name: "x", Type: tc.typ}}, Postconditions: []string{"true"}}
-			prog, err := lower.Lower(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
+			prog, err := lower.Suite(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 			if err == nil {
-				_, err = ircheck.Check(prog)
+				_, err = ircheck.Validate(prog)
 			}
 			if (err == nil) != tc.valid {
 				t.Fatalf("valid = %t, got %v", tc.valid, err)
@@ -950,28 +951,25 @@ func Length(x alias.Values) int { return len(x) }`,
 		{"Range", "unsupported opaque slice"},
 	} {
 		t.Run(tc.fn, func(t *testing.T) {
-			_, err := lower.LowerFunc(pkg, pkg.Pkg.Scope().Lookup(tc.fn).(*types.Func), lower.ModeFunction)
+			_, err := lower.Func(pkg, pkg.Pkg.Scope().Lookup(tc.fn).(*types.Func), lower.ModeFunction)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %q", err, tc.want)
 			}
 		})
 	}
-	if _, err := lower.LowerFunc(pkg, pkg.Pkg.Scope().Lookup("Length").(*types.Func), lower.ModeFunction); err != nil {
+	if _, err := lower.Func(pkg, pkg.Pkg.Scope().Lookup("Length").(*types.Func), lower.ModeFunction); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestLowerEntryPointContracts(t *testing.T) {
-	if _, err := lower.Lower(nil, nil); err == nil {
-		t.Fatal("expected error for nil Lower inputs")
+	if _, err := lower.Suite(nil, nil); err == nil {
+		t.Fatal("expected error for nil Suite inputs")
 	}
-	if _, err := lower.Select(nil, nil); err == nil {
-		t.Fatal("expected error for nil Select inputs")
+	if _, err := callclosure.Build(nil, nil, nil, lower.ModeFunction); err == nil {
+		t.Fatal("expected error for nil Build inputs")
 	}
-	if _, err := lower.LowerSelected(nil, nil, lower.Selection{}); err == nil {
-		t.Fatal("expected error for nil LowerSelected inputs")
-	}
-	if _, err := lower.LowerFunc(nil, nil, lower.ModeFunction); err == nil {
-		t.Fatal("expected error for nil LowerFunc inputs")
+	if _, err := lower.Func(nil, nil, lower.ModeFunction); err == nil {
+		t.Fatal("expected error for nil Func inputs")
 	}
 }

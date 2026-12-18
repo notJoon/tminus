@@ -1,4 +1,4 @@
-package call_closure
+package callclosure
 
 import (
 	"fmt"
