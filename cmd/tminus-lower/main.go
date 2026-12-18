@@ -63,13 +63,13 @@ func run(args []string, stdout, stderr io.Writer) error {
 	case *scan != "":
 		return scanPackage(*scan, *id, stdout)
 	case *harness != "":
-		pkg, roots, err := frontend.LoadHarnesses(*harness, *id)
+		pkg, roots, err := frontend.LoadGoProofs(*harness, *id)
 		if err != nil {
 			return err
 		}
 		enc := json.NewEncoder(stdout)
 		for _, root := range roots {
-			prog, err := lower.LowerFunc(pkg, root, lower.ModeHarness)
+			prog, err := lower.LowerFunc(pkg, root, lower.ModeGoProof)
 			if err := writeProgramRow(enc, frontend.FuncName(root), prog, err); err != nil {
 				return err
 			}

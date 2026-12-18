@@ -6,6 +6,8 @@ import (
 	"go/token"
 	"go/types"
 
+	"github.com/notJoon/tminus/internal/call_closure"
+	"github.com/notJoon/tminus/internal/eval_order"
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 )
@@ -13,7 +15,7 @@ import (
 func checkInputs(fset *token.FileSet, f *types.Func) error {
 	name := frontend.FuncName(f)
 	var pointee types.Type
-	for _, p := range scanParams(f) {
+	for _, p := range call_closure.ScanParams(f) {
 		if p.Name() == "" || p.Name() == "_" {
 			continue
 		}
@@ -23,7 +25,7 @@ func checkInputs(fset *token.FileSet, f *types.Func) error {
 		}
 		if ptr, ok := p.Type().Underlying().(*types.Pointer); ok {
 			// Separate heap objects cannot represent overlapping fields or array windows.
-			if pointee != nil && (!harnessScalar(ptr.Elem()) || !types.Identical(pointee, ptr.Elem())) {
+			if pointee != nil && (!call_closure.IsScalar(ptr.Elem()) || !types.Identical(pointee, ptr.Elem())) {
 				return fmt.Errorf("%s: %s: multiple symbolic pointers require the same scalar element type", pos, name)
 			}
 			pointee = ptr.Elem()
@@ -36,8 +38,8 @@ func (l *lowerer) addScanHarness(f *types.Func, decl *ast.FuncDecl) error {
 	name := frontend.FuncName(f)
 	target := l.funcIDs[f]
 	fn := &l.prog.Funcs[target]
-	b := funcBuilder{irBuilder: l.newIRBuilder("$scan."+name, fn.Span), locals: make(map[*types.Var]ir.LocalID), order: newEffectAnalyzer(l.pkg, &l.sel.worlds, decl.Body)}
-	params := scanParams(f)
+	b := funcBuilder{irBuilder: l.newIRBuilder("$scan."+name, fn.Span), locals: make(map[*types.Var]ir.LocalID), order: eval_order.New(l.pkg, l.sel.Worlds(), decl.Body)}
+	params := call_closure.ScanParams(f)
 	var premises []ast.Expr
 	for _, stmt := range decl.Body.List {
 		kind, arg, err := b.harnessStatement(stmt)
@@ -102,18 +104,6 @@ func (l *lowerer) addScanHarness(f *types.Func, decl *ast.FuncDecl) error {
 	return nil
 }
 
-func scanParams(f *types.Func) []*types.Var {
-	sig := f.Type().(*types.Signature)
-	params := []*types.Var{}
-	if r := sig.Recv(); r != nil {
-		params = append(params, r)
-	}
-	for v := range sig.Params().Variables() {
-		params = append(params, v)
-	}
-	return params
-}
-
 func scanInput(t types.Type, pointer bool) bool {
 	switch u := t.Underlying().(type) {
 	case *types.Struct:
@@ -126,8 +116,8 @@ func scanInput(t types.Type, pointer bool) bool {
 	case *types.Pointer:
 		return pointer && scanInput(u.Elem(), false)
 	case *types.Array:
-		return harnessScalar(u.Elem())
+		return call_closure.IsScalar(u.Elem())
 	default:
-		return harnessScalar(t)
+		return call_closure.IsScalar(t)
 	}
 }

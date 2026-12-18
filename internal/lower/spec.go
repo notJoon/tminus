@@ -10,61 +10,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/notJoon/tminus/internal/call_closure"
 	"github.com/notJoon/tminus/internal/ir"
 	"github.com/notJoon/tminus/internal/spec"
 )
-
-func (s *selector) selectPredicates(c *spec.Case) (specSelection, error) {
-	selected := specSelection{
-		paths:       map[string]resolvedPath{},
-		symbols:     map[string]bool{},
-		postSymbols: map[string]bool{},
-		contracts:   map[*types.Func][]*spec.Predicate{},
-	}
-	parse := func(texts []string, refs map[string]bool) ([]*spec.Predicate, error) {
-		var out []*spec.Predicate
-		for _, text := range texts {
-			pred, err := c.Predicate(text)
-			if err != nil {
-				return nil, fmt.Errorf("spec %s: %w", c.ID, err)
-			}
-			maps.Copy(refs, pred.Symbols)
-			out = append(out, pred)
-		}
-		return out, nil
-	}
-	var err error
-	selected.pre, err = parse(c.Preconditions, selected.symbols)
-	if err != nil {
-		return specSelection{}, err
-	}
-	posts := c.Postconditions
-	if c.Outcome == spec.OutcomePanics {
-		posts = append(slices.Clip(posts), "post_panicked")
-	}
-	selected.post, err = parse(posts, selected.postSymbols)
-	if err != nil {
-		return specSelection{}, err
-	}
-	maps.Copy(selected.symbols, selected.postSymbols)
-	selected.reserved = selected.symbols
-	if len(c.Contracts) == 0 {
-		return selected, nil
-	}
-	selected.reserved = maps.Clone(selected.symbols)
-	for _, name := range slices.Sorted(maps.Keys(c.Contracts)) {
-		f := s.resolveContract(name)
-		if f == nil {
-			return specSelection{}, fmt.Errorf("spec %s: unknown contract function %q", c.ID, name)
-		}
-		s.contracts[name] = f
-		selected.contracts[f], err = parse(c.Contracts[name], selected.reserved)
-		if err != nil {
-			return specSelection{}, err
-		}
-	}
-	return selected, nil
-}
 
 type declSlot struct {
 	local ir.LocalID
@@ -73,7 +22,7 @@ type declSlot struct {
 
 type specBuilder struct {
 	irBuilder
-	specSelection
+	call_closure.SpecSelection
 	spec    *spec.Case
 	decls   map[string]declSlot
 	returns map[string]bool
@@ -88,12 +37,12 @@ func (sb *specBuilder) specOrigin(field string) ir.Origin {
 
 const defaultLoopFuel = 34
 
-// harnessSpec expects a proof with safety checks for a Go or generated harness.
+// harnessSpec expects a proof with safety checks for a Go proof or generated scan entry.
 func harnessSpec(id string, harness ir.FuncID) ir.Spec {
 	return ir.Spec{ID: id, Harness: harness, Expect: ir.ExpectUnsat, CheckSafety: true, LoopFuel: defaultLoopFuel}
 }
 
-func (l *lowerer) lowerSpec(c *spec.Case, suiteDefs []string, selected specSelection) error {
+func (l *lowerer) lowerSpec(c *spec.Case, suiteDefs []string, selected call_closure.SpecSelection) error {
 	if len(c.Postconditions) == 0 && c.Outcome != spec.OutcomePanics {
 		return fmt.Errorf("spec %s: postconditions must not be empty", c.ID)
 	}
@@ -109,7 +58,7 @@ func (l *lowerer) lowerSpec(c *spec.Case, suiteDefs []string, selected specSelec
 
 	sb := &specBuilder{
 		irBuilder:     l.newIRBuilder(c.ID, nil),
-		specSelection: selected,
+		SpecSelection: selected,
 		spec:          c,
 		decls:         make(map[string]declSlot, len(c.Decls)),
 		returns:       make(map[string]bool),
@@ -119,7 +68,7 @@ func (l *lowerer) lowerSpec(c *spec.Case, suiteDefs []string, selected specSelec
 	if err := sb.initDecls(); err != nil {
 		return err
 	}
-	sb.lowerConds("preconditions", selected.pre, slices.Clip(sb.binds),
+	sb.lowerConds("preconditions", selected.Pre, slices.Clip(sb.binds),
 		func(o ir.Origin, c ir.Operand) ir.Stmt { return ir.Assume{Origin: o, Cond: c} })
 
 	for i := range c.Steps {
@@ -136,7 +85,7 @@ func (l *lowerer) lowerSpec(c *spec.Case, suiteDefs []string, selected specSelec
 		return err
 	}
 
-	if selected.postSymbols["post_panicked"] {
+	if selected.PostSymbols["post_panicked"] {
 		ty := l.types.boolType()
 		dst := sb.allocValue(ty)
 		sb.emit(ir.Eval{Origin: sb.specOrigin("outcome"), Op: ir.OpPanicked, Dst: dst, Type: ty, Args: []ir.Operand{}})
@@ -149,7 +98,7 @@ func (l *lowerer) lowerSpec(c *spec.Case, suiteDefs []string, selected specSelec
 		}
 		names[b.Name] = true
 	}
-	sb.lowerConds("postconditions", selected.post, sb.binds,
+	sb.lowerConds("postconditions", selected.Post, sb.binds,
 		func(o ir.Origin, c ir.Operand) ir.Stmt { return ir.Assert{Origin: o, Cond: c} })
 
 	harnessID := ir.FuncID(len(l.prog.Funcs))
@@ -162,12 +111,12 @@ func (l *lowerer) lowerSpec(c *spec.Case, suiteDefs []string, selected specSelec
 	for i, text := range c.SMTDefs {
 		defs = append(defs, ir.RawDef{Text: text, Spec: ir.SpecPath{Spec: c.ID, Field: fmt.Sprintf("smt_defs[%d]", i)}})
 	}
-	contracts := make(map[ir.ContractID][]ir.Predicate, len(selected.contracts))
-	for f, predicates := range selected.contracts {
-		id := *l.sel.contractIDs[f]
+	contracts := make(map[ir.ContractID][]ir.Predicate, len(selected.Contracts))
+	for f, predicates := range selected.Contracts {
+		id := *l.sel.ContractID(f)
 		contracts[id] = make([]ir.Predicate, len(predicates))
 		for i, p := range predicates {
-			text, lits := rewriteLiterals(p, sb.reserved)
+			text, lits := rewriteLiterals(p, sb.Reserved)
 			contracts[id][i] = ir.Predicate{
 				Text:     text,
 				Symbols:  slices.Sorted(maps.Keys(p.Symbols)),
@@ -217,7 +166,7 @@ func (sb *specBuilder) initDecl(field, name string, tyID ir.TypeID) ir.Value {
 }
 
 func (sb *specBuilder) lowerStep(i int, step *spec.Step) error {
-	if err := validateSupportedStep(sb.spec.ID, i, step); err != nil {
+	if err := call_closure.ValidateSupportedStep(sb.spec.ID, i, step); err != nil {
 		return err
 	}
 	if step.SetField != "" {
@@ -233,7 +182,7 @@ func (sb *specBuilder) lowerStep(i int, step *spec.Step) error {
 		sb.emit(ir.Assign{Origin: sb.specOrigin(field), Dst: p.place, Src: v})
 		return nil
 	}
-	calleeID, ok := sb.l.funcIDs[sb.stepCallees[i]]
+	calleeID, ok := sb.l.funcIDs[sb.StepCallees[i]]
 	if !ok {
 		return fmt.Errorf("spec %s steps[%d]: unknown function %q", sb.spec.ID, i, step.Call)
 	}
@@ -394,7 +343,7 @@ func (sb *specBuilder) initDecls() error {
 		if d.Name == "_" {
 			return fmt.Errorf("spec %s decls[%d].name: '_' is not a valid decl name", sb.spec.ID, i)
 		}
-		ty, err := sb.l.types.lower(sb.declTypes[i])
+		ty, err := sb.l.types.lower(sb.DeclTypes[i])
 		if err != nil {
 			return fmt.Errorf("spec %s decls[%d]: %w", sb.spec.ID, i, err)
 		}
@@ -414,7 +363,7 @@ func (sb *specBuilder) snapshot(label string) error {
 		field := fmt.Sprintf("decls[%d]", i)
 		name := label + "_" + d.Name
 		slot := sb.decls[d.Name]
-		if _, ptr := sb.l.types.pointerElem(slot.ty); label == "post" && !ptr && (sb.returns[d.Name] || !sb.postSymbols[name]) {
+		if _, ptr := sb.l.types.pointerElem(slot.ty); label == "post" && !ptr && (sb.returns[d.Name] || !sb.PostSymbols[name]) {
 			continue
 		}
 		val := sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local})
@@ -458,7 +407,7 @@ func (sb *specBuilder) lowerConds(kind string, conds []*spec.Predicate, binds []
 		for i := range local {
 			local[i].Referenced = p.Symbols[local[i].Name]
 		}
-		text, lits := rewriteLiterals(p, sb.reserved)
+		text, lits := rewriteLiterals(p, sb.Reserved)
 		for _, lit := range lits {
 			val := ir.Const{Type: sb.l.types.stringType(), StringHex: lit.StringHex}
 			local = append(local, ir.Bind{Name: lit.Name, Role: ir.BindLiteral, Referenced: true, Val: val})
@@ -468,7 +417,7 @@ func (sb *specBuilder) lowerConds(kind string, conds []*spec.Predicate, binds []
 }
 
 func (sb *specBuilder) bindValue(role ir.BindRole, field, name string, ty ir.TypeID, v ir.Value) {
-	if _, aggregate := sb.l.types.base(ty).(ir.StructType); aggregate && !sb.symbols[name] {
+	if _, aggregate := sb.l.types.base(ty).(ir.StructType); aggregate && !sb.Symbols[name] {
 		return
 	}
 	elem, ok := sb.l.types.pointerElem(ty)
@@ -481,7 +430,7 @@ func (sb *specBuilder) bindValue(role ir.BindRole, field, name string, ty ir.Typ
 		sb.binds = append(sb.binds, ir.Bind{Role: role, Name: name, Val: v})
 		return
 	}
-	if sb.symbols[name] {
+	if sb.Symbols[name] {
 		sb.binds = append(sb.binds, ir.Bind{Role: role, Name: name, Val: v})
 	}
 	elems := sb.loadAt(sb.specOrigin(field), elem, ir.Deref{Ptr: v})
@@ -492,17 +441,44 @@ func (sb *specBuilder) bindValue(role ir.BindRole, field, name string, ty ir.Typ
 	)
 }
 
-func validateSupportedStep(specID string, idx int, st *spec.Step) error {
-	switch {
-	case st.SetField != "" && st.FieldValue == "":
-		return fmt.Errorf("spec %s steps[%d]: set_field requires field_value", specID, idx)
-	case st.FieldValue != "" && st.SetField == "":
-		return fmt.Errorf("spec %s steps[%d]: field_value requires set_field", specID, idx)
-	case st.SetField != "" && (st.Call != "" || st.Receiver != "" || len(st.Args)+len(st.Returns) > 0):
-		return fmt.Errorf("spec %s steps[%d]: set_field cannot include call operands", specID, idx)
-	case st.Call == "" && st.SetField == "":
-		return fmt.Errorf("spec %s steps[%d]: missing call target", specID, idx)
-	default:
-		return nil
+type specPlace struct {
+	place ir.Place
+	ty    ir.TypeID
+	name  string
+}
+
+func (sb *specBuilder) fieldPath(field, path string, writing bool) (specPlace, error) {
+	resolved := sb.Paths[path]
+	slot := sb.decls[resolved.Root]
+	p := specPlace{ir.Local{Local: slot.local}, slot.ty, resolved.Root}
+	t := resolved.RootType
+	for _, step := range resolved.Steps {
+		if ptr, ok := t.Underlying().(*types.Pointer); ok {
+			v := sb.loadAt(sb.specOrigin(field), p.ty, p.place)
+			if writing {
+				sb.trapAt(sb.specOrigin(field), ir.TrapNilDeref, ir.OpEq, v, ir.Const{Type: p.ty})
+			}
+			p.place = ir.Deref{Ptr: v}
+			t = ptr.Elem()
+		}
+		if step.Field {
+			i := int(step.Index)
+			p.name += "." + call_closure.FieldStruct(t).Field(i).Name()
+			var err error
+			p.place, t, err = sb.selectionPath(nil, p.place, t, []int{i})
+			if err != nil {
+				return p, err
+			}
+		} else {
+			p.place = ir.Index{Base: p.place, Index: ir.Const{Type: sb.l.types.int64Type(), Int: big.NewInt(step.Index)}}
+			p.name += fmt.Sprintf(".%d", step.Index)
+			t = t.Underlying().(*types.Array).Elem()
+		}
+		var err error
+		p.ty, err = sb.l.types.lower(t)
+		if err != nil {
+			return p, err
+		}
 	}
+	return p, nil
 }

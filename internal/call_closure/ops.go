@@ -1,4 +1,4 @@
-package lower
+package call_closure
 
 import (
 	"fmt"
@@ -6,11 +6,13 @@ import (
 	"go/token"
 	"go/types"
 
+	"github.com/notJoon/tminus/internal/eval_order"
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 )
 
-var binaryOps = map[token.Token]ir.Op{
+// BinaryOps maps Go binary operator tokens to IR operators.
+var BinaryOps = map[token.Token]ir.Op{
 	token.ADD: ir.OpAdd, token.SUB: ir.OpSub, token.MUL: ir.OpMul, token.QUO: ir.OpQuo, token.REM: ir.OpRem,
 	token.AND: ir.OpAnd, token.OR: ir.OpOr, token.XOR: ir.OpXor, token.AND_NOT: ir.OpAndNot,
 	token.SHL: ir.OpShl, token.SHR: ir.OpShr,
@@ -18,23 +20,32 @@ var binaryOps = map[token.Token]ir.Op{
 	token.LSS: ir.OpLt, token.LEQ: ir.OpLe, token.GTR: ir.OpGt, token.GEQ: ir.OpGe,
 }
 
-// Compound assignment tokens have the same relative order as their binary operators.
-func assignOp(tok token.Token) ir.Op {
-	return binaryOps[tok-token.ADD_ASSIGN+token.ADD]
+// AssignOp maps a compound assignment token (e.g. +=) to its corresponding IR operator.
+func AssignOp(tok token.Token) ir.Op {
+	return BinaryOps[tok-token.ADD_ASSIGN+token.ADD]
 }
 
-// checkNodeOps rejects unsupported string operations even inside constant-folded expressions.
-func checkNodeOps(pkg *frontend.TypedPackage, node ast.Node) error {
+// IsString reports whether t's underlying type is a Go string.
+func IsString(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsString != 0
+}
+
+// CheckNodeOps rejects unsupported string operations even inside constant-folded expressions.
+func CheckNodeOps(pkg *frontend.TypedPackage, node ast.Node) error {
 	info := pkg.Info
 	var op ir.Op
 	var spelling string
 	var operands []ast.Expr
 	switch n := node.(type) {
 	case *ast.BinaryExpr:
-		op, spelling, operands = binaryOps[n.Op], n.Op.String(), []ast.Expr{n.X, n.Y}
+		op, spelling, operands = BinaryOps[n.Op], n.Op.String(), []ast.Expr{n.X, n.Y}
 	case *ast.AssignStmt:
 		if n.Tok != token.DEFINE && n.Tok != token.ASSIGN {
-			op, spelling, operands = assignOp(n.Tok), n.Tok.String(), n.Lhs
+			op, spelling, operands = AssignOp(n.Tok), n.Tok.String(), n.Lhs
 		}
 	case *ast.IndexExpr:
 		spelling, operands = "index", []ast.Expr{n.X}
@@ -45,10 +56,10 @@ func checkNodeOps(pkg *frontend.TypedPackage, node ast.Node) error {
 	case *ast.CallExpr:
 		if info.Types[n.Fun].IsType() && len(n.Args) == 1 {
 			src, dst := info.TypeOf(n.Args[0]), info.TypeOf(n)
-			if info.Types[n].Value == nil && !types.IsInterface(dst) && isString(src) != isString(dst) {
+			if info.Types[n].Value == nil && !types.IsInterface(dst) && IsString(src) != IsString(dst) {
 				spelling, operands = "conversion", []ast.Expr{n, n.Args[0]}
 			}
-		} else if builtin := builtinName(info, n.Fun); builtin != "" && len(n.Args) > 0 {
+		} else if builtin := eval_order.BuiltinName(info, n.Fun); builtin != "" && len(n.Args) > 0 {
 			spelling = builtin
 			switch builtin {
 			case "new", "panic", "print", "println", "len":
@@ -65,7 +76,7 @@ func checkNodeOps(pkg *frontend.TypedPackage, node ast.Node) error {
 		}
 	}
 	for _, operand := range operands {
-		if isString(info.TypeOf(operand)) && op != ir.OpEq && op != ir.OpNe && op != ir.OpAdd {
+		if IsString(info.TypeOf(operand)) && op != ir.OpEq && op != ir.OpNe && op != ir.OpAdd {
 			return fmt.Errorf("%s: unsupported string %s: only equality, length and concatenation are modeled", pkg.Fset.PositionFor(node.Pos(), false), spelling)
 		}
 	}

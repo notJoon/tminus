@@ -8,6 +8,8 @@ import (
 	"go/types"
 	"slices"
 
+	"github.com/notJoon/tminus/internal/call_closure"
+	"github.com/notJoon/tminus/internal/eval_order"
 	"github.com/notJoon/tminus/internal/ir"
 )
 
@@ -72,7 +74,7 @@ func (fb *funcBuilder) harnessStatement(stmt ast.Stmt) (intrinsicKind, ast.Expr,
 	if !ok {
 		return intrinsicNone, nil, nil
 	}
-	f, _ := calleeFunc(fb.l.pkg.Info, call.Fun)
+	f, _ := eval_order.CalleeFunc(fb.l.pkg.Info, call.Fun)
 	kind := intrinsic(f)
 	if kind == intrinsicNone {
 		return intrinsicNone, nil, nil
@@ -85,16 +87,11 @@ func (fb *funcBuilder) harnessStatement(stmt ast.Stmt) (intrinsicKind, ast.Expr,
 	return kind, call.Args[0], nil
 }
 
-func harnessScalar(t types.Type) bool {
-	b, ok := t.Underlying().(*types.Basic)
-	return ok && b.Info()&(types.IsInteger|types.IsBoolean|types.IsString) != 0
-}
-
 // Passing scalars by value keeps premise calls from mutating caller state.
 // Its body and dependencies must lower without globals or abstract calls.
 func (fb *funcBuilder) premiseCall(call *ast.CallExpr) bool {
 	info := fb.l.pkg.Info
-	switch builtinName(info, call.Fun) {
+	switch eval_order.BuiltinName(info, call.Fun) {
 	case "len", "min", "max":
 		return true
 	}
@@ -106,21 +103,21 @@ func (fb *funcBuilder) premiseCall(call *ast.CallExpr) bool {
 		return false
 	}
 	sig := f.Type().(*types.Signature)
-	if recv := sig.Recv(); recv != nil && !harnessScalar(recv.Type()) {
+	if recv := sig.Recv(); recv != nil && !call_closure.IsScalar(recv.Type()) {
 		return false
 	}
 	if sig.Results().Len() != 1 || !types.Identical(sig.Results().At(0).Type().Underlying(), types.Typ[types.Bool]) {
 		return false
 	}
 	for p := range sig.Params().Variables() {
-		if !harnessScalar(p.Type()) {
+		if !call_closure.IsScalar(p.Type()) {
 			return false
 		}
 	}
 	return true
 }
 
-func (fb *funcBuilder) lowerHarness(decl *ast.FuncDecl, spec *ir.Spec) error {
+func (fb *funcBuilder) lowerGoProof(decl *ast.FuncDecl, spec *ir.Spec) error {
 	if len(fb.fn.Results) != 0 {
 		return fmt.Errorf("%s: harness must not return values", fb.l.pos(decl))
 	}

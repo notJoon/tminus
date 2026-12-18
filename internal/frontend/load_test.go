@@ -126,7 +126,7 @@ func use(id domain.ID) { consumer.Accept(id) }`,
 			t.Fatal(err)
 		}
 	}
-	pkg, _, err := LoadHarnesses(dir, "VerifyOther")
+	pkg, _, err := LoadGoProofs(dir, "VerifyOther")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,10 +3,10 @@ package lower
 import (
 	"fmt"
 	"go/ast"
-	"go/token"
 	"go/types"
 
-	"github.com/notJoon/tminus/internal/frontend"
+	"github.com/notJoon/tminus/internal/call_closure"
+	"github.com/notJoon/tminus/internal/eval_order"
 	"github.com/notJoon/tminus/internal/ir"
 )
 
@@ -45,7 +45,7 @@ func (fb *funcBuilder) evalMutexReceiver(c *ast.CallExpr, sel *ast.SelectorExpr)
 	if selection == nil || selection.Kind() != types.MethodVal {
 		return nil, fmt.Errorf("%s: unsupported mutex method expression", fb.l.pos(c))
 	}
-	if addr, _ := recvMode(fb.l.pkg.Info, sel); addr && len(selection.Index()) == 1 {
+	if addr, _ := eval_order.RecvMode(fb.l.pkg.Info, sel); addr && len(selection.Index()) == 1 {
 		p, err := fb.place(sel.X)
 		if err != nil {
 			return nil, err
@@ -57,104 +57,11 @@ func (fb *funcBuilder) evalMutexReceiver(c *ast.CallExpr, sel *ast.SelectorExpr)
 	return fb.evalReceiver(c, sel, want)
 }
 
-func isPanicFormatCall(f *types.Func) bool {
-	if f == nil || f.Pkg() == nil {
-		return false
-	}
-	switch f.Pkg().Path() {
-	case "fmt":
-		switch f.Name() {
-		case "Sprintf", "Sprint", "Errorf":
-			return true
-		}
-	case "errors":
-		return f.Name() == "New"
-	case "strconv":
-		switch f.Name() {
-		case "Itoa", "FormatInt", "FormatUint", "FormatBool":
-			return true
-		}
-	}
-	return false
-}
-
-// shortcut: reject aggregates until recursive fmt method dispatch is modeled.
-func safeFormatArg(t types.Type) bool {
-	for _, name := range []string{"String", "Error", "Format", "GoString"} {
-		if method, _, _ := types.LookupFieldOrMethod(t, false, nil, name); method != nil {
-			return false
-		}
-	}
-	if p, ok := t.Underlying().(*types.Pointer); ok {
-		t = p.Elem()
-	}
-	_, scalar := t.Underlying().(*types.Basic)
-	return scalar
-}
-
-// Selection and lowering must visit the same operands in the same order.
-func panicOperands(pkg *frontend.TypedPackage, expr ast.Expr) ([]ast.Expr, error) {
-	info := pkg.Info
-	var operands []ast.Expr
-	var collect func(ast.Expr) error
-	collect = func(expr ast.Expr) error {
-		expr = ast.Unparen(expr)
-		switch e := expr.(type) {
-		case *ast.BinaryExpr:
-			if e.Op == token.ADD && isString(info.TypeOf(e)) {
-				if err := collect(e.X); err != nil {
-					return err
-				}
-				return collect(e.Y)
-			}
-		case *ast.CallExpr:
-			if info.Types[e.Fun].IsType() && len(e.Args) == 1 && isString(info.TypeOf(e)) {
-				return collect(e.Args[0])
-			}
-			f, _ := calleeFunc(info, e.Fun)
-			if isPanicFormatCall(f) {
-				for _, arg := range e.Args {
-					if f.Pkg().Path() == "fmt" && !safeFormatArg(info.TypeOf(arg)) {
-						return fmt.Errorf("%s: unsupported panic formatting of %s: may invoke user methods", pkg.Fset.PositionFor(arg.Pos(), false), info.TypeOf(arg))
-					}
-					if err := collect(arg); err != nil {
-						return err
-					}
-				}
-				return nil
-			}
-		}
-		operands = append(operands, expr)
-		return nil
-	}
-	if err := collect(expr); err != nil {
-		return nil, err
-	}
-	return operands, nil
-}
-
-func calleeFunc(info *types.Info, fun ast.Expr) (*types.Func, *ast.SelectorExpr) {
-	switch x := ast.Unparen(fun).(type) {
-	case *ast.IndexExpr:
-		return calleeFunc(info, x.X)
-	case *ast.IndexListExpr:
-		return calleeFunc(info, x.X)
-	case *ast.Ident:
-		f, _ := info.Uses[x].(*types.Func)
-		return f, nil
-	case *ast.SelectorExpr:
-		f, _ := info.Uses[x.Sel].(*types.Func)
-		return f, x
-	default:
-		return nil, nil
-	}
-}
-
 func (fb *funcBuilder) callee(c *ast.CallExpr) (*types.Func, *ast.SelectorExpr) {
 	info := fb.l.pkg.Info
-	f, sel := calleeFunc(info, c.Fun)
+	f, sel := eval_order.CalleeFunc(info, c.Fun)
 	if f != nil && f.Type().(*types.Signature).TypeParams().Len() > 0 {
-		if target := fb.l.sel.targets[info.TypeOf(c.Fun)]; target != nil {
+		if target := fb.l.sel.Target(info.TypeOf(c.Fun)); target != nil {
 			f = target
 		}
 	}
@@ -166,11 +73,11 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	if info.Types[c.Fun].IsType() {
 		return fb.lowerConversion(c)
 	}
-	if builtin := builtinName(info, c.Fun); builtin != "" {
+	if builtin := eval_order.BuiltinName(info, c.Fun); builtin != "" {
 		return fb.lowerBuiltin(c, builtin)
 	}
 	f, sel := fb.callee(c)
-	if errorConstructor(f) {
+	if call_closure.ErrorConstructor(f) {
 		return fb.lowerError(c, f)
 	}
 	if isSyncMutexOp(f) {
@@ -199,7 +106,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		fb.emit(ir.Trap{Origin: fb.at(c), Kind: ir.TrapPanic, Cond: bad})
 		return nil, nil
 	}
-	if intrinsic(f) != intrinsicNone || fb.l.isHarnessRoot(f) {
+	if intrinsic(f) != intrinsicNone || fb.l.isGoProofRoot(f) {
 		return nil, fmt.Errorf("%s: %s can only be used as a harness entry point or top-level verification statement", fb.l.pos(c), f.FullName())
 	}
 	callee, err := fb.callTarget(c, f, sel, false)
@@ -265,7 +172,7 @@ func (fb *funcBuilder) lowerBuiltin(c *ast.CallExpr, builtin string) ([]ir.Opera
 		return []ir.Operand{fb.load(c, ty, best)}, nil
 	case "len", "cap":
 		argTy := info.TypeOf(c.Args[0])
-		if _, ok := argTy.Underlying().(*types.Slice); !ok && !(builtin == "len" && isString(argTy)) {
+		if _, ok := argTy.Underlying().(*types.Slice); !ok && !(builtin == "len" && call_closure.IsString(argTy)) {
 			return nil, fmt.Errorf("%s: unsupported nonconstant %s of %s", fb.l.pos(c), builtin, argTy)
 		}
 		value, err := fb.evalExpr(c.Args[0])
@@ -283,7 +190,7 @@ func (fb *funcBuilder) lowerBuiltin(c *ast.CallExpr, builtin string) ([]ir.Opera
 		}
 		return []ir.Operand{fb.emitEval(c, ir.Op(builtin), ty, value)}, nil
 	case "panic":
-		operands, err := panicOperands(fb.l.pkg, c.Args[0])
+		operands, err := call_closure.PanicOperands(fb.l.pkg, c.Args[0])
 		if err != nil {
 			return nil, err
 		}
@@ -343,10 +250,10 @@ func (fb *funcBuilder) callTarget(c *ast.CallExpr, f *types.Func, sel *ast.Selec
 	case !deferred && f.Pkg() != nil && f.Pkg().Path() == "math/bits":
 		callee = ir.Callee{Kind: ir.CalleeIntrinsic, Name: "bits." + f.Name()}
 		if _, ok := ir.BitsSignature(callee.Name); !ok {
-			callee = ir.Callee{Kind: ir.CalleeExtern, Name: callName(fb.l.pkg, f)}
+			callee = ir.Callee{Kind: ir.CalleeExtern, Name: call_closure.CallName(fb.l.pkg, f)}
 		}
 	case external:
-		callee = ir.Callee{Kind: ir.CalleeExtern, Name: callName(fb.l.pkg, f)}
+		callee = ir.Callee{Kind: ir.CalleeExtern, Name: call_closure.CallName(fb.l.pkg, f)}
 	case deferred:
 		return ir.Callee{}, fmt.Errorf("%s: unsupported deferred call to %s", fb.l.pos(c), f.FullName())
 	default:
@@ -354,10 +261,10 @@ func (fb *funcBuilder) callTarget(c *ast.CallExpr, f *types.Func, sel *ast.Selec
 	}
 
 	if callee.Kind == ir.CalleeIface || callee.Kind == ir.CalleeExtern {
-		if (fb.l.sel.rootMode == ModeHarness || fb.l.sel.rootMode == ModeHarnessCallee) && callee.Func == 0 {
+		if (fb.l.sel.RootMode() == ModeGoProof || fb.l.sel.RootMode() == ModeGoProofCallee) && callee.Func == 0 {
 			return ir.Callee{}, fmt.Errorf("%s: Go harness requires a modeled body for %s", fb.l.pos(c), f.FullName())
 		}
-		callee.Contract = fb.l.sel.contractIDs[f.Origin()]
+		callee.Contract = fb.l.sel.ContractID(f.Origin())
 	}
 	return callee, nil
 }
@@ -415,7 +322,7 @@ func (fb *funcBuilder) prepareDeferredCall(s *ast.DeferStmt) (func() error, erro
 	if f == nil {
 		return nil, fmt.Errorf("%s: unsupported deferred call target", fb.l.pos(c))
 	}
-	if intrinsic(f) != intrinsicNone || fb.l.isHarnessRoot(f) {
+	if intrinsic(f) != intrinsicNone || fb.l.isGoProofRoot(f) {
 		return nil, fmt.Errorf("%s: unsupported deferred call to %s", fb.l.pos(c), f.FullName())
 	}
 	callee, err := fb.callTarget(c, f, sel, true)
@@ -447,7 +354,7 @@ func (fb *funcBuilder) evalReceiver(c *ast.CallExpr, recvSel *ast.SelectorExpr, 
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
 	}
-	if err := fb.order.checkReceiver(recvSel, c.Args); err != nil {
+	if err := fb.order.CheckReceiver(recvSel, c.Args); err != nil {
 		return nil, err
 	}
 	recv := recvSel.X
@@ -463,7 +370,7 @@ func (fb *funcBuilder) evalReceiver(c *ast.CallExpr, recvSel *ast.SelectorExpr, 
 		}
 		return fb.adaptReceiver(c, base, t, want)
 	}
-	addr, deref := recvMode(fb.l.pkg.Info, recvSel)
+	addr, deref := eval_order.RecvMode(fb.l.pkg.Info, recvSel)
 	if addr {
 		return fb.address(recv, ty)
 	}

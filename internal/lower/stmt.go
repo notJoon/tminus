@@ -8,6 +8,8 @@ import (
 	"go/types"
 	"math/big"
 
+	"github.com/notJoon/tminus/internal/call_closure"
+	"github.com/notJoon/tminus/internal/eval_order"
 	"github.com/notJoon/tminus/internal/ir"
 )
 
@@ -157,7 +159,7 @@ func (fb *funcBuilder) lowerDefer(s *ast.DeferStmt) error {
 	}
 	info := fb.l.pkg.Info
 	var emit func() error
-	if f, sel := calleeFunc(info, s.Call.Fun); isSyncMutexOp(f) {
+	if f, sel := eval_order.CalleeFunc(info, s.Call.Fun); isSyncMutexOp(f) {
 		ptr, err := fb.evalMutexReceiver(s.Call, sel)
 		if err != nil || ptr == nil {
 			return err
@@ -275,7 +277,7 @@ func (fb *funcBuilder) lowerDecl(s *ast.DeclStmt) error {
 
 func (fb *funcBuilder) lowerAssign(s *ast.AssignStmt) error {
 	if s.Tok != token.DEFINE && s.Tok != token.ASSIGN {
-		op := assignOp(s.Tok)
+		op := call_closure.AssignOp(s.Tok)
 		if op == "" {
 			return fmt.Errorf("%s: unsupported assignment operator %s", fb.l.pos(s), s.Tok)
 		}
@@ -294,7 +296,7 @@ func (fb *funcBuilder) lowerAssign(s *ast.AssignStmt) error {
 
 // Capture destination addresses before evaluating the right side.
 func (fb *funcBuilder) assignmentPlaces(targets, rhs []ast.Expr) ([]loweredPlace, error) {
-	if err := fb.order.checkAssign(targets, rhs); err != nil {
+	if err := fb.order.CheckAssign(targets, rhs); err != nil {
 		return nil, err
 	}
 	places := make([]loweredPlace, len(targets))
@@ -346,7 +348,7 @@ func (fb *funcBuilder) commitAssign(s ast.Node, targets []ast.Expr, places []low
 }
 
 func (fb *funcBuilder) update(n ast.Node, lhs ast.Expr, op ir.Op, rhs ast.Expr) error {
-	if err := fb.order.checkUpdate(n, lhs, rhs); err != nil {
+	if err := fb.order.CheckUpdate(n, lhs, rhs); err != nil {
 		return err
 	}
 	place, err := fb.place(lhs)
@@ -412,7 +414,7 @@ func constantArrayLen(info *types.Info, expr ast.Expr) bool {
 }
 
 func (fb *funcBuilder) lowerRange(s *ast.RangeStmt) error {
-	if v := fb.order.addressedIn(s.Pos(), s.End()); v != nil {
+	if v := fb.order.AddressedIn(s.Pos(), s.End()); v != nil {
 		return fmt.Errorf("%s: unsupported address of loop variable %s", fb.l.pos(s), v.Name())
 	}
 	info := fb.l.pkg.Info
@@ -551,7 +553,7 @@ func (fb *funcBuilder) lowerRangeLoop(
 }
 
 func (fb *funcBuilder) lowerFor(s *ast.ForStmt) error {
-	if v := fb.order.addressedIn(s.Pos(), s.End()); v != nil {
+	if v := fb.order.AddressedIn(s.Pos(), s.End()); v != nil {
 		return fmt.Errorf("%s: unsupported address of loop variable %s", fb.l.pos(s), v.Name())
 	}
 	if err := fb.lowerStmt(s.Init); err != nil {

@@ -4,6 +4,7 @@ import (
 	"go/types"
 	"math/bits"
 
+	"github.com/notJoon/tminus/internal/call_closure"
 	"github.com/notJoon/tminus/internal/ir"
 	"github.com/notJoon/tminus/internal/spec"
 	"github.com/notJoon/tminus/tm"
@@ -60,21 +61,21 @@ func VerifyIsUntypedNilSentinelSat(ty ir.TypeID) {
 	tm.Assert(!got)
 }
 
-// Verifies lowerer.isHarnessRoot checks both rootMode == ModeHarness and pointer identity f == l.sel.root.
+// Verifies lowerer.isGoProofRoot checks both RootMode == ModeGoProof and pointer identity f == l.sel.Root.
 func VerifyIsHarnessRootModeAndPointer(mode FuncMode) {
 	root := &types.Func{}
 	other := &types.Func{}
-	l := lowerer{sel: Selection{root: root, rootMode: mode}}
-	tm.Assert(l.isHarnessRoot(root) == (mode == ModeHarness))
-	tm.Assert(!l.isHarnessRoot(other))
-	tm.Assert(!l.isHarnessRoot(nil))
+	l := lowerer{sel: call_closure.WithRoot(root, mode)}
+	tm.Assert(l.isGoProofRoot(root) == (mode == ModeGoProof))
+	tm.Assert(!l.isGoProofRoot(other))
+	tm.Assert(!l.isGoProofRoot(nil))
 }
 
-// Counterexample + playback: when l.sel.root is nil and mode == ModeHarness (1), isHarnessRoot(nil) is true.
+// Counterexample + playback: when l.sel.Root is nil and mode == ModeGoProof (1), isGoProofRoot(nil) is true.
 func VerifyIsHarnessRootZeroReceiverNilMatchSat(mode FuncMode) {
 	tm.Expect("sat")
-	l := lowerer{sel: Selection{rootMode: mode}}
-	matched := l.isHarnessRoot(nil)
+	l := lowerer{sel: call_closure.WithRoot(nil, mode)}
+	matched := l.isGoProofRoot(nil)
 	tm.Assert(!matched)
 }
 

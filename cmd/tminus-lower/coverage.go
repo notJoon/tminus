@@ -46,7 +46,7 @@ func measureCoverage(dirs []string, out io.Writer) error {
 			if err == nil {
 				row.Lowered++
 				// The harness callee mode only adds rejections, so skip it for failures.
-				if prog, err := lower.LowerFunc(harness, f, lower.ModeHarnessCallee); err == nil {
+				if prog, err := lower.LowerFunc(harness, f, lower.ModeGoProofCallee); err == nil {
 					if _, err := ircheck.Check(prog); err == nil {
 						row.HarnessLowered++
 					}

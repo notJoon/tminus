@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/notJoon/tminus/internal/call_closure"
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 	"github.com/notJoon/tminus/internal/ircheck"
@@ -31,18 +32,25 @@ func Run(x int) int { return table[x] + read(x) + id(x) }`
 		t.Fatal(err)
 	}
 	root := pkg.Pkg.Scope().Lookup("Run").(*types.Func)
-	sel, err := selectRoots(pkg, &spec.Suite{Specs: []spec.Case{{ID: "Run"}}}, root, ModeFunction)
+	sel, err := call_closure.BuildRoot(pkg, &spec.Suite{Specs: []spec.Case{{ID: "Run"}}}, root, ModeFunction)
 	if err != nil {
 		t.Fatal(err)
 	}
-	lit := sel.tables[pkg.Pkg.Scope().Lookup("table")]
-	if lit == nil || len(sel.contexts) != 2 {
-		t.Fatal("expected one table and two specializations")
+	lit := sel.Table(pkg.Pkg.Scope().Lookup("table"))
+	if lit == nil {
+		t.Fatal("expected one constant table")
 	}
-	for fn, ctx := range sel.contexts {
-		if got := ctx.Info.TypeOf(lit) != nil; got != (fn.Name() == "read[int]") {
-			t.Errorf("%s has table info = %t", fn.Name(), got)
+	specializations := 0
+	for _, obj := range sel.Decls {
+		if ctx := sel.Context(obj); ctx != nil {
+			specializations++
+			if got := ctx.Info.TypeOf(lit) != nil; got != (obj.Name() == "read[int]") {
+				t.Errorf("%s has table info = %t", obj.Name(), got)
+			}
 		}
+	}
+	if specializations != 2 {
+		t.Fatalf("expected two specializations, got %d", specializations)
 	}
 }
 

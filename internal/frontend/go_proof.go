@@ -84,10 +84,10 @@ func LoadCoverage(dir string) (production, harness *TypedPackage, err error) {
 	return &local, harness, nil
 }
 
-// LoadHarnesses uses the Go command's active build configuration (`go list`) to select
-// production and same-package harness files. Ordinary tests are independent.
-// A nonempty only keeps the named harness; no match yields no roots.
-func LoadHarnesses(dir, only string) (*TypedPackage, []*types.Func, error) {
+// LoadGoProofs uses the Go command's active build configuration (`go list`) to select
+// production and same-package Go proof (*_tminus_test.go) files. Ordinary tests are
+// independent. A nonempty only keeps the named VerifyXxx function; no match yields no roots.
+func LoadGoProofs(dir, only string) (*TypedPackage, []*types.Func, error) {
 	files, err := lowerableFiles(dir)
 	if err != nil {
 		return nil, nil, err

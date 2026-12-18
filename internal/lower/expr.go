@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"slices"
 
+	"github.com/notJoon/tminus/internal/call_closure"
 	"github.com/notJoon/tminus/internal/ir"
 )
 
@@ -99,7 +100,7 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 			}
 			return fb.shortCircuit(e, lhs, e.Op == token.LOR, func() (ir.Operand, error) { return fb.evalExpr(e.Y) })
 		}
-		op := binaryOps[e.Op]
+		op := call_closure.BinaryOps[e.Op]
 		if op == "" {
 			return nil, fmt.Errorf("%s: unsupported binary operator %s", fb.l.pos(e), e.Op)
 		}
@@ -346,6 +347,73 @@ func (fb *funcBuilder) exprList(es []ast.Expr) ([]ir.Operand, error) {
 		}
 	}
 	return fb.orderedOperands(es)
+}
+
+// Each independent scalar read can observe any boundary between sibling calls.
+func (fb *funcBuilder) orderedOperands(es []ast.Expr) ([]ir.Operand, error) {
+	vals := make([]ir.Operand, len(es))
+	var calls []int
+	slots := make(map[int]ir.Local)
+	if len(es) > 1 {
+		calls = make([]int, len(es))
+		reads := make([]bool, len(es))
+		total := 0
+		for i, e := range es {
+			fx := fb.order.Effects(e)
+			calls[i], reads[i] = fx.Calls, fx.Read
+			total += fx.Calls
+		}
+		for i, e := range es {
+			if !reads[i] || total == calls[i] {
+				continue
+			}
+			if !fb.order.RepeatableRead(e) {
+				return nil, fmt.Errorf("%s: unsupported evaluation order across calls", fb.l.pos(e))
+			}
+			if slices.ContainsFunc(calls, func(n int) bool { return n > 1 }) {
+				return nil, fmt.Errorf("%s: unsupported evaluation order across nested calls", fb.l.pos(e))
+			}
+			v, err := fb.evalExpr(e)
+			if err != nil {
+				return nil, err
+			}
+			slot := fb.tempLocal(fb.operandType(v))
+			slots[i] = slot
+			fb.emit(ir.Assign{Origin: fb.at(e), Dst: slot, Src: v})
+		}
+	}
+	for i, e := range es {
+		if _, ok := slots[i]; ok {
+			continue
+		}
+		v, err := fb.evalExpr(e)
+		if err != nil {
+			return nil, err
+		}
+		vals[i] = v
+		if len(slots) == 0 || calls[i] == 0 {
+			continue
+		}
+		for j, read := range es {
+			slot, ok := slots[j]
+			if !ok {
+				continue
+			}
+			v, err := fb.evalExpr(read)
+			if err != nil {
+				return nil, err
+			}
+			dst := fb.allocValue(fb.l.types.boolType())
+			fb.emit(ir.Choose{Origin: fb.at(read), Dst: dst})
+			fb.emitIf(read, ir.Value{ID: dst}, ir.Block{ir.Assign{Origin: fb.at(read), Dst: slot, Src: v}}, nil)
+		}
+	}
+	for i, e := range es {
+		if slot, ok := slots[i]; ok {
+			vals[i] = fb.load(e, fb.fn.Locals[slot.Local].Type, slot)
+		}
+	}
+	return vals, nil
 }
 
 // Go converts an untyped constant shift count to uint.
