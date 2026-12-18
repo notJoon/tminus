@@ -184,19 +184,11 @@ func inRange[I ~int](id I, n int) bool {
 func validTypeID(p *ir.Program, id ir.TypeID) bool { return inRange(id, len(p.Types)) }
 func validFuncID(p *ir.Program, id ir.FuncID) bool { return inRange(id, len(p.Funcs)) }
 
-func isNamedType(p *ir.Program, id ir.TypeID) bool {
+func isType[T ir.Type](p *ir.Program, id ir.TypeID) bool {
 	if !validTypeID(p, id) {
 		return false
 	}
-	_, ok := p.Types[id].(ir.NamedType)
-	return ok
-}
-
-func isInterfaceType(p *ir.Program, id ir.TypeID) bool {
-	if !validTypeID(p, id) {
-		return false
-	}
-	_, ok := p.Types[id].(ir.InterfaceType)
+	_, ok := p.Types[id].(T)
 	return ok
 }
 

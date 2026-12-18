@@ -37,9 +37,9 @@ func scanPackage(dir, only string, out io.Writer) error {
 
 func writeProgramRow(enc *json.Encoder, name string, prog *ir.Program, err error) error {
 	row := struct {
-		ID      string                  `json:"id"`
+		ID      string           `json:"id"`
 		Program *ircheck.Program `json:"program,omitempty"`
-		Error   string                  `json:"error,omitempty"`
+		Error   string           `json:"error,omitempty"`
 	}{ID: name}
 	if err == nil {
 		row.Program, err = ircheck.Validate(prog)

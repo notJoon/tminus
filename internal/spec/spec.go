@@ -233,7 +233,6 @@ func resolvePackageDir(path string, suite *Suite) error {
 		}
 		suite.sourceRoot = root
 		suite.PackageDir = strings.ReplaceAll(suite.PackageDir, "${GNO_DIR}", root)
-		return nil
 	}
 	if suite.PackageDir == "" {
 		return fmt.Errorf("spec %s: missing package_dir", path)

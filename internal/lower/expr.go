@@ -222,18 +222,18 @@ func (fb *funcBuilder) lowerMake(c *ast.CallExpr) ([]ir.Operand, error) {
 			return nil, fmt.Errorf("%s: make capacity %d smaller than length %d", fb.l.pos(c), capacity, length)
 		}
 	}
+	idxTy := fb.l.types.int64Type()
 	if lenConst && capConst {
-		return fb.lowerConstMake(c, goTy, sliceTy, length, capacity)
+		return fb.lowerConstMake(c, goTy, sliceTy, idxTy, length, capacity)
 	}
-	return fb.lowerDynamicMake(c, sliceTy)
+	return fb.lowerDynamicMake(c, sliceTy, idxTy)
 }
 
-func (fb *funcBuilder) lowerConstMake(c *ast.CallExpr, goTy types.Type, sliceTy ir.TypeID, length, capacity int64) ([]ir.Operand, error) {
+func (fb *funcBuilder) lowerConstMake(c *ast.CallExpr, goTy types.Type, sliceTy, idxTy ir.TypeID, length, capacity int64) ([]ir.Operand, error) {
 	ptrTy, arrTy, err := fb.l.types.backingArray(goTy, capacity)
 	if err != nil {
 		return nil, err
 	}
-	idxTy := fb.l.types.int64Type()
 	arrPtr := fb.allocValue(ptrTy)
 	fb.emit(ir.New{Origin: fb.at(c), Dst: arrPtr, Type: arrTy})
 	lo := ir.Const{Type: idxTy, Int: big.NewInt(0)}
@@ -241,12 +241,11 @@ func (fb *funcBuilder) lowerConstMake(c *ast.CallExpr, goTy types.Type, sliceTy 
 	return []ir.Operand{fb.emitEval(c, ir.OpSlice, sliceTy, ir.Value{ID: arrPtr}, lo, hi)}, nil
 }
 
-func (fb *funcBuilder) lowerDynamicMake(c *ast.CallExpr, sliceTy ir.TypeID) ([]ir.Operand, error) {
+func (fb *funcBuilder) lowerDynamicMake(c *ast.CallExpr, sliceTy, idxTy ir.TypeID) ([]ir.Operand, error) {
 	makeArgs, err := fb.orderedOperands(c.Args[1:])
 	if err != nil {
 		return nil, err
 	}
-	idxTy := fb.l.types.int64Type()
 	boolTy := fb.l.types.boolType()
 	zero := ir.Const{Type: idxTy, Int: big.NewInt(0)}
 	for i, arg := range makeArgs {
@@ -581,9 +580,9 @@ func (fb *funcBuilder) reslice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, erro
 	if e.Low != nil {
 		lo = args[1]
 	}
-	hi := fb.emitEval(e, ir.OpLen, idxTy, sl)
-	if e.High != nil {
-		hi = args[len(args)-1]
+	hi := args[len(args)-1]
+	if e.High == nil {
+		hi = fb.emitEval(e, ir.OpLen, idxTy, sl)
 	}
 	fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: fb.emitEval(e, ir.OpLt, boolTy, lo, zero)})
 	fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: fb.emitEval(e, ir.OpLt, boolTy, hi, lo)})

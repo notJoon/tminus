@@ -59,21 +59,21 @@ type Closure struct {
 }
 
 // Read-only accessors for IR emission.
-func (c *Closure) ContractTargets() []string                       { return c.contractTargets }
-func (c *Closure) ContractID(f *types.Func) *ir.ContractID         { return c.contractIDs[f] }
-func (c *Closure) Node(obj types.Object) ast.Node                  { return c.nodes[obj] }
+func (c *Closure) ContractTargets() []string                  { return c.contractTargets }
+func (c *Closure) ContractID(f *types.Func) *ir.ContractID    { return c.contractIDs[f] }
+func (c *Closure) Node(obj types.Object) ast.Node             { return c.nodes[obj] }
 func (c *Closure) Context(obj types.Object) *frontend.Package { return c.contexts[obj] }
-func (c *Closure) HasBody(obj types.Object) bool                   { return c.bodies[obj] }
-func (c *Closure) Target(inst types.Type) *types.Func              { return c.targets[inst] }
-func (c *Closure) Table(obj types.Object) *ast.CompositeLit        { return c.tables[obj] }
-func (c *Closure) Root() *types.Func                               { return c.root }
-func (c *Closure) RootMode() Mode                                  { return c.rootMode }
-func (c *Closure) Specs() []SpecSelection                          { return c.specs }
-func (c *Closure) Worlds() *WorldCache                             { return &c.worlds }
-func (c *Closure) Fields() FieldUses                               { return c.fields }
-func (c *Closure) Methods() MethodUses                             { return c.methods }
-func (c *Closure) Opaque() OpaqueErrors                            { return c.opaque }
-func (c *Closure) UsesInterfaces() bool                            { return c.usesInterfaces }
+func (c *Closure) HasBody(obj types.Object) bool              { return c.bodies[obj] }
+func (c *Closure) Target(inst types.Type) *types.Func         { return c.targets[inst] }
+func (c *Closure) Table(obj types.Object) *ast.CompositeLit   { return c.tables[obj] }
+func (c *Closure) Root() *types.Func                          { return c.root }
+func (c *Closure) RootMode() Mode                             { return c.rootMode }
+func (c *Closure) Specs() []SpecSelection                     { return c.specs }
+func (c *Closure) Worlds() *WorldCache                        { return &c.worlds }
+func (c *Closure) Fields() FieldUses                          { return c.fields }
+func (c *Closure) Methods() MethodUses                        { return c.methods }
+func (c *Closure) Opaque() OpaqueErrors                       { return c.opaque }
+func (c *Closure) UsesInterfaces() bool                       { return c.usesInterfaces }
 
 // WithRoot returns an otherwise empty Closure with root and mode set (for unit/proof tests).
 func WithRoot(root *types.Func, mode Mode) Closure {

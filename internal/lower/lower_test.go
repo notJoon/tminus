@@ -885,6 +885,40 @@ func InvertWords(x uint64) uint64 {
 	}
 }
 
+func TestResliceEmitsLenOnlyWithoutHigh(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/p\ngo 1.24\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	src := "package p\n\nfunc Bounded(s []int) []int { return s[1:2] }\n\nfunc Open(s []int) []int { return s[1:] }\n"
+	if err := os.WriteFile(filepath.Join(dir, "p.go"), []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := frontend.Load(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]int{"Bounded": 0, "Open": 1} {
+		prog, err := lower.Func(pkg, pkg.Pkg.Scope().Lookup(name).(*types.Func), lower.ModeFunction)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fn := slices.IndexFunc(prog.Funcs, func(f ir.Func) bool { return f.Name == name })
+		if fn < 0 {
+			t.Fatalf("missing lowered function %s", name)
+		}
+		got := 0
+		for _, s := range prog.Funcs[fn].Body {
+			if e, ok := s.(ir.Eval); ok && e.Op == ir.OpLen {
+				got++
+			}
+		}
+		if got != want {
+			t.Errorf("%s: %d len evals, want %d", name, got, want)
+		}
+	}
+}
+
 func TestImportedTypes(t *testing.T) {
 	dir := t.TempDir()
 	for name, src := range map[string]string{

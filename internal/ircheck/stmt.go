@@ -257,28 +257,23 @@ func (fc *funcChecker) operandType(op ir.Operand) (ir.TypeID, error) {
 		if !validTypeID(fc.prog, v.Type) {
 			return 0, fmt.Errorf("Const TypeID %d out of range", v.Type)
 		}
-		switch fc.underlying(v.Type).(type) {
+		base := fc.underlying(v.Type)
+		_, isStr := base.(ir.StringType)
+		if !isStr && v.StringHex != "" {
+			return 0, errors.New("string literal on non-string Const")
+		}
+		switch base.(type) {
 		case ir.StringType:
 			if v.Int != nil || v.Bool {
 				return 0, errors.New("numeric or boolean literal on string Const")
 			}
 		case ir.IntType:
-			if v.StringHex != "" {
-				return 0, errors.New("string literal on non-string Const")
-			}
 			if v.Bool {
 				return 0, errors.New("bool literal on int Const")
 			}
 		case ir.BoolType:
-			if v.StringHex != "" {
-				return 0, errors.New("string literal on non-string Const")
-			}
 			if v.Int != nil {
 				return 0, errors.New("int literal on bool Const")
-			}
-		default:
-			if v.StringHex != "" {
-				return 0, errors.New("string literal on non-string Const")
 			}
 		}
 		return v.Type, nil

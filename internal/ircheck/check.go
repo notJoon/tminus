@@ -122,7 +122,7 @@ func checkType(p *ir.Program, i int, ty ir.Type) error {
 	case ir.InterfaceType:
 		return checkInterfaceType(p, i, t)
 	case ir.NamedType:
-		if !validTypeID(p, t.Underlying) || isNamedType(p, t.Underlying) {
+		if !validTypeID(p, t.Underlying) || isType[ir.NamedType](p, t.Underlying) {
 			return fmt.Errorf("types[%d]: invalid underlying type", i)
 		}
 		for _, m := range t.Methods {
@@ -146,7 +146,7 @@ func checkInterfaceType(p *ir.Program, i int, t ir.InterfaceType) error {
 		if named, ok := p.Types[id].(ir.NamedType); ok {
 			base = named.Underlying
 		}
-		if !validTypeID(p, base) || isNamedType(p, base) || isInterfaceType(p, base) {
+		if !validTypeID(p, base) || isType[ir.NamedType](p, base) || isType[ir.InterfaceType](p, base) {
 			return fmt.Errorf("types[%d].implementors[%d]: type %d must be concrete", i, j, id)
 		}
 	}
@@ -415,7 +415,7 @@ func checkSignature(p *ir.Program, fid ir.FuncID, fn *ir.Func) error {
 	}
 
 	if r := fn.Recv; r != nil {
-		if !isNamedType(p, r.Type) || len(fn.Params) == 0 {
+		if !isType[ir.NamedType](p, r.Type) || len(fn.Params) == 0 {
 			return fmt.Errorf("func %s: invalid receiver", fn.Name)
 		}
 		ty := fn.Locals[fn.Params[0]].Type

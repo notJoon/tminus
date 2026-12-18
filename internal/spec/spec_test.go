@@ -46,6 +46,17 @@ func TestValidateSpecAcceptsPrefixedKeywordNames(t *testing.T) {
 	}
 }
 
+func TestResolvePackageDirRelativeAfterGnoDir(t *testing.T) {
+	t.Setenv("GNO_DIR", "/gno")
+	suite := Suite{PackageDir: "../${GNO_DIR}/pkg"}
+	if err := resolvePackageDir("/specs/a.spec.json", &suite); err != nil {
+		t.Fatal(err)
+	}
+	if suite.PackageDir != "/gno/pkg" {
+		t.Fatalf("PackageDir = %q, want /gno/pkg", suite.PackageDir)
+	}
+}
+
 func TestPredicateQuotedTokens(t *testing.T) {
 	const text = "  (= |a \"b\"| \"post_x\"\"quote\" |pre_a|)"
 	var c Case

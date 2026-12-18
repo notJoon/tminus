@@ -297,18 +297,18 @@ func validateCase(c *Case) error {
 	if c.RecursionDepth != nil && *c.RecursionDepth < 0 {
 		return fmt.Errorf("spec %s: negative recursion_depth", c.ID)
 	}
-	if err := normalizeCaseExpect(c); err != nil {
-		return err
-	}
-	if !c.Outcome.Valid() {
-		return fmt.Errorf("spec %s: invalid outcome %q", c.ID, c.Outcome)
-	}
 	for name, exprs := range c.Contracts {
 		for i, e := range exprs {
 			if err := checkPred(e); err != nil {
 				return fmt.Errorf("spec %s contracts[%s][%d]: %w", c.ID, name, i, err)
 			}
 		}
+	}
+	if err := normalizeCaseExpect(c); err != nil {
+		return err
+	}
+	if !c.Outcome.Valid() {
+		return fmt.Errorf("spec %s: invalid outcome %q", c.ID, c.Outcome)
 	}
 	for i, def := range c.SMTDefs {
 		if err := validateSMTDef(def); err != nil {

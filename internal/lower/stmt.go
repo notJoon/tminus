@@ -433,24 +433,24 @@ func (fb *funcBuilder) lowerRange(s *ast.RangeStmt) error {
 		return fmt.Errorf("%s: unsupported address of loop variable %s", fb.l.pos(s), v.Name())
 	}
 	xType := fb.l.pkg.Info.TypeOf(s.X).Underlying()
+	idxTy := fb.l.types.int64Type()
+	boolTy := fb.l.types.boolType()
 	if p, ok := xType.(*types.Pointer); ok && !rangeReadsElement(s) {
 		xType = p.Elem().Underlying()
 	}
 	switch t := xType.(type) {
 	case *types.Slice:
-		return fb.lowerRangeSlice(s)
+		return fb.lowerRangeSlice(s, idxTy, boolTy)
 	case *types.Array:
-		return fb.lowerRangeArray(s, t)
+		return fb.lowerRangeArray(s, t, idxTy, boolTy)
 	case *types.Basic:
-		return fb.lowerRangeInt(s, t)
+		return fb.lowerRangeInt(s, t, boolTy)
 	default:
 		return fmt.Errorf("%s: unsupported Go statement *ast.RangeStmt over %s", fb.l.pos(s), xType)
 	}
 }
 
-func (fb *funcBuilder) lowerRangeSlice(s *ast.RangeStmt) error {
-	idxTy := fb.l.types.int64Type()
-	boolTy := fb.l.types.boolType()
+func (fb *funcBuilder) lowerRangeSlice(s *ast.RangeStmt, idxTy, boolTy ir.TypeID) error {
 	sv, err := fb.evalExpr(s.X)
 	if err != nil {
 		return err
@@ -473,9 +473,7 @@ func (fb *funcBuilder) lowerRangeSlice(s *ast.RangeStmt) error {
 	})
 }
 
-func (fb *funcBuilder) lowerRangeArray(s *ast.RangeStmt, t *types.Array) error {
-	idxTy := fb.l.types.int64Type()
-	boolTy := fb.l.types.boolType()
+func (fb *funcBuilder) lowerRangeArray(s *ast.RangeStmt, t *types.Array, idxTy, boolTy ir.TypeID) error {
 	limLocal := fb.tempLocal(idxTy)
 	fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: limLocal, Src: ir.Const{Type: idxTy, Int: big.NewInt(t.Len())}})
 	if !rangeReadsElement(s) {
@@ -501,7 +499,7 @@ func (fb *funcBuilder) lowerRangeArray(s *ast.RangeStmt, t *types.Array) error {
 	})
 }
 
-func (fb *funcBuilder) lowerRangeInt(s *ast.RangeStmt, t *types.Basic) error {
+func (fb *funcBuilder) lowerRangeInt(s *ast.RangeStmt, t *types.Basic, boolTy ir.TypeID) error {
 	if t.Info()&types.IsInteger == 0 {
 		return fmt.Errorf("%s: unsupported range over %s", fb.l.pos(s), t)
 	}
@@ -512,7 +510,7 @@ func (fb *funcBuilder) lowerRangeInt(s *ast.RangeStmt, t *types.Basic) error {
 	keyTy := fb.operandType(nv)
 	limLocal := fb.tempLocal(keyTy)
 	fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: limLocal, Src: nv})
-	return fb.lowerRangeLoop(s, keyTy, fb.l.types.boolType(), limLocal, nil)
+	return fb.lowerRangeLoop(s, keyTy, boolTy, limLocal, nil)
 }
 
 func (fb *funcBuilder) lowerRangeLoop(

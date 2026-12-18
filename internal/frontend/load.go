@@ -179,19 +179,31 @@ func load(cfg loadConfig) (*Package, error) {
 
 	info := NewTypeInfo()
 	sources := map[*types.Package]bool{}
-	var dependencies []*ast.File
-	var initOrder []*types.Initializer
 	conf := types.Config{Importer: gcImporter(fset, exports)}
+	var loader *harnessLoader
 	if cfg.harness {
-		conf.Importer = harnessImporter(fset, root, exports, conf, info, sources, &dependencies, &initOrder)
+		loader = &harnessLoader{
+			fset:    fset,
+			root:    root,
+			exports: exports,
+			gc:      conf.Importer,
+			info:    info,
+			sources: sources,
+			loaded:  map[string]*types.Package{},
+		}
+		conf.Importer = loader
 	}
 
 	pkg, err := conf.Check(parsed[0].Name.Name, fset, parsed, info)
 	if err != nil {
 		return nil, fmt.Errorf("type-check %s: %w", cfg.dir, err)
 	}
-	if len(initOrder) > 0 {
-		info.InitOrder = append(initOrder, info.InitOrder...)
+	var dependencies []*ast.File
+	if loader != nil {
+		dependencies = loader.dependencies
+		if len(loader.initOrder) > 0 {
+			info.InitOrder = append(loader.initOrder, info.InitOrder...)
+		}
 	}
 	sources[pkg] = true
 	return &Package{
@@ -235,67 +247,59 @@ func gcImporter(fset *token.FileSet, exports map[string]exportInfo) types.Import
 	})
 }
 
-func harnessImporter(
-	fset *token.FileSet,
-	root string,
-	exports map[string]exportInfo,
-	conf types.Config,
-	info *types.Info,
-	sources map[*types.Package]bool,
-	dependencies *[]*ast.File,
-	initOrder *[]*types.Initializer,
-) types.Importer {
-	gc := conf.Importer
-	loaded := map[string]*types.Package{}
-	var imp types.Importer
-	imp = importFunc(func(path string) (*types.Package, error) {
-		if pkg := loaded[path]; pkg != nil {
-			return pkg, nil
-		}
-		entry := exports[path]
-		local := entry.sourceIn(root)
-		// The gc importer owns a separate package cache. Check consumers of
-		// source types with this importer so both paths share named types.
-		if !local && !slices.ContainsFunc(entry.Deps, func(dep string) bool {
-			return exports[dep].sourceIn(root)
-		}) {
-			return gc.Import(path)
-		}
-		if entry.Error != nil {
-			return nil, errors.New(entry.Error.Err)
-		}
-
-		subConf := conf
-		subConf.Importer = imp
-		facts, base, names := info, root, entry.GoFiles
-		if !local {
-			subConf.IgnoreFuncBodies = true
-			facts, base, names = nil, "", entry.CompiledGoFiles
-		}
-		files, err := parseSources(fset, base, entry.Dir, names)
-		if err != nil {
-			return nil, err
-		}
-		pkg, err := subConf.Check(path, fset, files, facts)
-		if err != nil {
-			return nil, err
-		}
-		loaded[path] = pkg
-		if local {
-			sources[pkg] = true
-			*dependencies = append(*dependencies, files...)
-			// go/types overwrites Info.InitOrder on each Check call; accumulate
-			// imported source packages in topological import order.
-			*initOrder = append(*initOrder, info.InitOrder...)
-		}
-		return pkg, nil
-	})
-	return imp
+type harnessLoader struct {
+	fset         *token.FileSet
+	root         string
+	exports      map[string]exportInfo
+	gc           types.Importer
+	info         *types.Info
+	sources      map[*types.Package]bool
+	loaded       map[string]*types.Package
+	dependencies []*ast.File
+	initOrder    []*types.Initializer
 }
 
-type importFunc func(string) (*types.Package, error)
+func (h *harnessLoader) Import(path string) (*types.Package, error) {
+	if pkg := h.loaded[path]; pkg != nil {
+		return pkg, nil
+	}
+	entry := h.exports[path]
+	local := entry.sourceIn(h.root)
+	// The gc importer owns a separate package cache. Check consumers of
+	// source types with this importer so both paths share named types.
+	if !local && !slices.ContainsFunc(entry.Deps, func(dep string) bool {
+		return h.exports[dep].sourceIn(h.root)
+	}) {
+		return h.gc.Import(path)
+	}
+	if entry.Error != nil {
+		return nil, errors.New(entry.Error.Err)
+	}
 
-func (f importFunc) Import(path string) (*types.Package, error) { return f(path) }
+	conf := types.Config{Importer: h}
+	facts, base, names := h.info, h.root, entry.GoFiles
+	if !local {
+		conf.IgnoreFuncBodies = true
+		facts, base, names = nil, "", entry.CompiledGoFiles
+	}
+	files, err := parseSources(h.fset, base, entry.Dir, names)
+	if err != nil {
+		return nil, err
+	}
+	pkg, err := conf.Check(path, h.fset, files, facts)
+	if err != nil {
+		return nil, err
+	}
+	h.loaded[path] = pkg
+	if local {
+		h.sources[pkg] = true
+		h.dependencies = append(h.dependencies, files...)
+		// go/types overwrites Info.InitOrder on each Check call; accumulate
+		// imported source packages in topological import order.
+		h.initOrder = append(h.initOrder, h.info.InitOrder...)
+	}
+	return pkg, nil
+}
 
 func parseSources(fset *token.FileSet, root, dir string, names []string) ([]*ast.File, error) {
 	parsed := make([]*ast.File, 0, len(names))
@@ -380,11 +384,14 @@ func importExports(dir string, files []*ast.File, goRoot string, harness bool) (
 		mod = "-mod=vendor"
 		goBin = filepath.Join(goRoot, "bin", "go")
 	}
-	args := []string{"list", mod, "-e", "-export", "-json=ImportPath,Export,Error"}
+	args := []string{"list", mod, "-e", "-export"}
+	jsonFlag := "-json=ImportPath,Export,Error"
 	if harness {
-		args = []string{"list", mod, "-e", "-export", "-deps", "-compiled", "-json=ImportPath,Export,Error,Module,Dir,GoFiles,CgoFiles,CompiledGoFiles,Deps"}
+		args = append(args, "-deps", "-compiled")
+		jsonFlag = "-json=ImportPath,Export,Error,Module,Dir,GoFiles,CgoFiles,CompiledGoFiles,Deps"
 	}
-	args = append(append(args, "--"), paths...)
+	args = append(args, jsonFlag, "--")
+	args = append(args, paths...)
 
 	cmd := exec.Command(goBin, args...)
 	cmd.Dir = dir
