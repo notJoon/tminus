@@ -26,6 +26,9 @@ func BinaryOp(tok token.Token) ir.Op {
 // AssignOp maps a compound assignment token (e.g. +=) to its corresponding IR operator.
 // Compound assignment tokens have the same relative order as their binary operators.
 func AssignOp(tok token.Token) ir.Op {
+	if tok < token.ADD_ASSIGN || tok > token.AND_NOT_ASSIGN {
+		return ""
+	}
 	return binaryOps[tok-token.ADD_ASSIGN+token.ADD]
 }
 

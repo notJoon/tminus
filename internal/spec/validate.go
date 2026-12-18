@@ -158,7 +158,7 @@ func parseSMTStructure(raw string, allowTopDefine bool, predicate *Predicate) er
 			if predicate != nil {
 				predicate.Symbols[sym] = true
 			}
-			if err := checkHead(strings.ToLower(sym)); err != nil {
+			if err := checkHead(sym); err != nil {
 				return err
 			}
 			i = next
@@ -170,7 +170,7 @@ func parseSMTStructure(raw string, allowTopDefine bool, predicate *Predicate) er
 			if predicate != nil {
 				predicate.Symbols[sym] = true
 			}
-			if err := checkHead(strings.ToLower(sym)); err != nil {
+			if err := checkHead(sym); err != nil {
 				return err
 			}
 			i = next
@@ -272,6 +272,7 @@ func validateSuiteIDs(suite *Suite) error {
 			return fmt.Errorf("%s: duplicate spec id %q", path, id)
 		}
 		seenIDs[id] = true
+		c.ID = id
 	}
 	return nil
 }
@@ -374,10 +375,10 @@ func validateCaseSteps(id string, steps []Step, seenDecls map[string]bool) error
 		}
 		if st.Snapshot != "" {
 			if err := validateSMTIdent(st.Snapshot); err != nil {
-				return fmt.Errorf("steps[%d].snapshot: %w", i, err)
+				return fmt.Errorf("spec %s steps[%d].snapshot: %w", id, i, err)
 			}
 			if labels[st.Snapshot] {
-				return fmt.Errorf("steps[%d]: reserved or duplicate snapshot %q", i, st.Snapshot)
+				return fmt.Errorf("spec %s steps[%d]: reserved or duplicate snapshot %q", id, i, st.Snapshot)
 			}
 			labels[st.Snapshot] = true
 		}

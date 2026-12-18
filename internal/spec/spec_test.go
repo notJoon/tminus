@@ -244,3 +244,40 @@ func TestDocumentedSpecFields(t *testing.T) {
 		t.Errorf("expected fields %v, documented %v", expected, documented)
 	}
 }
+
+func TestPredicateCommandCase(t *testing.T) {
+	var c Case
+	for _, head := range []string{"Eval", "|Eval|"} {
+		if _, err := c.Predicate("(= (" + head + " x) x)"); err != nil {
+			t.Errorf("%s: %v", head, err)
+		}
+	}
+	for _, head := range []string{"eval", "|eval|"} {
+		if _, err := c.Predicate("(= (" + head + " x) x)"); err == nil || !strings.Contains(err.Error(), "forbidden SMT command") {
+			t.Errorf("%s: got %v, want forbidden SMT command", head, err)
+		}
+	}
+}
+
+func TestValidateTrimsSpecID(t *testing.T) {
+	s := Suite{Specs: []Case{{ID: " a "}}}
+	normalized, err := s.Validate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := normalized.Filter("a"); err != nil {
+		t.Error(err)
+	}
+	if s.Specs[0].ID != " a " {
+		t.Errorf("Validate changed input ID to %q", s.Specs[0].ID)
+	}
+}
+
+func TestSnapshotErrorIncludesSpecID(t *testing.T) {
+	for _, label := range []string{"mid", "invalid name"} {
+		s := Suite{Specs: []Case{{ID: "example", Steps: []Step{{Call: "F", Snapshot: "mid"}, {Call: "F", Snapshot: label}}}}}
+		if _, err := s.Validate(); err == nil || !strings.HasPrefix(err.Error(), "spec example steps[1]") {
+			t.Errorf("snapshot %q: got %v, want spec example steps[1]", label, err)
+		}
+	}
+}

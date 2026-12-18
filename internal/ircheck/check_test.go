@@ -337,3 +337,34 @@ func TestPointerZeroSizeAndContractBindings(t *testing.T) {
 		t.Fatalf("expected contract zero-size pointer error, got %v", err)
 	}
 }
+
+func TestCheckCompositeTypeIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ty   ir.Type
+	}{
+		{"struct_field", ir.StructType{Fields: []ir.Field{{Name: "x", Type: 99}}}},
+		{"map_key", ir.MapType{Key: 99, Elem: 0}},
+		{"map_elem", ir.MapType{Key: 0, Elem: 99}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := validDraft()
+			d.Types = append(d.Types, tc.ty, ir.PointerType{Elem: 2})
+			if _, err := ircheck.Validate(d); err == nil {
+				t.Fatal("Validate accepted TypeID 99")
+			}
+		})
+	}
+}
+
+func TestCheckNestedFieldWithInvalidType(t *testing.T) {
+	d := validDraft()
+	d.Types = append(d.Types, ir.StructType{Fields: []ir.Field{{Name: "x", Type: 99}}})
+	f := &d.Funcs[1]
+	f.Locals = append(f.Locals, ir.LocalDecl{Name: "s", Type: 2})
+	field := ir.FieldOf{Base: ir.Local{Local: 1}, Field: 0}
+	f.Body = append(ir.Block{ir.Assign{Dst: ir.FieldOf{Base: field, Field: 0}, Src: ir.Const{Type: 0}}}, f.Body...)
+	if _, err := ircheck.Validate(d); err == nil {
+		t.Fatal("Validate accepted nested field with invalid TypeID")
+	}
+}

@@ -112,6 +112,16 @@ func checkType(p *ir.Program, i int, ty ir.Type) error {
 		if !validTypeID(p, t.Elem) {
 			return fmt.Errorf("types[%d]: invalid slice", i)
 		}
+	case ir.StructType:
+		for j, field := range t.Fields {
+			if !validTypeID(p, field.Type) {
+				return fmt.Errorf("types[%d]: invalid struct field %d", i, j)
+			}
+		}
+	case ir.MapType:
+		if !validTypeID(p, t.Key) || !validTypeID(p, t.Elem) {
+			return fmt.Errorf("types[%d]: invalid map", i)
+		}
 	case ir.PointerType:
 		if !validTypeID(p, t.Elem) {
 			return fmt.Errorf("types[%d]: invalid pointer", i)
