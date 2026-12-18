@@ -235,9 +235,6 @@ func scanSMTSymbol(raw string, start int) (int, string) {
 // Validate checks every case and SMT predicate in s, returning a normalized copy
 // ready for selection and lowering.
 func (s *Suite) Validate() (*Suite, error) {
-	if s == nil {
-		return nil, errors.New("nil Suite")
-	}
 	suite := *s
 	suite.Specs = slices.Clone(s.Specs)
 	if err := validateSuiteIDs(&suite); err != nil {

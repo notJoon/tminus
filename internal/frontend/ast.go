@@ -15,13 +15,19 @@ func RecvMode(info *types.Info, sel *ast.SelectorExpr) (addr, deref bool) {
 	_, want := s.Obj().Type().(*types.Signature).Recv().Type().Underlying().(*types.Pointer)
 	base := s.Recv()
 	for _, i := range s.Index()[:len(s.Index())-1] {
-		if ptr, ok := base.Underlying().(*types.Pointer); ok {
-			base = ptr.Elem()
-		}
-		base = base.Underlying().(*types.Struct).Field(i).Type()
+		base = FieldStruct(base).Field(i).Type()
 	}
 	_, got := base.Underlying().(*types.Pointer)
 	return want && !got, got && !want
+}
+
+// FieldStruct unwraps a pointer if present and returns the underlying struct type, or nil.
+func FieldStruct(t types.Type) *types.Struct {
+	if ptr, ok := t.Underlying().(*types.Pointer); ok {
+		t = ptr.Elem()
+	}
+	st, _ := t.Underlying().(*types.Struct)
+	return st
 }
 
 // BuiltinName returns the Go builtin name if fun refers to a predeclared builtin.

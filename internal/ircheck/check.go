@@ -330,20 +330,23 @@ func (cc *contractChecker) checkCall(fn *ir.Func, s ir.Call) error {
 	if len(preds) == 0 {
 		return nil
 	}
+	check := func(sym string, ty ir.TypeID) error {
+		if cc.isZeroSizePtr(ty) && predicateRefsSymbol(preds, sym) {
+			return fmt.Errorf("specs[%d] (%s) contract %s: binding %s cannot observe pointers to zero-size type", cc.specIdx, cc.spec.ID, cc.prog.ContractTargets[*cid], sym)
+		}
+		return nil
+	}
 	for i, arg := range s.Args {
-		if _, isNil := arg.(ir.Const); isNil || !cc.isZeroSizePtr(checkedOperandType(fn, arg)) {
+		if _, isNil := arg.(ir.Const); isNil {
 			continue
 		}
-		if sym := fmt.Sprintf("arg%d", i); predicateRefsSymbol(preds, sym) {
-			return fmt.Errorf("specs[%d] (%s) contract %s: binding %s cannot observe pointers to zero-size type", cc.specIdx, cc.spec.ID, cc.prog.ContractTargets[*cid], sym)
+		if err := check(fmt.Sprintf("arg%d", i), checkedOperandType(fn, arg)); err != nil {
+			return err
 		}
 	}
 	for i, dst := range s.Dsts {
-		if !cc.isZeroSizePtr(fn.Values[dst]) {
-			continue
-		}
-		if sym := fmt.Sprintf("result%d", i); predicateRefsSymbol(preds, sym) {
-			return fmt.Errorf("specs[%d] (%s) contract %s: binding %s cannot observe pointers to zero-size type", cc.specIdx, cc.spec.ID, cc.prog.ContractTargets[*cid], sym)
+		if err := check(fmt.Sprintf("result%d", i), fn.Values[dst]); err != nil {
+			return err
 		}
 	}
 	return nil

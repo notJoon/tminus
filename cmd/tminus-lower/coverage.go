@@ -67,7 +67,7 @@ func measurePackageCoverage(dir string, reasons map[string]int) (pkgCoverageRepo
 		if err := lowerAndCheck(pkg, f, lower.ModeFunction); err != nil {
 			row.Rejected = append(row.Rejected, coverageRejection{
 				Function: frontend.FuncName(f),
-				Location: pkg.PosOf(f).String(),
+				Location: pkg.DeclPos(f).String(),
 				Error:    err.Error(),
 			})
 			reasons[coverageLocation.ReplaceAllString(err.Error(), "")]++

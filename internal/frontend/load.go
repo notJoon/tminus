@@ -40,9 +40,6 @@ type Package struct {
 
 // FuncName returns the package-local function name or receiver-qualified method name (e.g. "T.M").
 func FuncName(f *types.Func) string {
-	if f == nil {
-		return ""
-	}
 	sig := f.Type().(*types.Signature)
 	if sig.Recv() == nil {
 		return f.Name()
@@ -84,12 +81,20 @@ func (pkg *Package) ExportedFuncs() []*types.Func {
 	return out
 }
 
-// PosOf returns the source position of obj in pkg's FileSet without adjusting for line directives.
-func (pkg *Package) PosOf(obj types.Object) token.Position {
-	if pkg == nil || pkg.Fset == nil || obj == nil {
-		return token.Position{}
+// DeclPos returns the position of the func keyword declaring f in the root
+// package, without adjusting for line directives.
+func (pkg *Package) DeclPos(f *types.Func) token.Position {
+	for _, file := range pkg.Files[:pkg.rootFiles] {
+		if f.Pos() < file.FileStart || f.Pos() > file.FileEnd {
+			continue
+		}
+		for _, decl := range file.Decls {
+			if fd, ok := decl.(*ast.FuncDecl); ok && fd.Name.Pos() == f.Pos() {
+				return pkg.Fset.PositionFor(fd.Pos(), false)
+			}
+		}
 	}
-	return pkg.Fset.PositionFor(obj.Pos(), false)
+	return pkg.Fset.PositionFor(f.Pos(), false)
 }
 
 type loadConfig struct {
@@ -103,9 +108,6 @@ type loadConfig struct {
 // LoadSuite parses and type-checks the package targeted by s, recording source
 // paths relative to s.SourceRoot() when set. Invokes `go list` for imports.
 func LoadSuite(s *spec.Suite) (*Package, error) {
-	if s == nil {
-		return nil, errors.New("nil Suite")
-	}
 	return load(loadConfig{
 		dir:    s.PackageDir,
 		files:  s.Files,

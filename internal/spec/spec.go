@@ -58,9 +58,6 @@ func (s *Suite) IsStdlib() bool { return s.stdlib }
 
 // Filter returns a shallow copy of s containing only the case with the given ID.
 func (s *Suite) Filter(id string) (*Suite, error) {
-	if s == nil {
-		return nil, errors.New("nil Suite")
-	}
 	i := slices.IndexFunc(s.Specs, func(c Case) bool { return c.ID == id })
 	if i < 0 {
 		return nil, fmt.Errorf("unknown spec id %q", id)

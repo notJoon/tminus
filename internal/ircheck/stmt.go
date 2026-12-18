@@ -577,7 +577,7 @@ func (fc *funcChecker) checkTypeTest(s ir.Eval, argTys []ir.TypeID, dstTy ir.Typ
 		return fmt.Errorf("%s: type %d outside implementors of interface %d", s.Op, s.Type, argTys[0])
 	}
 	if s.Op == ir.OpTypeIs {
-		if _, ok := fc.underlying(dstTy).(ir.BoolType); !ok {
+		if !fc.isBool(dstTy) {
 			return errors.New("type_is requires bool result")
 		}
 		return nil
@@ -641,7 +641,7 @@ func (fc *funcChecker) checkBuiltinCall(s ir.Call) error {
 			return errors.New("invalid make arity")
 		}
 		return fc.checkCallOperands(s, func(_ int, ty ir.TypeID) error {
-			if _, ok := fc.underlying(ty).(ir.IntType); !ok {
+			if !fc.isInt(ty) {
 				return errors.New("make requires integer length")
 			}
 			return nil

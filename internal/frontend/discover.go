@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -67,10 +68,5 @@ func hasActiveHarness(dir string) bool {
 	if err != nil {
 		return true
 	}
-	for _, name := range files.TestGoFiles {
-		if isHarnessFile(name) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(files.TestGoFiles, isHarnessFile)
 }

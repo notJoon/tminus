@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/notJoon/tminus/internal/callclosure"
+	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 	"github.com/notJoon/tminus/internal/spec"
 )
@@ -103,7 +104,7 @@ func (l *lowerer) lowerSpec(c *spec.Case, suiteDefs []string, selected callclosu
 
 	harnessID := ir.FuncID(len(l.prog.Funcs))
 	l.prog.Funcs = append(l.prog.Funcs, sb.fn)
-	l.prog.Specs = append(l.prog.Specs, l.buildIRSpec(c, suiteDefs, selected, sb.Reserved, harnessID, checkSafety, loopFuel))
+	l.prog.Specs = append(l.prog.Specs, l.buildIRSpec(c, suiteDefs, selected, harnessID, checkSafety, loopFuel))
 	return nil
 }
 
@@ -111,7 +112,6 @@ func (l *lowerer) buildIRSpec(
 	c *spec.Case,
 	suiteDefs []string,
 	selected callclosure.SpecSelection,
-	reserved map[string]bool,
 	harnessID ir.FuncID,
 	checkSafety bool,
 	loopFuel int,
@@ -128,7 +128,7 @@ func (l *lowerer) buildIRSpec(
 		id := *l.sel.ContractID(f)
 		contracts[id] = make([]ir.Predicate, len(predicates))
 		for i, p := range predicates {
-			text, lits := rewriteLiterals(p, reserved)
+			text, lits := rewriteLiterals(p, selected.Reserved)
 			contracts[id][i] = ir.Predicate{
 				Text:     text,
 				Symbols:  slices.Sorted(maps.Keys(p.Symbols)),
@@ -489,7 +489,7 @@ func (sb *specBuilder) advanceFieldPath(p specPlace, t types.Type, step callclos
 		return p, t.Underlying().(*types.Array).Elem(), nil
 	}
 	i := int(step.Index)
-	p.name += "." + callclosure.FieldStruct(t).Field(i).Name()
+	p.name += "." + frontend.FieldStruct(t).Field(i).Name()
 	var err error
 	p.place, t, err = sb.selectionPath(nil, p.place, t, []int{i})
 	return p, t, err

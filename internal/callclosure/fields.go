@@ -6,6 +6,8 @@ package callclosure
 import (
 	"fmt"
 	"go/types"
+
+	"github.com/notJoon/tminus/internal/frontend"
 )
 
 // IdenticalKey looks up target in m using types.Identical equality.
@@ -61,19 +63,10 @@ func (u FieldUses) finish() {
 	}
 }
 
-// FieldStruct unwraps a pointer if present and returns the underlying struct type, or nil.
-func FieldStruct(t types.Type) *types.Struct {
-	if ptr, ok := t.Underlying().(*types.Pointer); ok {
-		t = ptr.Elem()
-	}
-	st, _ := t.Underlying().(*types.Struct)
-	return st
-}
-
 // mark records every field along path starting from t as used.
 func (u FieldUses) mark(t types.Type, path []int) types.Type {
 	for _, i := range path {
-		st := FieldStruct(t)
+		st := frontend.FieldStruct(t)
 		u.Projection(st)[i] = 0
 		t = st.Field(i).Type()
 	}

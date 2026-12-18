@@ -50,7 +50,7 @@ func resolvePath(pkg *frontend.Package, decls map[string]types.Type, fields Fiel
 			if err != nil {
 				return nil, err
 			}
-			if st := FieldStruct(t); st != nil {
+			if st := frontend.FieldStruct(t); st != nil {
 				for i := range st.NumFields() {
 					if st.Field(i).Name() == n.Sel.Name {
 						p.Steps = append(p.Steps, PathStep{Field: true, Index: int64(i)})

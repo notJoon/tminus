@@ -995,15 +995,3 @@ func Length(x alias.Values) int { return len(x) }`,
 		t.Fatal(err)
 	}
 }
-
-func TestLowerEntryPointContracts(t *testing.T) {
-	if _, err := lower.Suite(nil, nil); err == nil {
-		t.Fatal("expected error for nil Suite inputs")
-	}
-	if _, err := callclosure.Build(nil, nil, nil, lower.ModeFunction); err == nil {
-		t.Fatal("expected error for nil Build inputs")
-	}
-	if _, err := lower.Func(nil, nil, lower.ModeFunction); err == nil {
-		t.Fatal("expected error for nil Func inputs")
-	}
-}

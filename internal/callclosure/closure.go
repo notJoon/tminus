@@ -2,7 +2,6 @@ package callclosure
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -95,12 +94,6 @@ type selector struct {
 // Build computes the closure rooted at root (when non-nil) and/or suite,
 // following each spec's dependencies before merging its declarations.
 func Build(pkg *frontend.Package, suite *spec.Suite, root *types.Func, mode Mode) (Closure, error) {
-	if pkg == nil {
-		return Closure{}, errors.New("nil Package")
-	}
-	if suite == nil {
-		return Closure{}, errors.New("nil Suite")
-	}
 	explicit, explicitNames, err := configuredWorld(pkg, suite)
 	if err != nil {
 		return Closure{}, err
@@ -109,7 +102,7 @@ func Build(pkg *frontend.Package, suite *spec.Suite, root *types.Func, mode Mode
 	s.indexPackage()
 
 	for i := range suite.Specs {
-		if err := s.selectSpec(&suite.Specs[i], explicitNames, root); err != nil {
+		if err := s.selectSpec(&suite.Specs[i], explicitNames); err != nil {
 			return Closure{}, err
 		}
 	}
@@ -172,7 +165,7 @@ func (s *selector) finalize() Closure {
 	}
 	for st, projection := range s.sel.fields {
 		for i, used := range projection {
-			if used >= 0 && st.Field(i).Type().Underlying() != nil {
+			if used >= 0 {
 				s.recordType(st.Field(i).Type())
 			}
 		}
@@ -289,7 +282,7 @@ type specSelector struct {
 	err          error
 }
 
-func (s *selector) selectSpec(c *spec.Case, explicitNames []*types.TypeName, root *types.Func) error {
+func (s *selector) selectSpec(c *spec.Case, explicitNames []*types.TypeName) error {
 	selected, err := s.selectPredicates(c)
 	if err != nil {
 		return err
@@ -310,7 +303,7 @@ func (s *selector) selectSpec(c *spec.Case, explicitNames []*types.TypeName, roo
 		calls:    map[*ast.SelectorExpr]*types.Selection{},
 	}
 
-	if root != nil {
+	if root := s.sel.root; root != nil {
 		if s.sel.rootMode == ModeGoProof {
 			for _, p := range ScanParams(root) {
 				if err := s.sel.fields.functionInput(p.Type(), map[types.Type]bool{}); err != nil {
@@ -323,11 +316,11 @@ func (s *selector) selectSpec(c *spec.Case, explicitNames []*types.TypeName, roo
 	for _, name := range explicitNames {
 		ss.visit(name)
 	}
-	decls, err := ss.selectDecls(c)
+	decls, err := ss.selectDecls()
 	if err != nil {
 		return err
 	}
-	if err := ss.selectStepsAndPaths(c, decls); err != nil {
+	if err := ss.selectStepsAndPaths(decls); err != nil {
 		return err
 	}
 	if ss.err != nil {
@@ -341,7 +334,8 @@ func (s *selector) selectSpec(c *spec.Case, explicitNames []*types.TypeName, roo
 	return nil
 }
 
-func (ss *specSelector) selectDecls(c *spec.Case) (map[string]types.Type, error) {
+func (ss *specSelector) selectDecls() (map[string]types.Type, error) {
+	c := ss.spec
 	decls := make(map[string]types.Type, len(c.Decls))
 	ss.selected.DeclTypes = make([]types.Type, len(c.Decls))
 	labels := []string{"pre", "post"}
@@ -370,7 +364,8 @@ func (ss *specSelector) selectDecls(c *spec.Case) (map[string]types.Type, error)
 	return decls, nil
 }
 
-func (ss *specSelector) selectStepsAndPaths(c *spec.Case, decls map[string]types.Type) error {
+func (ss *specSelector) selectStepsAndPaths(decls map[string]types.Type) error {
+	c := ss.spec
 	resolve := func(path, field string) error {
 		if _, ok := ss.selected.Paths[path]; ok {
 			return nil

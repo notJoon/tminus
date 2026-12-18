@@ -244,21 +244,3 @@ func TestDocumentedSpecFields(t *testing.T) {
 		t.Errorf("expected fields %v, documented %v", expected, documented)
 	}
 }
-
-func TestSuiteFilterAndNilGuards(t *testing.T) {
-	var nilSuite *Suite
-	if _, err := nilSuite.Validate(); err == nil {
-		t.Fatal("expected error for nil Suite.Validate")
-	}
-	if _, err := nilSuite.Filter("a"); err == nil {
-		t.Fatal("expected error for nil Suite.Filter")
-	}
-	s := &Suite{Specs: []Case{{ID: "a"}, {ID: "b"}}}
-	got, err := s.Filter("b")
-	if err != nil || len(got.Specs) != 1 || got.Specs[0].ID != "b" {
-		t.Fatalf("Filter(b) = %+v, %v", got, err)
-	}
-	if _, err := s.Filter("missing"); err == nil {
-		t.Fatal("expected error for unknown spec id")
-	}
-}

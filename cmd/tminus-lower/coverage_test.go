@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -40,6 +42,7 @@ func Wrapper(x int) string { return External(x) }
 		HarnessLowered     int `json:"harness_lowered"`
 		Packages           []struct {
 			HarnessLowered int `json:"harness_lowered"`
+			Rejected       []struct{ Location string }
 		}
 		Reasons map[string]int
 	}
@@ -49,5 +52,11 @@ func Wrapper(x int) string { return External(x) }
 	if report.Functions != 7 || report.Lowered != 5 || report.HarnessLowered != 3 ||
 		len(report.Packages) != 1 || report.Packages[0].HarnessLowered != 3 || report.Reasons["package init functions are not supported yet"] != 2 {
 		t.Fatalf("unexpected coverage: %s", out.Bytes())
+	}
+	// Locations point at the func keyword, not the function name.
+	if !slices.ContainsFunc(report.Packages[0].Rejected, func(r struct{ Location string }) bool {
+		return strings.HasSuffix(r.Location, "p.go:4:1")
+	}) {
+		t.Fatalf("missing func keyword location: %s", out.Bytes())
 	}
 }

@@ -91,10 +91,10 @@ func lowerSelected(pkg *frontend.Package, suite *spec.Suite, sel callclosure.Clo
 		dispatchIDs: make(map[dispatchKey]ir.FuncID),
 	}
 
-	if err := l.registerFiles(pkg); err != nil {
+	if err := l.registerFiles(); err != nil {
 		return nil, err
 	}
-	if err := l.lowerDecls(pkg, sel); err != nil {
+	if err := l.lowerDecls(); err != nil {
 		return nil, err
 	}
 
@@ -118,9 +118,9 @@ func lowerSelected(pkg *frontend.Package, suite *spec.Suite, sel callclosure.Clo
 	return &l.prog, nil
 }
 
-func (l *lowerer) registerFiles(pkg *frontend.Package) error {
-	for _, af := range pkg.Files {
-		tf := pkg.Fset.File(af.Pos())
+func (l *lowerer) registerFiles() error {
+	for _, af := range l.pkg.Files {
+		tf := l.pkg.Fset.File(af.Pos())
 		if tf == nil {
 			return errors.New("AST file missing from token.FileSet")
 		}
@@ -131,7 +131,8 @@ func (l *lowerer) registerFiles(pkg *frontend.Package) error {
 	return nil
 }
 
-func (l *lowerer) lowerDecls(pkg *frontend.Package, sel callclosure.Closure) error {
+func (l *lowerer) lowerDecls() error {
+	pkg, sel := l.pkg, l.sel
 	for _, obj := range sel.Decls {
 		if f, ok := obj.(*types.Func); ok {
 			l.funcIDs[f] = ir.FuncID(len(l.funcIDs) + 1)
