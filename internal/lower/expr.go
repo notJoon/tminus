@@ -359,36 +359,25 @@ func (fb *funcBuilder) exprList(es []ast.Expr) ([]ir.Operand, error) {
 // Each independent scalar read can observe any boundary between sibling calls.
 func (fb *funcBuilder) orderedOperands(es []ast.Expr) ([]ir.Operand, error) {
 	vals := make([]ir.Operand, len(es))
-	var calls []int
+	plan, planErr := fb.order.PlanOperands(es)
 	slots := make(map[int]ir.Local)
-	if len(es) > 1 {
-		calls = make([]int, len(es))
-		reads := make([]bool, len(es))
-		total := 0
-		for i, e := range es {
-			fx := fb.order.Effects(e)
-			calls[i], reads[i] = fx.Calls, fx.Read
-			total += fx.Calls
+	for i, operand := range plan {
+		if !operand.Snapshot {
+			continue
 		}
-		for i, e := range es {
-			if !reads[i] || total == calls[i] {
-				continue
-			}
-			if !fb.order.RepeatableRead(e) {
-				return nil, fmt.Errorf("%s: unsupported evaluation order across calls", fb.l.pos(e))
-			}
-			if slices.ContainsFunc(calls, func(n int) bool { return n > 1 }) {
-				return nil, fmt.Errorf("%s: unsupported evaluation order across nested calls", fb.l.pos(e))
-			}
-			v, err := fb.evalExpr(e)
-			if err != nil {
-				return nil, err
-			}
-			slot := fb.tempLocal(fb.operandType(v))
-			slots[i] = slot
-			fb.emit(ir.Assign{Origin: fb.at(e), Dst: slot, Src: v})
+		e := es[i]
+		v, err := fb.evalExpr(e)
+		if err != nil {
+			return nil, err
 		}
+		slot := fb.tempLocal(fb.operandType(v))
+		slots[i] = slot
+		fb.emit(ir.Assign{Origin: fb.at(e), Dst: slot, Src: v})
 	}
+	if planErr != nil {
+		return nil, planErr
+	}
+
 	for i, e := range es {
 		if _, ok := slots[i]; ok {
 			continue
@@ -398,7 +387,7 @@ func (fb *funcBuilder) orderedOperands(es []ast.Expr) ([]ir.Operand, error) {
 			return nil, err
 		}
 		vals[i] = v
-		if len(slots) == 0 || calls[i] == 0 {
+		if len(slots) == 0 || !plan[i].HasCall {
 			continue
 		}
 		for j, read := range es {

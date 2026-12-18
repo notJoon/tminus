@@ -4,6 +4,8 @@ import (
 	"go/ast"
 	"go/types"
 	"slices"
+
+	"github.com/notJoon/tminus/internal/frontend"
 )
 
 // Only private package tables whose every use is an index read can be folded.
@@ -13,7 +15,7 @@ func (s *selector) constantTable(v *types.Var) *ast.CompositeLit {
 		return nil
 	}
 	m, ok := v.Type().Underlying().(*types.Map)
-	if !ok || !IsScalar(m.Key()) {
+	if !ok || !frontend.IsScalar(m.Key()) {
 		return nil
 	}
 	lit, ok := init.Rhs.(*ast.CompositeLit)
@@ -29,7 +31,7 @@ func isConstantMapLit(info *types.Info, m *types.Map, lit *ast.CompositeLit) boo
 		if info.Types[pair.Key].Value == nil {
 			return false
 		}
-		if info.Types[pair.Value].Value != nil && IsScalar(m.Elem()) {
+		if info.Types[pair.Value].Value != nil && frontend.IsScalar(m.Elem()) {
 			continue
 		}
 		st, ok := pair.Value.(*ast.CompositeLit)
@@ -43,7 +45,7 @@ func isConstantMapLit(info *types.Info, m *types.Map, lit *ast.CompositeLit) boo
 			if kv, ok := field.(*ast.KeyValueExpr); ok {
 				field = kv.Value
 			}
-			if info.Types[field].Value == nil || !IsScalar(info.TypeOf(field)) {
+			if info.Types[field].Value == nil || !frontend.IsScalar(info.TypeOf(field)) {
 				return false
 			}
 		}

@@ -10,34 +10,12 @@ import (
 	"github.com/notJoon/tminus/internal/frontend"
 )
 
-// IdenticalKey looks up target in m using types.Identical equality.
-func IdenticalKey[T interface {
-	comparable
-	types.Type
-}, V any](m map[T]V, target T) (T, bool) {
-	if _, ok := m[target]; ok {
-		return target, true
-	}
-	for k := range m {
-		if types.Identical(k, target) {
-			return k, true
-		}
-	}
-	return target, false
-}
-
-// IsScalar reports whether t's underlying type is a modeled integer, boolean, or string.
-func IsScalar(t types.Type) bool {
-	b, ok := t.Underlying().(*types.Basic)
-	return ok && b.Info()&(types.IsInteger|types.IsBoolean|types.IsString) != 0
-}
-
 // FieldUses maps each Go struct type (up to types.Identical) to its source-to-projected field indexes.
 type FieldUses map[*types.Struct][]int
 
 // Projection returns the source-to-projected field index slice for st, allocating one if needed.
 func (u FieldUses) Projection(st *types.Struct) []int {
-	if key, ok := IdenticalKey(u, st); ok {
+	if key, ok := frontend.IdenticalKey(u, st); ok {
 		p := u[key]
 		u[st] = p
 		return p

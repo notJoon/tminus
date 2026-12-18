@@ -331,6 +331,19 @@ func validateCase(c *Case) error {
 			return fmt.Errorf("spec %s postconditions[%d]: %w", c.ID, i, err)
 		}
 	}
+	if len(c.Postconditions) == 0 && c.Outcome != OutcomePanics {
+		return fmt.Errorf("spec %s: postconditions must not be empty", c.ID)
+	}
+	if c.MaxLoopUnroll < 0 {
+		return fmt.Errorf("spec %s: negative max_loop_unroll %d", c.ID, c.MaxLoopUnroll)
+	}
+	if c.MaxLoopUnroll == 0 {
+		c.MaxLoopUnroll = DefaultMaxLoopUnroll
+	}
+	if c.CheckSafety == nil {
+		checkSafety := true
+		c.CheckSafety = &checkSafety
+	}
 	return nil
 }
 
@@ -349,6 +362,9 @@ func normalizeCaseExpect(c *Case) error {
 func validateCaseDecls(id string, decls []Decl) (map[string]bool, error) {
 	seen := make(map[string]bool, len(decls))
 	for i, d := range decls {
+		if d.Name == "_" {
+			return nil, fmt.Errorf("spec %s decls[%d].name: '_' is not a valid decl name", id, i)
+		}
 		if err := validateSMTIdent(d.Name); err != nil {
 			return nil, fmt.Errorf("spec %s decls[%d].name: %w", id, i, err)
 		}
@@ -405,4 +421,59 @@ func validateCaseSteps(id string, steps []Step, seenDecls map[string]bool) error
 		}
 	}
 	return nil
+}
+
+// Conditions contains the parsed preconditions, postconditions and their symbol sets.
+type Conditions struct {
+	Pre, Post            []*Predicate
+	Symbols, PostSymbols map[string]bool
+	Reserved             map[string]bool // Includes contract-local binders.
+}
+
+// Conditions returns the parsed preconditions, postconditions and contract
+// predicates of c, with Outcome panics adding the PostPanicked postcondition.
+func (c *Case) Conditions() (Conditions, map[string][]*Predicate, error) {
+	selected := Conditions{
+		Symbols:     map[string]bool{},
+		PostSymbols: map[string]bool{},
+	}
+	parse := func(texts []string, refs map[string]bool) ([]*Predicate, error) {
+		var out []*Predicate
+		for _, text := range texts {
+			pred, err := c.Predicate(text)
+			if err != nil {
+				return nil, fmt.Errorf("spec %s: %w", c.ID, err)
+			}
+			maps.Copy(refs, pred.Symbols)
+			out = append(out, pred)
+		}
+		return out, nil
+	}
+	var err error
+	selected.Pre, err = parse(c.Preconditions, selected.Symbols)
+	if err != nil {
+		return Conditions{}, nil, err
+	}
+	posts := c.Postconditions
+	if c.Outcome == OutcomePanics {
+		posts = append(slices.Clip(posts), PostPanicked)
+	}
+	selected.Post, err = parse(posts, selected.PostSymbols)
+	if err != nil {
+		return Conditions{}, nil, err
+	}
+	maps.Copy(selected.Symbols, selected.PostSymbols)
+	selected.Reserved = selected.Symbols
+	if len(c.Contracts) == 0 {
+		return selected, nil, nil
+	}
+	contracts := make(map[string][]*Predicate, len(c.Contracts))
+	selected.Reserved = maps.Clone(selected.Symbols)
+	for _, name := range slices.Sorted(maps.Keys(c.Contracts)) {
+		contracts[name], err = parse(c.Contracts[name], selected.Reserved)
+		if err != nil {
+			return Conditions{}, nil, err
+		}
+	}
+	return selected, contracts, nil
 }

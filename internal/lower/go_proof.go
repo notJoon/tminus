@@ -8,7 +8,6 @@ import (
 	"go/types"
 	"slices"
 
-	"github.com/notJoon/tminus/internal/callclosure"
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 )
@@ -103,14 +102,14 @@ func (fb *funcBuilder) premiseCall(call *ast.CallExpr) bool {
 		return false
 	}
 	sig := f.Type().(*types.Signature)
-	if recv := sig.Recv(); recv != nil && !callclosure.IsScalar(recv.Type()) {
+	if recv := sig.Recv(); recv != nil && !frontend.IsScalar(recv.Type()) {
 		return false
 	}
 	if sig.Results().Len() != 1 || !types.Identical(sig.Results().At(0).Type().Underlying(), types.Typ[types.Bool]) {
 		return false
 	}
 	for p := range sig.Params().Variables() {
-		if !callclosure.IsScalar(p.Type()) {
+		if !frontend.IsScalar(p.Type()) {
 			return false
 		}
 	}

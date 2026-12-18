@@ -60,3 +60,55 @@ func CalleeFunc(info *types.Info, fun ast.Expr) (*types.Func, *ast.SelectorExpr)
 		return nil, nil
 	}
 }
+
+// IdenticalKey looks up target in m using types.Identical equality.
+func IdenticalKey[T interface {
+	comparable
+	types.Type
+}, V any](m map[T]V, target T) (T, bool) {
+	if _, ok := m[target]; ok {
+		return target, true
+	}
+	for k := range m {
+		if types.Identical(k, target) {
+			return k, true
+		}
+	}
+	return target, false
+}
+
+// IsScalar reports whether t's underlying type is an integer, boolean, or string.
+func IsScalar(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&(types.IsInteger|types.IsBoolean|types.IsString) != 0
+}
+
+// IsString reports whether t's underlying type is a Go string.
+func IsString(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsString != 0
+}
+
+// RecvAndParams returns the receiver (if any) followed by all parameters of f.
+func RecvAndParams(f *types.Func) []*types.Var {
+	sig := f.Type().(*types.Signature)
+	params := []*types.Var{}
+	if r := sig.Recv(); r != nil {
+		params = append(params, r)
+	}
+	for v := range sig.Params().Variables() {
+		params = append(params, v)
+	}
+	return params
+}
+
+// CallName returns the local name for package-local functions or the full qualified name for imports.
+func (pkg *Package) CallName(f *types.Func) string {
+	if f.Pkg() != nil && f.Pkg() != pkg.Pkg {
+		return f.FullName()
+	}
+	return FuncName(f)
+}

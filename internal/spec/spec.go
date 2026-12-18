@@ -17,6 +17,12 @@ import (
 	"github.com/notJoon/tminus/internal/ir"
 )
 
+// DefaultMaxLoopUnroll is the per-loop bound used when a case leaves max_loop_unroll unset.
+const DefaultMaxLoopUnroll = 34
+
+// PostPanicked is the postcondition symbol bound to whether the call sequence panicked.
+const PostPanicked = "post_panicked"
+
 // Outcome constrains whether a case's call sequence is expected to return or panic.
 type Outcome string
 
@@ -80,7 +86,7 @@ type Case struct {
 	ID             string              `json:"id"`
 	Description    string              `json:"description"`
 	Expect         ir.Expect           `json:"expect,omitempty"`          // defaults to ir.ExpectUnsat
-	MaxLoopUnroll  int                 `json:"max_loop_unroll,omitempty"` // default 34
+	MaxLoopUnroll  int                 `json:"max_loop_unroll,omitempty"` // defaults to DefaultMaxLoopUnroll
 	CheckSafety    *bool               `json:"check_safety,omitempty"`    // default true
 	SkipInit       bool                `json:"skip_init,omitempty"`       // skips init() funcs, globals still initialize
 	SMTDefs        []string            `json:"smt_defs,omitempty"`        // `(define-fun ...)` or `(define-sort ...)`

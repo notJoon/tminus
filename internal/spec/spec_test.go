@@ -28,7 +28,7 @@ func TestValidateSpecExpect(t *testing.T) {
 		"": true, ir.ExpectSat: true, ir.ExpectUnsat: true, ir.ExpectError: true, ir.ExpectVacuous: true,
 		"unknown": false, "timeout": false, "typo": false,
 	} {
-		c := Case{ID: "S", Expect: expect}
+		c := Case{ID: "S", Expect: expect, Postconditions: []string{"true"}}
 		err := validateCase(&c)
 		if (err == nil) != valid {
 			t.Errorf("validateCase(expect=%q) = %v, want valid=%t", expect, err, valid)
@@ -38,8 +38,9 @@ func TestValidateSpecExpect(t *testing.T) {
 
 func TestValidateSpecAcceptsPrefixedKeywordNames(t *testing.T) {
 	c := Case{
-		Decls: []Decl{{Name: "eval", Type: "int"}},
-		Steps: []Step{{Call: "Quotient", Args: []string{"eval"}, Returns: []string{"echo"}}},
+		Postconditions: []string{"true"},
+		Decls:          []Decl{{Name: "eval", Type: "int"}},
+		Steps:          []Step{{Call: "Quotient", Args: []string{"eval"}, Returns: []string{"echo"}}},
 	}
 	if err := validateCase(&c); err != nil {
 		t.Fatal(err)
@@ -260,7 +261,7 @@ func TestPredicateCommandCase(t *testing.T) {
 }
 
 func TestValidateTrimsSpecID(t *testing.T) {
-	s := Suite{Specs: []Case{{ID: " a "}}}
+	s := Suite{Specs: []Case{{ID: " a ", Postconditions: []string{"true"}}}}
 	normalized, err := s.Validate()
 	if err != nil {
 		t.Fatal(err)
@@ -279,5 +280,29 @@ func TestSnapshotErrorIncludesSpecID(t *testing.T) {
 		if _, err := s.Validate(); err == nil || !strings.HasPrefix(err.Error(), "spec example steps[1]") {
 			t.Errorf("snapshot %q: got %v, want spec example steps[1]", label, err)
 		}
+	}
+}
+
+func TestValidateCaseBoundsAndDecls(t *testing.T) {
+	for _, tc := range []struct {
+		c    Case
+		want string
+	}{
+		{Case{ID: "empty"}, "spec empty: postconditions must not be empty"},
+		{Case{ID: "negative", Postconditions: []string{"true"}, MaxLoopUnroll: -1}, "spec negative: negative max_loop_unroll -1"},
+		{Case{ID: "blank", Postconditions: []string{"true"}, Decls: []Decl{{Name: "_", Type: "int"}}}, "spec blank decls[0].name: '_' is not a valid decl name"},
+	} {
+		_, err := (&Suite{Specs: []Case{tc.c}}).Validate()
+		if err == nil || err.Error() != tc.want {
+			t.Errorf("%s: got %v, want %q", tc.c.ID, err, tc.want)
+		}
+	}
+	suite := Suite{Specs: []Case{{ID: "default", Outcome: OutcomePanics}}}
+	normalized, err := suite.Validate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := normalized.Specs[0].MaxLoopUnroll; got != DefaultMaxLoopUnroll || suite.Specs[0].MaxLoopUnroll != 0 {
+		t.Errorf("max_loop_unroll: normalized=%d original=%d", got, suite.Specs[0].MaxLoopUnroll)
 	}
 }

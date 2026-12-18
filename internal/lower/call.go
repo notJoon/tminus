@@ -172,7 +172,7 @@ func (fb *funcBuilder) lowerBuiltin(c *ast.CallExpr, builtin string) ([]ir.Opera
 		return []ir.Operand{fb.load(c, ty, best)}, nil
 	case "len", "cap":
 		argTy := info.TypeOf(c.Args[0])
-		if _, ok := argTy.Underlying().(*types.Slice); !ok && !(builtin == "len" && callclosure.IsString(argTy)) {
+		if _, ok := argTy.Underlying().(*types.Slice); !ok && !(builtin == "len" && frontend.IsString(argTy)) {
 			return nil, fmt.Errorf("%s: unsupported nonconstant %s of %s", fb.l.pos(c), builtin, argTy)
 		}
 		value, err := fb.evalExpr(c.Args[0])
@@ -250,10 +250,10 @@ func (fb *funcBuilder) callTarget(c *ast.CallExpr, f *types.Func, sel *ast.Selec
 	case !deferred && f.Pkg() != nil && f.Pkg().Path() == "math/bits":
 		callee = ir.Callee{Kind: ir.CalleeIntrinsic, Name: "bits." + f.Name()}
 		if _, ok := ir.BitsSignature(callee.Name); !ok {
-			callee = ir.Callee{Kind: ir.CalleeExtern, Name: callclosure.CallName(fb.l.pkg, f)}
+			callee = ir.Callee{Kind: ir.CalleeExtern, Name: fb.l.pkg.CallName(f)}
 		}
 	case external:
-		callee = ir.Callee{Kind: ir.CalleeExtern, Name: callclosure.CallName(fb.l.pkg, f)}
+		callee = ir.Callee{Kind: ir.CalleeExtern, Name: fb.l.pkg.CallName(f)}
 	case deferred:
 		return ir.Callee{}, fmt.Errorf("%s: unsupported deferred call to %s", fb.l.pos(c), f.FullName())
 	default:
@@ -261,7 +261,7 @@ func (fb *funcBuilder) callTarget(c *ast.CallExpr, f *types.Func, sel *ast.Selec
 	}
 
 	if callee.Kind == ir.CalleeIface || callee.Kind == ir.CalleeExtern {
-		if (fb.l.sel.RootMode() == ModeGoProof || fb.l.sel.RootMode() == ModeGoProofCallee) && callee.Func == 0 {
+		if (fb.l.mode == ModeGoProof || fb.l.mode == ModeGoProofCallee) && callee.Func == 0 {
 			return ir.Callee{}, fmt.Errorf("%s: Go harness requires a modeled body for %s", fb.l.pos(c), f.FullName())
 		}
 		callee.Contract = fb.l.sel.ContractID(f.Origin())

@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"maps"
 
 	"github.com/notJoon/tminus/internal/callclosure"
 	"github.com/notJoon/tminus/internal/frontend"
@@ -34,7 +33,7 @@ type typeTable struct {
 }
 
 func newTypeTable(pkg *frontend.Package, sel callclosure.Closure) typeTable {
-	worlds := sel.Worlds().Clone()
+	worlds := sel.Worlds()
 	return typeTable{
 		pkg:              pkg,
 		labels:           map[ir.TypeID]string{},
@@ -45,7 +44,7 @@ func newTypeTable(pkg *frontend.Package, sel callclosure.Closure) typeTable {
 		named:            map[*types.Named]ir.TypeID{},
 		structs:          map[*types.Struct]ir.TypeID{},
 		interfaces:       map[types.Type]ir.TypeID{},
-		fields:           maps.Clone(sel.Fields()),
+		fields:           sel.Fields(),
 		methods:          sel.Methods(),
 		worlds:           worlds,
 		opaque:           sel.Opaque(),
@@ -113,7 +112,7 @@ func (tt *typeTable) typeID(t types.Type) (ir.TypeID, error) {
 	switch t := t.(type) {
 	case *types.Named:
 		if _, cached := tt.named[t]; !cached && t.TypeArgs().Len() > 0 {
-			if other, ok := callclosure.IdenticalKey(tt.named, t); ok {
+			if other, ok := frontend.IdenticalKey(tt.named, t); ok {
 				t = other
 			}
 		}
@@ -143,7 +142,7 @@ func (tt *typeTable) typeID(t types.Type) (ir.TypeID, error) {
 	case *types.Interface:
 		return tt.lowerInterface(t, t)
 	case *types.Struct:
-		if other, ok := callclosure.IdenticalKey(tt.structs, t); ok {
+		if other, ok := frontend.IdenticalKey(tt.structs, t); ok {
 			return tt.structs[other], nil
 		}
 		projection := tt.fields.Projection(t)
