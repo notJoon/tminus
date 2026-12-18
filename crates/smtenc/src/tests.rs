@@ -95,7 +95,7 @@ impl TestVc {
     }
 
     fn encode(&self) -> Result<SmtQuery, EncodeError> {
-        encode(&self.vc, EncoderConfig { check_safety: true })
+        encode(&self.vc, EncoderConfig::default())
     }
 }
 
@@ -487,4 +487,40 @@ fn nested_symbolic_bit_ops_stay_in_bitvectors() {
         !witness_line.contains("bv2nat"),
         "expected pure BV comparison without bv2nat, got:\n{witness_line}"
     );
+}
+
+#[test]
+fn filter_witnesses_updates_goal_and_probe_lookup() {
+    let mut t = TestVc::new();
+    let x = t.var("x", I64);
+    let zero = t.int(0);
+    let one = t.int(1);
+    t.post_eq(x, zero);
+    t.post_eq(x, one);
+    let q = t.encode().unwrap();
+    let p0 = q.probe(q.witnesses[0].holds).unwrap().to_owned();
+    let p1 = q.probe(q.witnesses[1].holds).unwrap().to_owned();
+    assert_eq!(q.goal, format!("(assert (not (and {p0} {p1})))\n"));
+
+    let narrowed = q
+        .filter_witnesses(|w| w.obligation == ObligationId(1))
+        .expect("one witness remains");
+    assert_eq!(narrowed.goal, format!("(assert (not {p1}))\n"));
+    assert!(narrowed.filter_witnesses(|_| false).is_none());
+}
+
+#[test]
+fn malformed_string_literal_hex_and_bv_arity_return_invalid_vc() {
+    for bad_hex in ["abc", "zz"] {
+        let mut t = TestVc::new();
+        let s = t.term(TermOp::StringLiteral(bad_hex.into()), Ty::Str, []);
+        t.post_eq(s, s);
+        assert!(matches!(t.encode(), Err(EncodeError::InvalidVc(_))));
+    }
+
+    let mut t = TestVc::new();
+    let x = t.var("x", I64);
+    let bad = t.term(TermOp::BitXor, I64, [x]);
+    t.post_eq(bad, x);
+    assert!(matches!(t.encode(), Err(EncodeError::InvalidVc(_))));
 }

@@ -52,37 +52,25 @@ pub(crate) fn wrap_int(expr: &str, bits: u16, signed: bool) -> Result<String, En
     })
 }
 
-/// Fallback bit-vector round-trip (`int2bv` -> op -> `bv2nat`) when no algebraic `Int` rule applies.
-fn word_bit_op(
-    op: &TermOp,
-    a: &str,
-    b: &str,
-    bits: u16,
-    signed: bool,
-) -> Result<String, EncodeError> {
-    let name = match op {
-        TermOp::BitAnd | TermOp::BitAndNot => "bvand",
-        TermOp::BitOr => "bvor",
-        TermOp::BitXor => "bvxor",
-        TermOp::Shl => "bvshl",
-        _ if signed => "bvashr",
-        _ => "bvlshr",
-    };
-    let count = if matches!(op, TermOp::Shl | TermOp::Shr) {
-        format!("(ite (>= {b} {bits}) {bits} {b})")
-    } else {
-        b.to_owned()
-    };
-    let rhs = if *op == TermOp::BitAndNot {
-        format!("(bvnot ((_ int2bv {bits}) {count}))")
-    } else {
-        format!("((_ int2bv {bits}) {count})")
-    };
-    let natural = format!("(bv2nat ({name} ((_ int2bv {bits}) {a}) {rhs}))");
+/// Converts a `(_ BitVec bits)` expression back into an SMT `Int` in the signed or unsigned range.
+fn bv_to_int(bv: &str, bits: u16, signed: bool) -> Result<String, EncodeError> {
+    let natural = format!("(bv2nat {bv})");
     if signed {
         wrap_int(&natural, bits, true)
     } else {
         Ok(natural)
+    }
+}
+
+/// Resizes a bit-vector expression from `src_bits` to `dst_bits`.
+fn resize_bv(expr: String, src_bits: u16, dst_bits: u16, signed: bool) -> String {
+    match src_bits.cmp(&dst_bits) {
+        std::cmp::Ordering::Equal => expr,
+        std::cmp::Ordering::Less => {
+            let ext = if signed { "sign_extend" } else { "zero_extend" };
+            format!("((_ {ext} {}) {expr})", dst_bits - src_bits)
+        }
+        std::cmp::Ordering::Greater => format!("((_ extract {} 0) {expr})", dst_bits - 1),
     }
 }
 
@@ -151,12 +139,7 @@ impl TermEncoder<'_> {
         };
         let bv = self.encode_bv(id, bits)?;
         self.used_bv.insert(id);
-        let natural = format!("(bv2nat {bv})");
-        if signed {
-            wrap_int(&natural, bits, true)
-        } else {
-            Ok(natural)
-        }
+        bv_to_int(&bv, bits, signed)
     }
 
     fn contains_bit_op(&self, id: TermId, depth: usize) -> bool {
@@ -236,19 +219,14 @@ impl TermEncoder<'_> {
         match rhs_ty {
             Ty::Int { bits, signed } if bits > 0 => {
                 let r = self.encode_bv(rhs, bits)?;
-                if bits == target_bits {
-                    let lim = format!("(_ bv{target_bits} {target_bits})");
-                    Ok(format!("(ite (bvuge {r} {lim}) {lim} {r})"))
-                } else if bits < target_bits {
-                    let ext = if signed { "sign_extend" } else { "zero_extend" };
-                    let widened = format!("((_ {ext} {}) {r})", target_bits - bits);
-                    let lim = format!("(_ bv{target_bits} {target_bits})");
-                    Ok(format!("(ite (bvuge {widened} {lim}) {lim} {widened})"))
+                let lim = format!("(_ bv{target_bits} {target_bits})");
+                if bits <= target_bits {
+                    let count = resize_bv(r, bits, target_bits, signed);
+                    Ok(format!("(ite (bvuge {count} {lim}) {lim} {count})"))
                 } else {
                     let lim_wide = format!("(_ bv{target_bits} {bits})");
-                    let lim_narrow = format!("(_ bv{target_bits} {target_bits})");
-                    let low = format!("((_ extract {} 0) {r})", target_bits - 1);
-                    Ok(format!("(ite (bvuge {r} {lim_wide}) {lim_narrow} {low})"))
+                    let low = resize_bv(r.clone(), bits, target_bits, false);
+                    Ok(format!("(ite (bvuge {r} {lim_wide}) {lim} {low})"))
                 }
             }
             _ => {
@@ -279,12 +257,14 @@ impl TermEncoder<'_> {
                 format!("(_ bv{v} {bits})")
             }
             TermOp::BitNot if same_width => {
-                let a = self.encode_bv(term.args[0], bits)?;
+                let [a] = self.fixed_ids(&term.args)?;
+                let a = self.encode_bv(a, bits)?;
                 format!("(bvnot {a})")
             }
             TermOp::BitAnd | TermOp::BitOr | TermOp::BitXor | TermOp::BitAndNot if same_width => {
-                let a = self.encode_bv(term.args[0], bits)?;
-                let b = self.encode_bv(term.args[1], bits)?;
+                let [a, b] = self.fixed_ids(&term.args)?;
+                let a = self.encode_bv(a, bits)?;
+                let b = self.encode_bv(b, bits)?;
                 match term.op {
                     TermOp::BitAnd => format!("(bvand {a} {b})"),
                     TermOp::BitOr => format!("(bvor {a} {b})"),
@@ -297,8 +277,9 @@ impl TermEncoder<'_> {
                 let Ty::Int { signed, .. } = term.ty else {
                     unreachable!()
                 };
-                let a = self.encode_bv(term.args[0], bits)?;
-                let b = self.encode_bv_shift_count(term.args[1], bits)?;
+                let [a, b] = self.fixed_ids(&term.args)?;
+                let a = self.encode_bv(a, bits)?;
+                let b = self.encode_bv_shift_count(b, bits)?;
                 let sym = match term.op {
                     TermOp::Shl => "bvshl",
                     TermOp::Shr if signed => "bvashr",
@@ -307,19 +288,22 @@ impl TermEncoder<'_> {
                 };
                 format!("({sym} {a} {b})")
             }
-            TermOp::Ite if same_width && term.args.len() == 3 => {
-                let c = self.encoded(term.args[0]).to_owned();
-                let t = self.encode_bv(term.args[1], bits)?;
-                let e = self.encode_bv(term.args[2], bits)?;
+            TermOp::Ite if same_width => {
+                let [c, t, e] = self.fixed_ids(&term.args)?;
+                let c = self.encoded(c).to_owned();
+                let t = self.encode_bv(t, bits)?;
+                let e = self.encode_bv(e, bits)?;
                 format!("(ite {c} {t} {e})")
             }
             TermOp::Neg if same_width => {
-                let a = self.encode_bv(term.args[0], bits)?;
+                let [a] = self.fixed_ids(&term.args)?;
+                let a = self.encode_bv(a, bits)?;
                 format!("(bvneg {a})")
             }
             TermOp::Add | TermOp::Sub | TermOp::Mul if same_width => {
-                let a = self.encode_bv(term.args[0], bits)?;
-                let b = self.encode_bv(term.args[1], bits)?;
+                let [a, b] = self.fixed_ids(&term.args)?;
+                let a = self.encode_bv(a, bits)?;
+                let b = self.encode_bv(b, bits)?;
                 let sym = match term.op {
                     TermOp::Add => "bvadd",
                     TermOp::Sub => "bvsub",
@@ -328,26 +312,15 @@ impl TermEncoder<'_> {
                 };
                 format!("({sym} {a} {b})")
             }
-            TermOp::Convert if same_width && term.args.len() == 1 => {
-                let arg = term.args[0];
+            TermOp::Convert if same_width => {
+                let [arg] = self.fixed_ids(&term.args)?;
                 match self.term_at(arg)?.ty {
                     Ty::Int {
                         bits: src_bits,
                         signed: src_signed,
                     } if src_bits > 0 => {
                         let a = self.encode_bv(arg, src_bits)?;
-                        if src_bits == bits {
-                            a
-                        } else if src_bits < bits {
-                            let ext = if src_signed {
-                                "sign_extend"
-                            } else {
-                                "zero_extend"
-                            };
-                            format!("((_ {ext} {}) {a})", bits - src_bits)
-                        } else {
-                            format!("((_ extract {} 0) {a})", bits - 1)
-                        }
+                        resize_bv(a, src_bits, bits, src_signed)
                     }
                     _ => format!("((_ int2bv {bits}) {})", self.encoded(id)),
                 }
@@ -402,7 +375,11 @@ impl TermEncoder<'_> {
                 let limit = format_bigint(&(&base + (BigInt::from(1u8) << k)));
                 let base = format_bigint(&base);
                 let (hi, x) = (self.encoded(hi), self.encoded(x));
-                let fallback = word_bit_op(&TermOp::BitOr, "hi", "lo", bits, signed)?;
+                let fallback = bv_to_int(
+                    &format!("(bvor ((_ int2bv {bits}) hi) ((_ int2bv {bits}) lo))"),
+                    bits,
+                    signed,
+                )?;
                 return Ok(Some(format!(
                     "(let ((hi {hi}) (x {x})) (let ((lo (- x {base}))) (ite (and (<= {base} x) (< x {limit})) (+ hi lo) {fallback})))"
                 )));
@@ -416,24 +393,22 @@ impl TermEncoder<'_> {
         let (&[lhs, rhs], &Ty::Int { bits, signed }) = (term.args.as_slice(), &term.ty) else {
             return Ok(None);
         };
-        for (mask, value) in [(rhs, lhs), (lhs, rhs)] {
-            let Some(literal) = self.int_lit(mask) else {
-                continue;
-            };
-            let (modulus, _) = int_range(bits)?;
-            let mask = &literal & (&modulus - 1u8);
-            let period = &mask + 1u8;
-            if (&mask & &period) != BigInt::ZERO {
-                continue;
-            }
-            let value = self.encoded(value);
-            return Ok(Some(if signed && period == modulus {
-                wrap_int(value, bits, true)?
-            } else {
-                format!("(mod {value} {period})")
-            }));
-        }
-        Ok(None)
+        let (modulus, _) = int_range(bits)?;
+        [(rhs, lhs), (lhs, rhs)]
+            .into_iter()
+            .find_map(|(mask, value)| {
+                let mask = self.int_lit(mask)? & (&modulus - 1u8);
+                let period = &mask + 1u8;
+                ((&mask & &period) == BigInt::ZERO).then_some((period, self.encoded(value)))
+            })
+            .map(|(period, value)| {
+                if signed && period == modulus {
+                    wrap_int(value, bits, true)
+                } else {
+                    Ok(format!("(mod {value} {period})"))
+                }
+            })
+            .transpose()
     }
 
     /// Projects the high bit through single-use same-width bitwise operators.

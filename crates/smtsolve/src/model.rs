@@ -1,5 +1,5 @@
 //! Render a failing obligation using the Go type of each witness.
-use smtenc::{SmtQuery, WitnessSource};
+use smtenc::{ProbeId, SmtQuery, WitnessSource};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use tminus_ir::ObligationId;
@@ -46,7 +46,7 @@ impl<'a> Printer<'a> {
         let by_name: HashMap<_, _> = query
             .string_literals
             .iter()
-            .map(|(name, hex)| (name.as_str(), hex))
+            .map(|lit| (lit.name.as_str(), lit.hex.as_str()))
             .collect();
         let mut literals = HashMap::new();
         for decl in model.iter() {
@@ -237,18 +237,17 @@ pub(super) fn extract_witnesses(
         .filter(|d| d.arity() == 0)
         .map(|d| (d.name(), d))
         .collect();
-    let eval = |i: usize| {
+    let eval = |id: ProbeId| {
         let name = query
-            .probes
-            .get(i)
-            .ok_or_else(|| format!("spec {}: unknown probe {i}", query.spec))?;
+            .probe(id)
+            .ok_or_else(|| format!("spec {}: unknown probe {id}", query.spec))?;
         declarations
             .get(name)
             .and_then(|d| model.get_const_interp(&d.apply(&[])))
             .ok_or_else(|| format!("spec {}: missing model declaration {name}", query.spec))
     };
-    let boolean = |i| {
-        eval(i)?.as_bool().and_then(|b| b.as_bool()).ok_or_else(|| {
+    let boolean = |id: ProbeId| {
+        eval(id)?.as_bool().and_then(|b| b.as_bool()).ok_or_else(|| {
             format!(
                 "spec {}: model did not determine an obligation or call guard",
                 query.spec

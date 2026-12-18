@@ -109,12 +109,11 @@ fn solve_with_model(
 }
 
 /// Searches for counterexamples across obligations within one time budget.
-/// After finding a model, the scan removes its obligations from `query.witnesses`
-/// and replaces `query.goal` when starting a follow-up search. To repeat the
-/// original scan, encode a fresh query. The outcome lists the original obligations
-/// and retains models found before a follow-up timeout or solver failure.
+/// Follow-up searches narrow a derived query via [`SmtQuery::filter_witnesses`] without mutating
+/// `query`. The outcome lists the original obligations and retains models found before a
+/// follow-up timeout or solver failure.
 pub fn run_safety_scan(
-    query: &mut SmtQuery,
+    query: &SmtQuery,
     expected: Expect,
     timeout: Duration,
     program: Option<&Program>,
@@ -123,37 +122,36 @@ pub fn run_safety_scan(
     let mut result = run_with_model(query, expected, timeout, program);
     if result.verdict == Verdict::Sat && result.witness_error.is_none() {
         // A counterexample proved the premises satisfiable, so follow-ups skip the vacuity recheck.
+        let mut current = query.clone();
         let unchecked = loop {
-            query
-                .witnesses
-                .retain(|w| !result.models.contains_key(&w.obligation));
-            if query.witnesses.is_empty() {
+            let Some(next_query) =
+                current.filter_witnesses(|w| !result.models.contains_key(&w.obligation))
+            else {
                 break None;
-            }
+            };
+            current = next_query;
             let remaining = timeout.saturating_sub(start.elapsed());
             if remaining.is_zero() {
-                break Some("timeout".to_owned());
+                break Some((current.witnesses.len(), "timeout".to_owned()));
             }
-            query.goal = smtenc::violation_goal(&query.witnesses, &query.probes);
-            let next = solve_with_model(query, expected, remaining, program);
+            let next = solve_with_model(&current, expected, remaining, program);
             break match next.verdict {
                 Verdict::Unsat => None,
                 Verdict::Sat if next.witness_error.is_none() => {
                     result.models.extend(next.models);
                     continue;
                 }
-                Verdict::Sat => next.witness_error,
-                Verdict::Timeout => Some("timeout".to_owned()),
-                Verdict::Unknown(reason) => Some(format!("unknown ({reason})")),
-                Verdict::Error(reason) => Some(reason),
+                Verdict::Sat => next.witness_error.map(|r| (current.witnesses.len(), r)),
+                Verdict::Timeout => Some((current.witnesses.len(), "timeout".to_owned())),
+                Verdict::Unknown(reason) => {
+                    Some((current.witnesses.len(), format!("unknown ({reason})")))
+                }
+                Verdict::Error(reason) => Some((current.witnesses.len(), reason)),
                 Verdict::Vacuous => unreachable!("follow-up skips the premise recheck"),
             };
         };
-        if let Some(reason) = unchecked {
-            result.solver_note = Some(format!(
-                "{} obligations unchecked after {reason}",
-                query.witnesses.len()
-            ));
+        if let Some((remaining, reason)) = unchecked {
+            result.solver_note = Some(format!("{remaining} obligations unchecked after {reason}"));
         }
     }
     result.elapsed = start.elapsed();
@@ -191,7 +189,7 @@ mod tests {
                 witnesses: vec![],
                 probes: vec![],
                 raws: vec![],
-                config: EncoderConfig { check_safety: true },
+                config: EncoderConfig::default(),
             };
             assert_eq!(run(&query, Expect::Unsat, TEST_TIMEOUT).verdict, verdict);
         }
@@ -234,7 +232,7 @@ mod tests {
             witnesses: [0, 1]
                 .map(|i| smtenc::Witness {
                     obligation: ObligationId(i),
-                    holds: i as usize,
+                    holds: smtenc::ProbeId(i as usize),
                     values: vec![],
                 })
                 .into(),
