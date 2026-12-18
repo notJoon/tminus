@@ -7,12 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/notJoon/tminus/internal/ir"
 )
 
 // CheckedProgram is a Program that passed ID range, operand type, call
-// signature and def-before-use checks. It is read-only.
+// signature, control-flow exit, zero-size pointer, and def-before-use checks.
+//
+// Boundary contract: any Program accepted by Check satisfies vcgen::validate
+// and never fails VC generation with VcError::InvalidIr. CheckedProgram is
+// read-only and shares slice storage with draft.
 type CheckedProgram struct {
 	prog ir.Program
 }
@@ -71,6 +76,9 @@ func checkProgram(p *ir.Program) error {
 		case ir.PointerType:
 			if !validTypeID(p, t.Elem) {
 				return fmt.Errorf("types[%d]: invalid pointer", i)
+			}
+			if expected, known := knownZeroSize(p, t.Elem); known && t.ZeroSize != expected {
+				return fmt.Errorf("types[%d].zero_size: expected %t for pointee type %d", i, expected, t.Elem)
 			}
 		case ir.InterfaceType:
 			if t.MethodCount < 0 {
@@ -158,6 +166,151 @@ func checkProgram(p *ir.Program) error {
 	}
 	for i := range p.Funcs {
 		if err := checkBody(p, &p.Funcs[i], harnesses[i]); err != nil {
+			return err
+		}
+	}
+	for i := range p.Specs {
+		if err := checkSpecContracts(p, i, &p.Specs[i]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// knownZeroSize mirrors vcgen::validate::known_zero_size: a retained nonzero
+// field proves storage, while an empty struct projection or external type leaves
+// zero-size status unknown at the IR level.
+func knownZeroSize(p *ir.Program, id ir.TypeID) (zero bool, known bool) {
+	pending := []ir.TypeID{id}
+	seen := map[ir.TypeID]bool{}
+	definiteZero := true
+	for len(pending) > 0 {
+		curr := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if seen[curr] {
+			definiteZero = false
+			continue
+		}
+		seen[curr] = true
+		u := p.Underlying(curr)
+		if !validTypeID(p, u) {
+			return false, false
+		}
+		switch t := p.Types[u].(type) {
+		case ir.ArrayType:
+			if t.Len > 0 {
+				pending = append(pending, t.Elem)
+			}
+		case ir.StructType:
+			definiteZero = false
+			for _, f := range t.Fields {
+				pending = append(pending, f.Type)
+			}
+		case ir.ExternalType:
+			definiteZero = false
+		default:
+			return false, true
+		}
+	}
+	if definiteZero {
+		return true, true
+	}
+	return false, false
+}
+
+func checkSpecContracts(p *ir.Program, specIdx int, spec *ir.Spec) error {
+	if len(spec.Contracts) == 0 {
+		return nil
+	}
+	visited := map[ir.FuncID]bool{spec.Harness: true}
+	queue := []ir.FuncID{spec.Harness}
+	isZeroSizePtr := func(ty ir.TypeID) bool {
+		ptr, ok := p.Types[p.Underlying(ty)].(ir.PointerType)
+		return ok && ptr.ZeroSize
+	}
+	operandType := func(fn *ir.Func, op ir.Operand) ir.TypeID {
+		switch v := op.(type) {
+		case ir.Value:
+			return fn.Values[v.ID]
+		case ir.Const:
+			return v.Type
+		default:
+			return -1
+		}
+	}
+	var checkBlock func(fn *ir.Func, body ir.Block) error
+	checkBlock = func(fn *ir.Func, body ir.Block) error {
+		for _, stmt := range body {
+			switch s := stmt.(type) {
+			case ir.Unwind:
+				if err := checkBlock(fn, s.Body); err != nil {
+					return err
+				}
+			case ir.If:
+				if err := checkBlock(fn, s.Then); err != nil {
+					return err
+				}
+				if err := checkBlock(fn, s.Else); err != nil {
+					return err
+				}
+			case ir.Loop:
+				for _, sub := range []ir.Block{s.Head, s.Body, s.Post} {
+					if err := checkBlock(fn, sub); err != nil {
+						return err
+					}
+				}
+			case ir.Call:
+				var cid *ir.ContractID
+				switch s.Callee.Kind {
+				case ir.CalleeFunc:
+					cid = p.Funcs[s.Callee.Func].Contract
+					if cid == nil && !slices.Contains(spec.Opaque, p.Funcs[s.Callee.Func].Name) && !slices.Contains(spec.OpaqueFunction, p.Funcs[s.Callee.Func].Name) && !visited[s.Callee.Func] {
+						visited[s.Callee.Func] = true
+						queue = append(queue, s.Callee.Func)
+					}
+				case ir.CalleeIface:
+					cid = s.Callee.Contract
+					if s.Callee.Func != 0 && !visited[s.Callee.Func] {
+						visited[s.Callee.Func] = true
+						queue = append(queue, s.Callee.Func)
+					}
+				default:
+					cid = s.Callee.Contract
+				}
+				if cid == nil {
+					continue
+				}
+				preds := spec.Contracts[*cid]
+				if len(preds) == 0 {
+					continue
+				}
+				referenced := func(sym string) bool {
+					return slices.ContainsFunc(preds, func(pr ir.Predicate) bool {
+						return slices.Contains(pr.Symbols, sym)
+					})
+				}
+				for i, arg := range s.Args {
+					if _, isNil := arg.(ir.Const); !isNil && isZeroSizePtr(operandType(fn, arg)) {
+						if sym := fmt.Sprintf("arg%d", i); referenced(sym) {
+							return fmt.Errorf("specs[%d] (%s) contract %s: binding %s cannot observe pointers to zero-size type", specIdx, spec.ID, p.ContractTargets[*cid], sym)
+						}
+					}
+				}
+				for i, dst := range s.Dsts {
+					if isZeroSizePtr(fn.Values[dst]) {
+						if sym := fmt.Sprintf("result%d", i); referenced(sym) {
+							return fmt.Errorf("specs[%d] (%s) contract %s: binding %s cannot observe pointers to zero-size type", specIdx, spec.ID, p.ContractTargets[*cid], sym)
+						}
+					}
+				}
+			}
+		}
+		return nil
+	}
+	for len(queue) > 0 {
+		fid := queue[0]
+		queue = queue[1:]
+		if err := checkBlock(&p.Funcs[fid], p.Funcs[fid].Body); err != nil {
 			return err
 		}
 	}

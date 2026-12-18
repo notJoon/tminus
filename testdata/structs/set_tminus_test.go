@@ -1,6 +1,10 @@
 package structs
 
-import "github.com/notJoon/tminus/tm"
+import (
+	"errors"
+
+	"github.com/notJoon/tminus/tm"
+)
 
 func VerifySetTwice(x Op) {
 	var i Inner
@@ -61,4 +65,75 @@ func VerifySetField(x, a Op) {
 func VerifySetFieldWrong(x, a Op) {
 	tm.Expect("sat")
 	tm.Assert(!fieldWrites(x, a))
+}
+
+func VerifyInputDistinctFromLocal(p *int) {
+	var local int
+	tm.Assert(p != &local)
+}
+
+func VerifyInputDistinctFromLocalWrong(p *int) {
+	tm.Expect("sat")
+	var local int
+	tm.Assert(p == &local)
+}
+
+func VerifySharedInputs(p, q *int) {
+	tm.Assume(p != nil && p == q)
+	*p = 7
+	tm.Assert(*q == 7)
+}
+
+func VerifySharedInputsWrong(p, q *int) {
+	tm.Expect("sat")
+	tm.Assume(p != nil && q != nil)
+	*p = 7
+	tm.Assert(p != q)
+}
+
+func namedResult[T ~int](x T) (out T) {
+	out = x
+	return
+}
+
+func VerifyNamedResult(x int) {
+	tm.Assert(namedResult(x) == x)
+}
+
+func VerifyNamedResultWrong(x int) {
+	tm.Expect("sat")
+	tm.Assert(namedResult(x) != x)
+}
+
+var lookup = map[int]int{1: 7}
+
+func get[T ~int](x T) int { return lookup[int(x)] }
+
+func VerifyGenericTable(x int) {
+	tm.Assert(get(1) == 7)
+	tm.Assert(x == 1 || get(x) == 0)
+}
+
+func VerifyGenericTableWrong(x int) {
+	tm.Expect("sat")
+	tm.Assert(get(x) == 0)
+}
+
+type wrapper int
+
+func (wrapper) Unwrap() int { return 1 }
+
+func VerifyUnrelatedUnwrap() {
+	err := errors.New("x")
+	var v any = wrapper(1)
+	_, ok := v.(wrapper)
+	tm.Assert(err != nil && ok)
+}
+
+func VerifyUnrelatedUnwrapWrong() {
+	tm.Expect("sat")
+	err := errors.New("x")
+	var v any = err
+	_, ok := v.(wrapper)
+	tm.Assert(ok)
 }

@@ -45,7 +45,7 @@ func checkNodeOps(pkg *frontend.TypedPackage, node ast.Node) error {
 	case *ast.CallExpr:
 		if info.Types[n.Fun].IsType() && len(n.Args) == 1 {
 			src, dst := info.TypeOf(n.Args[0]), info.TypeOf(n)
-			if !types.IsInterface(dst) && isString(src) != isString(dst) {
+			if info.Types[n].Value == nil && !types.IsInterface(dst) && isString(src) != isString(dst) {
 				spelling, operands = "conversion", []ast.Expr{n, n.Args[0]}
 			}
 		} else if builtin := builtinName(info, n.Fun); builtin != "" && len(n.Args) > 0 {

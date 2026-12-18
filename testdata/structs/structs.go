@@ -137,3 +137,12 @@ func DeferredResult(flag bool) (r Op) {
 	defer func() { r *= 2 }()
 	return 4
 }
+
+type Z = struct{}
+
+func Fresh() *Z { return &Z{} }
+
+func FreshIsNil() bool {
+	p := Fresh()
+	return p == (*struct{})(nil)
+}

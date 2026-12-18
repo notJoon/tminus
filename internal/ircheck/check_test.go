@@ -266,3 +266,74 @@ func TestInterfaceConvertSubset(t *testing.T) {
 		}
 	}
 }
+
+func TestResultLoopExits(t *testing.T) {
+	always := ir.Const{Type: 1, Bool: true}
+	for _, tc := range []struct {
+		name          string
+		body          ir.Block
+		missingReturn bool
+	}{
+		{"continue", ir.Block{ir.Continue{}}, false},
+		{"nested break", ir.Block{ir.Loop{Cond: always, Body: ir.Block{ir.Break{}}}}, false},
+		{"conditional break", ir.Block{ir.If{Cond: always, Then: ir.Block{ir.Break{}}}}, true},
+		{"outward jump", ir.Block{ir.Jump{Target: 0}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := validDraft()
+			p.Funcs[1].Labels = 1
+			p.Funcs[1].Body = ir.Block{ir.Loop{Cond: always, Body: tc.body}, ir.Label{Target: 0}}
+			_, err := ircheck.Check(p)
+			if (err != nil) != tc.missingReturn || err != nil && !strings.Contains(err.Error(), "finished without returning") {
+				t.Fatalf("unexpected loop check: %v", err)
+			}
+		})
+	}
+}
+
+func TestUnwindJumpPastReturnIsRejected(t *testing.T) {
+	p := validDraft()
+	p.Funcs[1].Labels = 1
+	p.Funcs[1].Body = ir.Block{
+		ir.Unwind{Body: ir.Block{ir.Jump{Target: 0}}},
+		ir.Return{Vals: []ir.Operand{ir.Const{Type: 0, Int: big.NewInt(1)}}},
+		ir.Label{Target: 0},
+	}
+	_, err := ircheck.Check(p)
+	if err == nil || !strings.Contains(err.Error(), "finished without returning") {
+		t.Fatalf("expected missing-return error, got %v", err)
+	}
+}
+
+func TestPointerZeroSizeAndContractBindings(t *testing.T) {
+	badPtr := validDraft()
+	badPtr.Types = append(badPtr.Types, ir.PointerType{Elem: 0, ZeroSize: true})
+	if _, err := ircheck.Check(badPtr); err == nil || !strings.Contains(err.Error(), "zero_size: expected false") {
+		t.Fatalf("expected zero_size mismatch error, got %v", err)
+	}
+
+	badZeroArr := validDraft()
+	badZeroArr.Types = append(badZeroArr.Types, ir.ArrayType{Len: 0, Elem: 0}, ir.PointerType{Elem: 2, ZeroSize: false})
+	if _, err := ircheck.Check(badZeroArr); err == nil || !strings.Contains(err.Error(), "zero_size: expected true") {
+		t.Fatalf("expected zero-array pointer error, got %v", err)
+	}
+
+	cid := ir.ContractID(0)
+	contractProg := validDraft()
+	contractProg.ContractTargets = []string{"EmptyPtr"}
+	contractProg.Types = append(contractProg.Types, ir.ArrayType{Len: 0, Elem: 0}, ir.PointerType{Elem: 2, ZeroSize: true})
+	contractProg.Funcs[2].Values = append(contractProg.Funcs[2].Values, 3)
+	contractProg.Funcs[2].Body = ir.Block{
+		ir.Call{
+			Dsts:   []ir.ValueID{5},
+			Callee: ir.Callee{Kind: ir.CalleeExtern, Name: "EmptyPtr", Contract: &cid},
+		},
+		ir.Assert{Cond: ir.Const{Type: 1, Bool: true}},
+	}
+	contractProg.Specs[0].Contracts = map[ir.ContractID][]ir.Predicate{
+		cid: {{Text: "(= result0 0)", Symbols: []string{"result0"}}},
+	}
+	if _, err := ircheck.Check(contractProg); err == nil || !strings.Contains(err.Error(), "cannot observe pointers to zero-size type") {
+		t.Fatalf("expected contract zero-size pointer error, got %v", err)
+	}
+}

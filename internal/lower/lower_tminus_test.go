@@ -1,0 +1,189 @@
+package lower
+
+import (
+	"go/types"
+	"math/bits"
+
+	"github.com/notJoon/tminus/internal/frontend"
+	"github.com/notJoon/tminus/internal/ir"
+	"github.com/notJoon/tminus/tm"
+)
+
+func highUint64(x uint64) bool {
+	return x >= 1<<63
+}
+
+func validTypeID(ty ir.TypeID) bool {
+	return ty >= 0
+}
+
+func boundedStmtID(id ir.StmtID) bool {
+	return id >= 0 && id < 1_000_000
+}
+
+func inPairRange(idx ir.ValueID) bool {
+	return idx >= 0 && idx < 2
+}
+
+func matchesDefaultHarnessSpec(s ir.Spec, id string, fn ir.FuncID) bool {
+	return s.ID == id &&
+		s.Harness == fn &&
+		s.Expect == "unsat" &&
+		s.CheckSafety &&
+		s.LoopFuel == defaultLoopFuel &&
+		!s.AllowPanic &&
+		!s.SkipInit &&
+		s.RecursionDepth == nil
+}
+
+// Verifies untypedNil() sentinel representation and exact characterization of isUntypedNil on ir.Const.
+func VerifyUntypedNilCharacterization(ty ir.TypeID) {
+	sentinel := untypedNil()
+	tm.Assert(sentinel.Type == -1)
+	tm.Assert(isUntypedNil(sentinel))
+	tm.Assert(isUntypedNil(ir.Const{Type: ty}) == (ty == -1))
+}
+
+// Verifies isUntypedNil returns false for valid TypeIDs, ir.Value operands, and nil interfaces.
+func VerifyIsUntypedNilNonConstOperands(ty ir.TypeID, id ir.ValueID) {
+	tm.Assume(validTypeID(ty))
+	var zero ir.Operand
+	tm.Assert(!isUntypedNil(ir.Const{Type: ty}))
+	tm.Assert(!isUntypedNil(ir.Value{ID: id}))
+	tm.Assert(!isUntypedNil(zero))
+}
+
+// Counterexample + playback: finds exact sentinel TypeID (-1) satisfying isUntypedNil.
+func VerifyIsUntypedNilSentinelSat(ty ir.TypeID) {
+	tm.Expect("sat")
+	got := isUntypedNil(ir.Const{Type: ty})
+	tm.Assert(!got)
+}
+
+// Verifies lowerer.isHarnessRoot checks both rootMode == rootHarness and pointer identity f == l.sel.root.
+func VerifyIsHarnessRootModeAndPointer(mode rootMode) {
+	root := &types.Func{}
+	other := &types.Func{}
+	l := lowerer{sel: Selection{root: root, rootMode: mode}}
+	tm.Assert(l.isHarnessRoot(root) == (mode == rootHarness))
+	tm.Assert(!l.isHarnessRoot(other))
+	tm.Assert(!l.isHarnessRoot(nil))
+}
+
+// Counterexample + playback: when l.sel.root is nil and mode == rootHarness (1), isHarnessRoot(nil) is true.
+func VerifyIsHarnessRootZeroReceiverNilMatchSat(mode rootMode) {
+	tm.Expect("sat")
+	l := lowerer{sel: Selection{rootMode: mode}}
+	matched := l.isHarnessRoot(nil)
+	tm.Assert(!matched)
+}
+
+// Verifies irBuilder.origin allocates consecutive StmtIDs and preserves Span pointers without Spec paths.
+func VerifyIRBuilderOriginSequence(start ir.StmtID, line, col int) {
+	tm.Assume(boundedStmtID(start))
+	sp := &ir.Span{Line: line, Col: col}
+	b := irBuilder{nextStmt: start}
+	o1 := b.origin(sp)
+	o2 := b.origin(nil)
+	tm.Assert(o1.Stmt == start && o2.Stmt == start+1 && b.nextStmt == start+2)
+	tm.Assert(o1.Span == sp && o1.Span.Line == line && o1.Span.Col == col)
+	tm.Assert(o2.Span == nil && o1.Spec == nil && o2.Spec == nil)
+}
+
+// Verifies specBuilder.specOrigin increments embedded StmtIDs and allocates distinct SpecPath metadata.
+func VerifySpecBuilderOriginAllocations(specID, fieldA, fieldB string, start ir.StmtID) {
+	tm.Assume(boundedStmtID(start))
+	vs := frontend.VerificationSpec{ID: specID}
+	sb := specBuilder{
+		irBuilder: irBuilder{nextStmt: start},
+		spec:      &vs,
+	}
+	o1 := sb.specOrigin(fieldA)
+	o2 := sb.specOrigin(fieldB)
+	tm.Assert(o1.Stmt == start && o2.Stmt == start+1 && sb.nextStmt == start+2)
+	tm.Assert(o1.Span == nil && o2.Span == nil)
+	tm.Assert(o1.Spec != nil && o2.Spec != nil && o1.Spec != o2.Spec)
+	tm.Assert(o1.Spec.Spec == specID && o1.Spec.Field == fieldA)
+	tm.Assert(o2.Spec.Spec == specID && o2.Spec.Field == fieldB)
+}
+
+// Safety counterexample + playback: specBuilder.specOrigin dereferences a nil spec pointer.
+func VerifySpecBuilderNilSpecDerefSat(field string) {
+	tm.Expect("sat")
+	sb := specBuilder{}
+	_ = sb.specOrigin(field)
+	tm.Assert(true)
+}
+
+// Verifies harnessSpec populates default expectation, safety flag, and loop fuel.
+func VerifyHarnessSpecInvariants(id string, fn ir.FuncID) {
+	s := harnessSpec(id, fn)
+	tm.Assert(matchesDefaultHarnessSpec(s, id, fn))
+}
+
+// Verifies irBuilder.operandType extracts Const.Type (even on nil receiver) and indexes fn.Values for Value.
+func VerifyOperandTypeDispatch(t0, t1, constTy ir.TypeID, idx ir.ValueID) {
+	tm.Assume(inPairRange(idx))
+	b := irBuilder{fn: ir.Func{Values: []ir.TypeID{t0, t1}}}
+	var nilBuilder *irBuilder
+	gotConst := b.operandType(ir.Const{Type: constTy})
+	gotNilRecv := nilBuilder.operandType(ir.Const{Type: constTy})
+	gotVal := b.operandType(ir.Value{ID: idx})
+	tm.Assert(gotConst == constTy && gotNilRecv == constTy)
+	tm.Assert((idx == 0 && gotVal == t0) || (idx == 1 && gotVal == t1))
+}
+
+// Safety counterexample + playback: out-of-bounds ValueID triggers slice bounds panic in operandType.
+func VerifyOperandTypeOutOfBoundsSat(t0, t1 ir.TypeID, idx ir.ValueID) {
+	tm.Expect("sat")
+	b := irBuilder{fn: ir.Func{Values: []ir.TypeID{t0, t1}}}
+	_ = b.operandType(ir.Value{ID: idx})
+	tm.Assert(true)
+}
+
+// Safety counterexample + playback: nil ir.Operand triggers type-assertion panic in operandType.
+func VerifyOperandTypeNilInterfaceSat(t0 ir.TypeID) {
+	tm.Expect("sat")
+	b := irBuilder{fn: ir.Func{Values: []ir.TypeID{t0}}}
+	var op ir.Operand
+	_ = b.operandType(op)
+	tm.Assert(true)
+}
+
+// Verifies math/bits intrinsics modeled by internal/lower (Len64 + LeadingZeros64 == 64, Add64/Sub64 inverse).
+func VerifyBitsIntrinsicsIdentity(x, y uint64) {
+	sum, carry := bits.Add64(x, y, 0)
+	diff, borrow := bits.Sub64(sum, y, 0)
+	tm.Assert(bits.Len64(x)+bits.LeadingZeros64(x) == 64)
+	tm.Assert(diff == x && carry == borrow)
+}
+
+// Counterexample + playback on uint64 >= 2^63 (> math.MaxInt64) with math/bits intrinsic.
+func VerifyBitsHighUint64Sat(x uint64) {
+	tm.Expect("sat")
+	tm.Assume(highUint64(x))
+	lz := bits.LeadingZeros64(x)
+	tm.Assert(lz > 0)
+}
+
+// Safety counterexample + playback: bits.Div64 traps when hi >= div even for nonzero divisor.
+func nonzeroDivisor(div uint64) bool {
+	return div > 0
+}
+
+func VerifyBitsDiv64OverflowSat(hi, lo, div uint64) {
+	tm.Expect("sat")
+	tm.Assume(nonzeroDivisor(div))
+	_, _ = bits.Div64(hi, lo, div)
+	tm.Assert(true)
+}
+
+// Verifies breakTo target classification across breakNone, breakLoop, and breakLabel.
+func VerifyBreakTargetClassification(label ir.LabelID) {
+	none := breakTo{}
+	loop := breakTo{kind: breakLoop}
+	labeled := breakTo{kind: breakLabel, label: label}
+	tm.Assert(none.kind == breakNone && none.label == 0)
+	tm.Assert(loop.kind == breakLoop && loop.kind != breakLabel)
+	tm.Assert(labeled.kind == breakLabel && labeled.label == label)
+}

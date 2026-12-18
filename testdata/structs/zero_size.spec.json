@@ -1,0 +1,20 @@
+{
+  "package_dir": ".",
+  "specs": [{
+    "id": "FreshIsNonNil",
+    "steps": [
+      {"call": "Fresh", "returns": ["a"]},
+      {"call": "Fresh", "returns": ["b"]},
+      {"call": "FreshIsNil", "returns": ["is_nil"]}
+    ],
+    "postconditions": ["(not post_is_nil)"],
+    "expect": "unsat"
+  }, {
+    "id": "FreshIsNonNil_wrong",
+    "steps": [
+      {"call": "FreshIsNil", "returns": ["is_nil"]}
+    ],
+    "postconditions": ["post_is_nil"],
+    "expect": "sat"
+  }]
+}

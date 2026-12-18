@@ -164,7 +164,7 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 	}
 	contracts := make(map[ir.ContractID][]ir.Predicate, len(selected.contracts))
 	for f, predicates := range selected.contracts {
-		id := *l.contractIDs[f]
+		id := *l.sel.contractIDs[f]
 		contracts[id] = make([]ir.Predicate, len(predicates))
 		for i, p := range predicates {
 			text, lits := rewriteLiterals(p, sb.reserved)

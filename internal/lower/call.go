@@ -135,6 +135,10 @@ func panicOperands(pkg *frontend.TypedPackage, expr ast.Expr) ([]ast.Expr, error
 
 func calleeFunc(info *types.Info, fun ast.Expr) (*types.Func, *ast.SelectorExpr) {
 	switch x := ast.Unparen(fun).(type) {
+	case *ast.IndexExpr:
+		return calleeFunc(info, x.X)
+	case *ast.IndexListExpr:
+		return calleeFunc(info, x.X)
 	case *ast.Ident:
 		f, _ := info.Uses[x].(*types.Func)
 		return f, nil
@@ -146,6 +150,17 @@ func calleeFunc(info *types.Info, fun ast.Expr) (*types.Func, *ast.SelectorExpr)
 	}
 }
 
+func (fb *funcBuilder) callee(c *ast.CallExpr) (*types.Func, *ast.SelectorExpr) {
+	info := fb.l.pkg.Info
+	f, sel := calleeFunc(info, c.Fun)
+	if f != nil && f.Type().(*types.Signature).TypeParams().Len() > 0 {
+		if target := fb.l.sel.targets[info.TypeOf(c.Fun)]; target != nil {
+			f = target
+		}
+	}
+	return f, sel
+}
+
 func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	info := fb.l.pkg.Info
 	if info.Types[c.Fun].IsType() {
@@ -154,7 +169,10 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	if builtin := builtinName(info, c.Fun); builtin != "" {
 		return fb.lowerBuiltin(c, builtin)
 	}
-	f, sel := calleeFunc(info, c.Fun)
+	f, sel := fb.callee(c)
+	if errorConstructor(f) {
+		return fb.lowerError(c, f)
+	}
 	if isSyncMutexOp(f) {
 		ptr, err := fb.evalMutexReceiver(c, sel)
 		if err != nil {
@@ -169,7 +187,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		return nil, fmt.Errorf("%s: unsupported call target", fb.l.pos(c))
 	}
 	// A false premise in an ordinary call panics, as it does in Go.
-	if intrinsic(f) == "Assume" {
+	if intrinsic(f) == intrinsicAssume {
 		if len(c.Args) != 1 {
 			return nil, fmt.Errorf("%s: Assume requires one bool argument", fb.l.pos(c))
 		}
@@ -181,7 +199,7 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 		fb.emit(ir.Trap{Origin: fb.at(c), Kind: ir.TrapPanic, Cond: bad})
 		return nil, nil
 	}
-	if intrinsic(f) != "" || fb.l.isHarnessRoot(f) {
+	if intrinsic(f) != intrinsicNone || fb.l.isHarnessRoot(f) {
 		return nil, fmt.Errorf("%s: %s can only be used as a harness entry point or top-level verification statement", fb.l.pos(c), f.FullName())
 	}
 	callee, err := fb.callTarget(c, f, sel, false)
@@ -216,7 +234,9 @@ func (fb *funcBuilder) lowerConversion(c *ast.CallExpr) ([]ir.Operand, error) {
 		}
 		return []ir.Operand{v}, nil
 	}
-	if _, ok := fb.l.types.base(ty).(ir.IntType); !ok && !isString(info.TypeOf(c)) {
+	switch fb.l.types.base(ty).(type) {
+	case ir.IntType, ir.BoolType, ir.StringType:
+	default:
 		return nil, fmt.Errorf("%s: unsupported conversion", fb.l.pos(c))
 	}
 	return []ir.Operand{fb.emitEval(c, ir.OpConvert, ty, v)}, nil
@@ -225,6 +245,24 @@ func (fb *funcBuilder) lowerConversion(c *ast.CallExpr) ([]ir.Operand, error) {
 func (fb *funcBuilder) lowerBuiltin(c *ast.CallExpr, builtin string) ([]ir.Operand, error) {
 	info := fb.l.pkg.Info
 	switch builtin {
+	case "min", "max":
+		args, err := fb.exprList(c.Args)
+		if err != nil {
+			return nil, err
+		}
+		ty := fb.operandType(args[0])
+		best := fb.tempLocal(ty)
+		assign := func(v ir.Operand) ir.Assign { return ir.Assign{Origin: fb.at(c), Dst: best, Src: v} }
+		fb.emit(assign(args[0]))
+		op := ir.OpLt
+		if builtin == "max" {
+			op = ir.OpGt
+		}
+		for _, next := range args[1:] {
+			better := fb.emitEval(c, op, fb.l.types.boolType(), next, fb.load(c, ty, best))
+			fb.emitIf(c, better, ir.Block{assign(next)}, nil)
+		}
+		return []ir.Operand{fb.load(c, ty, best)}, nil
 	case "len", "cap":
 		argTy := info.TypeOf(c.Args[0])
 		if _, ok := argTy.Underlying().(*types.Slice); !ok && !(builtin == "len" && isString(argTy)) {
@@ -316,10 +354,10 @@ func (fb *funcBuilder) callTarget(c *ast.CallExpr, f *types.Func, sel *ast.Selec
 	}
 
 	if callee.Kind == ir.CalleeIface || callee.Kind == ir.CalleeExtern {
-		if fb.l.rootMode == rootHarness {
+		if (fb.l.sel.rootMode == rootHarness || fb.l.sel.rootMode == rootHarnessCallee) && callee.Func == 0 {
 			return ir.Callee{}, fmt.Errorf("%s: Go harness requires a modeled body for %s", fb.l.pos(c), f.FullName())
 		}
-		callee.Contract = fb.l.contractIDs[f.Origin()]
+		callee.Contract = fb.l.sel.contractIDs[f.Origin()]
 	}
 	return callee, nil
 }
@@ -373,12 +411,11 @@ func (fb *funcBuilder) emitCall(c *ast.CallExpr, callee ir.Callee, args []ir.Ope
 // Defer captures arguments now and invokes the call during unwinding.
 func (fb *funcBuilder) prepareDeferredCall(s *ast.DeferStmt) (func() error, error) {
 	c := s.Call
-	info := fb.l.pkg.Info
-	f, sel := calleeFunc(info, c.Fun)
+	f, sel := fb.callee(c)
 	if f == nil {
 		return nil, fmt.Errorf("%s: unsupported deferred call target", fb.l.pos(c))
 	}
-	if intrinsic(f) != "" || fb.l.isHarnessRoot(f) {
+	if intrinsic(f) != intrinsicNone || fb.l.isHarnessRoot(f) {
 		return nil, fmt.Errorf("%s: unsupported deferred call to %s", fb.l.pos(c), f.FullName())
 	}
 	callee, err := fb.callTarget(c, f, sel, true)

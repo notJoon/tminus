@@ -8,6 +8,48 @@ const EXCHANGE_GOLDEN: &str =
     include_str!("../../../testdata/exchange/exchange.program.golden.json");
 
 #[test]
+fn only_reports_a_missing_spec_after_a_complete_search() {
+    let bin = env!("CARGO_BIN_EXE_tminus");
+    let absent = Path::new(env!("CARGO_MANIFEST_DIR")).join("does-not-exist");
+    let missing_lower = Command::new(bin)
+        .env("TMINUS_LOWER", &absent)
+        .args(["--only", "X", "test", "."])
+        .output()
+        .unwrap();
+    assert_eq!(missing_lower.status.code(), Some(2));
+    let diagnostic = String::from_utf8(missing_lower.stdout).unwrap();
+    assert!(diagnostic.contains("TMINUS_LOWER="), "{diagnostic}");
+    assert!(!diagnostic.contains("no spec matched"), "{diagnostic}");
+
+    let missing_ir = Command::new(bin)
+        .args(["--only", "X"])
+        .arg(absent.with_extension("json"))
+        .output()
+        .unwrap();
+    assert_eq!(missing_ir.status.code(), Some(1));
+    assert!(
+        !String::from_utf8(missing_ir.stdout)
+            .unwrap()
+            .contains("no spec matched")
+    );
+
+    let no_match = Command::new(bin)
+        .args(["--only", "X"])
+        .arg(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../testdata/quotient/quotient.program.golden.json"),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(no_match.status.code(), Some(1));
+    assert!(
+        String::from_utf8(no_match.stdout)
+            .unwrap()
+            .contains("no spec matched X")
+    );
+}
+
+#[test]
 fn tminus_cli_outputs_and_rejections() {
     let bin = env!("CARGO_BIN_EXE_tminus");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -33,8 +75,14 @@ fn tminus_cli_outputs_and_rejections() {
         "{reason}"
     );
 
+    let old = QUOTIENT_GOLDEN.replace("\"version\": 5", "\"version\": 4");
+    assert!(matches!(
+        vcgen::parse_program(old.as_bytes()),
+        Err(vcgen::VcError::UnsupportedVersion(4))
+    ));
+
     // Reject program with no specs.
-    let empty_prog = r#"{"version":4,"files":[],"types":[],"funcs":[{"name":"global_init","params":null,"results":null,"locals":null,"values":null,"labels":0,"body":null}],"globals":null,"global_init":0,"init_funcs":null,"specs":[]}"#;
+    let empty_prog = r#"{"version":5,"files":[],"types":[],"funcs":[{"name":"global_init","params":null,"results":null,"locals":null,"values":null,"labels":0,"body":null}],"globals":null,"global_init":0,"init_funcs":null,"specs":[]}"#;
     fs::write(&scratch, empty_prog).unwrap();
     let empty = Command::new(bin).arg(&scratch).output().unwrap();
     assert_eq!(empty.status.code(), Some(1));
@@ -824,10 +872,15 @@ fn go_harness_verdicts_and_witnesses() {
             .output()
             .unwrap()
     };
-    let quotient = run(&["testdata/quotient"]);
+    let quotient = run(&[
+        "testdata/quotient",
+        "internal/frontend",
+        "testdata/quotient/...",
+    ]);
     assert!(quotient.status.success());
     let report = String::from_utf8(quotient.stdout).unwrap();
     for expected in [
+        "| VerifyCasesPresentTransition | unsat | unsat | pass |",
         "| VerifyQuotient | unsat | unsat | pass |",
         "| VerifyWrongQuotient | sat | sat | pass |",
         "| VerifyDivisor | sat | sat | pass |",
@@ -835,6 +888,27 @@ fn go_harness_verdicts_and_witnesses() {
         "failed div_zero at testdata/quotient/quotient.go:6:9\n\n    input d = 0",
     ] {
         assert!(report.contains(expected), "{report}");
+    }
+    for (package, spec) in [
+        ("testdata/structs", "VerifyInputDistinctFromLocal"),
+        ("testdata/structs", "VerifySharedInputs"),
+        ("internal/ir", "VerifyRootFieldChain"),
+        ("internal/ir", "VerifyIntTypeEquality"),
+        ("internal/ir", "VerifyBitsSignature"),
+        (
+            "internal/ir",
+            "VerifyOriginEmbeddedPromotionAndSpanAliasing",
+        ),
+        ("internal/ircheck", "VerifyGenericRange"),
+        ("internal/ircheck", "VerifyImportedExpect"),
+        ("internal/frontend", "VerifyCasesPresentTransition"),
+    ] {
+        let check = run(&[package, "--only", spec]);
+        assert!(
+            check.status.success(),
+            "{}",
+            String::from_utf8_lossy(&check.stdout)
+        );
     }
     let diagnostics = run(&["testdata/quotient/testdata/diagnostics"]);
     assert_eq!(diagnostics.status.code(), Some(1));
@@ -962,6 +1036,16 @@ fn safety_scan_reports_each_reachable_failure_and_keeps_unsupported_rows() {
     assert_eq!(out.status.code(), Some(1));
     let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
     let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    let md = String::from_utf8(out.stdout).unwrap();
+    assert!(md.contains("| result | obligations | ms |"), "{md}");
+    assert!(md.contains("| Ignore | unsat | unsat | pass | 0 |"), "{md}");
+    assert!(md.contains("| Branch | unsat | sat | fail | 2 |"), "{md}");
+    assert!(md.contains("| Unsupported | | error | fail | - |"), "{md}");
+    assert!(!rows.iter().any(|r| r["id"] == "hidden.Ignore"));
+    assert_eq!(row("Unnamed")["verdict"], "unsat");
+    let model = &row("Divide")["obligations"][0]["model"];
+    assert_eq!(model["input d"], "0");
+    assert!(model.get("input arg0").is_none());
     let branch = row("Branch")["obligations"].as_array().unwrap();
     assert_eq!(branch.len(), 2);
     assert_eq!(branch[0]["kind"], "no_panic");
@@ -1044,7 +1128,24 @@ fn playback_preserves_files_and_replays_only_concrete_inputs() {
     let dir = root.join(format!("target/playback-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let existing = dir.join("z_tminus_playback_tmp_test.go");
-    fs::write(&existing, "package sample\n// keep me\n").unwrap();
+    let sentinel = r#"package sample
+import (
+    "os"
+    "path/filepath"
+    "testing"
+)
+func TestMain(m *testing.M) {
+    if files, _ := filepath.Glob("_tminus_playback_*"); len(files) > 0 {
+        os.Exit(1)
+    }
+    switch os.Getenv("TMINUS_TEST_REPLAY") {
+    case "spurious": os.Exit(0)
+    case "error": os.Exit(1)
+    }
+    os.Exit(m.Run())
+}
+"#;
+    fs::write(&existing, sentinel).unwrap();
     fs::write(
         dir.join("sample.go"),
         r#"package sample
@@ -1057,7 +1158,66 @@ func longLoop() { for i := 0; i < 10000; i++ {} }
     fs::write(
         dir.join("sample_tminus_test.go"),
         r#"package sample
-import "github.com/notJoon/tminus/tm"
+import (
+    "errors"
+    "fmt"
+    "path/filepath"
+    "github.com/notJoon/tminus/tm"
+)
+type pair struct { a,b int }
+func isValue[T any](v any) bool {
+    _, ok := v.(T)
+    return ok
+}
+func VerifyBox(a [2]int) {
+    var v any = a
+    tm.Assert(isValue[[2]int](v))
+    tm.Assert(!isValue[pair](v))
+}
+func VerifyComposite(p pair, q *pair, a [2]int) {
+    tm.LoopFuel(2)
+    bad := min(p.a, p.b) < 0
+    tm.Assume(!bad && max(p.a, p.b) <= 10)
+    tmp := [2]int{p.a, p.b}
+    for i := 0; i < 2; i++ {
+        tm.Assert(tmp[i] >= 0 && tmp[i] <= 10)
+        a[i] = tmp[i]
+    }
+    if q != nil {
+        q.a = a[0]
+        tm.Assert(q.a == p.a)
+    }
+    tm.Assert(a == tmp)
+}
+func VerifyEmpty() {
+    tm.Expect("vacuous")
+    tm.Assume(false)
+    tm.Assert(false)
+}
+func VerifyErrors(n int) {
+    err := errors.New("failure")
+    wrapped := fmt.Errorf("item %d: %w", n, err)
+    tm.Assert(wrapped != nil)
+}
+func VerifySuffix(s string) {
+    tm.Assert(s+"_test.go"!="")
+    tm.Assert(len(s+"!")>0)
+}
+func VerifyBytes(s string) {
+    tm.Expect("sat")
+    tm.Assume(len(s)==1)
+    tm.Assert(s+string(filepath.Separator)!="\xff"+string(filepath.Separator))
+}
+func VerifyCompositeFailure(p pair) {
+    tm.Expect("sat")
+    tm.Assert(p.a != p.b)
+}
+func VerifyFuel() {
+    tm.Expect("sat")
+    tm.LoopFuel(1)
+    for i:=0;i<2;i++ {}
+    tm.Assert(true)
+}
 func VerifyInput(x int) {
     tm.Expect("sat")
     tm.Assume(x == 1)
@@ -1067,6 +1227,10 @@ func VerifyInput(x int) {
 func VerifyLength(s, t string) {
     tm.Expect("sat")
     tm.Assert(len(s) != 3 || len(t) != 3 || s == t || s == "aaa" || t == "aaa")
+}
+func VerifyMixedLength(a, b string) {
+    tm.Expect("sat")
+    tm.Assert(len(a) != 3 || b == "")
 }
 func VerifyHuge(s string) {
     tm.Expect("sat")
@@ -1104,39 +1268,53 @@ func VerifyLoop() {
             serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         (status, rows)
     });
+    for status in ["spurious", "error"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_tminus"))
+            .current_dir(&root)
+            .arg("test")
+            .arg(&dir)
+            .args(["--playback", "--only", "VerifyInput"])
+            .env("TMINUS_TEST_REPLAY", status)
+            .output()
+            .unwrap();
+        let md = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(out.status.code(), Some(1), "{md}");
+        assert!(md.contains("| VerifyInput | sat | sat | fail |"), "{md}");
+        assert!(md.contains(&format!("playback ({status})")), "{md}");
+    }
     let preserved = fs::read_to_string(&existing).ok();
     let files = fs::read_dir(&dir).unwrap().count();
     fs::remove_dir_all(dir).unwrap();
-    assert_eq!(preserved.as_deref(), Some("package sample\n// keep me\n"));
+    assert_eq!(preserved.as_deref(), Some(sentinel));
     assert_eq!(files, 5);
     for (status, rows) in reports {
         assert!(status.success(), "{rows:?}");
         let playback = |id: &str| &rows.iter().find(|r| r["id"] == id).unwrap()["playback"];
-        for id in ["VerifyInput", "VerifyLength", "VerifyHelper"] {
+        for id in [
+            "VerifyInput",
+            "VerifyLength",
+            "VerifyMixedLength",
+            "VerifyBytes",
+            "VerifyHelper",
+        ] {
             assert_eq!(playback(id)["status"], "reproduced", "{}", playback(id));
         }
         assert_eq!(playback("VerifyLoop")["status"], "skipped");
+        assert_eq!(playback("VerifyCompositeFailure")["status"], "skipped");
+        assert_eq!(playback("VerifyFuel")["status"], "skipped");
         assert_eq!(playback("VerifyHuge")["status"], "skipped");
     }
 }
 
 #[test]
 fn string_abstractions_and_contract_literals() {
-    let (text, rows) = spec_report("testdata/strings/concat.spec.json");
+    let (_, rows) = spec_report("testdata/strings/concat.spec.json");
     let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
-    for id in ["Symbolic_concat", "Bounded_concat"] {
-        let r = row(id);
-        assert_eq!(r["conditional"], true);
-        let sites = r["assumptions"].as_array().unwrap();
-        assert_eq!(sites.len(), 1);
-        assert_eq!(sites[0]["kind"], "uninterpreted");
-        assert_eq!(sites[0]["target"], "$str_concat");
-    }
-    assert!(
-        text.contains(
-            "**Symbolic_concat**\n\nsat under assumptions\n\nuninterpreted $str_concat at "
-        )
-    );
+    assert_eq!(row("Symbolic_concat")["conditional"], false);
+    assert_eq!(row("Symbolic_concat")["verdict"], "unsat");
+    let bounded = row("Bounded_concat");
+    assert_eq!(bounded["conditional"], true);
+    assert_eq!(bounded["assumptions"][0]["target"], "$str_concat");
     assert_eq!(row("Literal_concat")["conditional"], false);
     assert_eq!(row("Bound_literal")["verdict"], "unsat");
 }
@@ -1156,4 +1334,159 @@ fn contract_literals_require_lowercase_hex_bytes() {
         let error = vcgen::generate(&program, &program.specs[index]).unwrap_err();
         assert!(error.to_string().contains("lowercase hex bytes"));
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn timeout_interrupts_direct_ir_read_and_continues() {
+    let fifo = std::env::temp_dir().join(format!("tminus-blocked-{}.json", std::process::id()));
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // Keep the pipe open without supplying any bytes until the timeout or test deadline.
+    let writer = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&fifo)
+        .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tminus"))
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .args(["--timeout", "1", "--only", "Exchange_correct"])
+        .arg(&fifo)
+        .arg("testdata/exchange/exchange.program.golden.json")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() && start.elapsed().as_secs() < 4 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(writer);
+    let output = child.wait_with_output().unwrap();
+    fs::remove_file(&fifo).unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(start.elapsed().as_secs() < 4, "{text}");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        text.contains(&format!("| {} | | timeout |", fifo.display())),
+        "{text}"
+    );
+    assert!(
+        text.contains("| Exchange_correct | unsat | unsat | pass |"),
+        "{text}"
+    );
+}
+
+#[test]
+fn timeout_stops_vc_generation_and_continues_with_the_next_spec() {
+    let mut wire: serde_json::Value = serde_json::from_str(QUOTIENT_GOLDEN).unwrap();
+    let harness = wire["specs"][0]["harness"].as_u64().unwrap() as usize;
+    wire["specs"][0]["loop_fuel"] = u32::MAX.into();
+    wire["funcs"][harness]["body"] = serde_json::json!([{
+        "kind": "loop", "stmt": 0, "head": [], "body": [], "post": [],
+        "cond": {"kind": "const", "type": 1, "bool": true}
+    }]);
+    let dir = std::env::temp_dir();
+    let input = dir.join(format!("tminus-slow-{}.json", std::process::id()));
+    let report = input.with_extension("report.json");
+    let baseline = input.with_extension("baseline.json");
+    fs::write(&input, QUOTIENT_GOLDEN).unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_tminus"))
+        .arg("--json")
+        .arg(&baseline)
+        .arg(&input)
+        .output()
+        .unwrap()
+        .status;
+    assert!(status.success());
+    let before: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(&baseline).unwrap()).unwrap();
+    let previous_hash = before[0]["ir_hash"].as_str().unwrap();
+    fs::write(&input, wire.to_string()).unwrap();
+    let start = std::time::Instant::now();
+    let output = Command::new(env!("CARGO_BIN_EXE_tminus"))
+        .args(["--timeout", "1", "--baseline"])
+        .arg(&baseline)
+        .arg("--json")
+        .arg(&report)
+        .arg(&input)
+        .output()
+        .unwrap();
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    fs::remove_file(baseline).unwrap();
+    fs::remove_file(input).unwrap();
+    fs::remove_file(report).unwrap();
+    assert!(start.elapsed().as_secs() < 10);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(rows[0]["verdict"], "timeout", "{rows:?}");
+    let hash = rows[0]["ir_hash"].as_str().unwrap();
+    assert_eq!(hash.len(), 64);
+    assert_ne!(hash, previous_hash);
+    assert_eq!(rows[0]["ir_drift"]["previous_hash"], previous_hash);
+    assert_eq!(rows[1]["verdict"], "sat");
+}
+
+#[test]
+fn zero_size_pointer_identity() {
+    let spec = "testdata/structs/zero_size.spec.json";
+    let (_, rows) = spec_report(spec);
+    assert_eq!(rows[0]["verdict"], "unsat");
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut suite: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(spec)).unwrap()).unwrap();
+    let predicate = "(distinct post_a post_b)";
+    suite["package_dir"] = serde_json::json!(root.join("testdata/structs"));
+    suite["specs"][0]["postconditions"][0] = predicate.into();
+    let path =
+        std::env::temp_dir().join(format!("tminus-zero-size-{}.spec.json", std::process::id()));
+    fs::write(&path, suite.to_string()).unwrap();
+    let out = Command::new("go")
+        .current_dir(&root)
+        .args(["run", "./cmd/tminus-lower", "-spec"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    fs::remove_file(path).unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("pointers to zero-size type"));
+
+    // Direct IR bypasses ircheck. Exercise both the raw binder and Eq.
+    let mut wire: serde_json::Value = serde_json::from_slice(&lower_spec(spec)).unwrap();
+    let mut raw_wire = wire.clone();
+    let harness = wire["specs"][0]["harness"].as_u64().unwrap() as usize;
+    let raw = raw_wire["funcs"][harness]["body"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["kind"] == "raw")
+        .unwrap();
+    raw["text"] = predicate.into();
+    for bind in raw["binds"].as_array_mut().unwrap() {
+        bind["referenced"] = (bind["name"] == "post_a" || bind["name"] == "post_b").into();
+    }
+    let rejected = |wire: &serde_json::Value| {
+        let program = vcgen::parse_program(wire.to_string().as_bytes()).unwrap();
+        assert!(
+            matches!(vcgen::generate(&program, &program.specs[0]), Err(vcgen::VcError::Unsupported(msg)) if msg.contains("pointers to zero-size type"))
+        );
+    };
+    rejected(&raw_wire);
+    let eq = wire["funcs"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["name"] == "FreshIsNil")
+        .unwrap()["body"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["op"] == "eq")
+        .unwrap();
+    eq["args"][1] = eq["args"][0].clone();
+    rejected(&wire);
 }

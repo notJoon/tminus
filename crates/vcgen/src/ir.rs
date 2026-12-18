@@ -7,7 +7,7 @@ use serde::Deserialize;
 use crate::term::Ty;
 use crate::{VcError, at};
 
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 // Go encodes nil slices and maps as null.
 mod ne {
@@ -213,6 +213,8 @@ pub enum Type {
     },
     Pointer {
         elem: TypeId,
+        #[serde(default)]
+        zero_size: bool,
     },
     Interface {
         open: bool,

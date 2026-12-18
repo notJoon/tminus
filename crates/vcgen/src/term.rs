@@ -73,6 +73,7 @@ pub enum TermOp {
     Bool(bool),
     StringLiteral(String),
     StringLen,
+    StringConcat,
     /// Free symbol from Choose or a spec decl.
     Var(String),
     Not,
@@ -263,10 +264,15 @@ impl Terms {
                     None,
                 )
             }
-            _ => (
+            (TermOp::StringLiteral(_), TermOp::StringLiteral(_)) => (
                 self.intern(TermOp::Apply(CONCAT.into()), Ty::Str, [x, y]),
                 Some(CONCAT),
             ),
+            (TermOp::Apply(name), _) | (_, TermOp::Apply(name)) if name == CONCAT => (
+                self.intern(TermOp::Apply(CONCAT.into()), Ty::Str, [x, y]),
+                Some(CONCAT),
+            ),
+            _ => (self.intern(TermOp::StringConcat, Ty::Str, [x, y]), None),
         }
     }
 
@@ -389,7 +395,9 @@ impl Terms {
             Op::Rem => (TermOp::Rem, res_ty),
             Op::Convert => {
                 if let [arg] = args.as_slice() {
-                    if matches!(res_ty, Ty::Str | Ty::Sort(_)) && self.ty(*arg) == &res_ty {
+                    if matches!(res_ty, Ty::Bool | Ty::Str | Ty::Sort(_))
+                        && self.ty(*arg) == &res_ty
+                    {
                         return Ok(*arg);
                     }
                     // Widening keeps every value in range, so no wrap is needed.

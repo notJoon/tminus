@@ -11,6 +11,10 @@ import (
 	"github.com/notJoon/tminus/internal/ir"
 )
 
+var errorType = types.Universe.Lookup("error").Type()
+
+var amd64Sizes = types.SizesFor("gc", "amd64")
+
 // typeTable owns Go-to-IR type interning, struct field projections,
 // and interface implementor sets for one lowered suite.
 type typeTable struct {
@@ -21,13 +25,13 @@ type typeTable struct {
 	typeIDs          map[ir.Type]ir.TypeID // structural keys contain only scalar fields
 	basicIDs         map[types.BasicKind]ir.TypeID
 	distinctBasicIDs bool
-	basics           map[*types.Basic]bool
 	named            map[*types.Named]ir.TypeID
 	structs          map[*types.Struct]ir.TypeID
 	interfaces       map[types.Type]ir.TypeID
 	fields           fieldUses
 	methods          methodUses
 	worlds           worldCache
+	opaque           opaqueErrors
 }
 
 func newTypeTable(pkg *frontend.TypedPackage, selection Selection) typeTable {
@@ -40,13 +44,13 @@ func newTypeTable(pkg *frontend.TypedPackage, selection Selection) typeTable {
 		typeIDs:          map[ir.Type]ir.TypeID{},
 		basicIDs:         map[types.BasicKind]ir.TypeID{},
 		distinctBasicIDs: selection.usesInterfaces || len(selection.worlds.explicit) > 0,
-		basics:           selection.basics,
 		named:            map[*types.Named]ir.TypeID{},
 		structs:          map[*types.Struct]ir.TypeID{},
 		interfaces:       map[types.Type]ir.TypeID{},
 		fields:           maps.Clone(selection.fields),
 		methods:          selection.methods,
 		worlds:           worlds,
+		opaque:           selection.opaque,
 	}
 }
 
@@ -185,7 +189,7 @@ func (tt *typeTable) typeID(t types.Type) (ir.TypeID, error) {
 		if err != nil {
 			return 0, err
 		}
-		return tt.intern(ir.PointerType{Elem: elem}), nil
+		return tt.intern(ir.PointerType{Elem: elem, ZeroSize: amd64Sizes.Sizeof(t.Elem()) == 0}), nil
 	case *types.Basic:
 		if t.Info()&types.IsString != 0 {
 			return tt.stringType(), nil
@@ -194,7 +198,7 @@ func (tt *typeTable) typeID(t types.Type) (ir.TypeID, error) {
 			return tt.boolType(), nil
 		}
 		if t.Info()&types.IsInteger != 0 {
-			bits := int(types.SizesFor("gc", "amd64").Sizeof(t)) * 8
+			bits := int(amd64Sizes.Sizeof(t)) * 8
 			integer := ir.IntType{Bits: bits, Signed: t.Info()&types.IsUnsigned == 0}
 			// Go distinguishes these from machine words even on 64-bit targets.
 			if tt.distinctBasicIDs && (t.Kind() == types.Int64 || t.Kind() == types.Uint64 || t.Kind() == types.Uintptr) {
@@ -253,4 +257,13 @@ func identicalKey[T interface {
 		}
 	}
 	return t, false
+}
+
+// backingArray lowers the pointer to a slice's backing array of n elements and the array itself.
+func (tt *typeTable) backingArray(slice types.Type, n int64) (ptrTy, arrTy ir.TypeID, err error) {
+	arr := types.NewArray(slice.Underlying().(*types.Slice).Elem(), n)
+	if ptrTy, err = tt.lower(types.NewPointer(arr)); err != nil {
+		return 0, 0, err
+	}
+	return ptrTy, tt.base(ptrTy).(ir.PointerType).Elem, nil
 }

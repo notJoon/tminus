@@ -41,7 +41,8 @@ type Field struct {
 }
 
 type PointerType struct {
-	Elem TypeID `json:"elem"`
+	ZeroSize bool   `json:"zero_size,omitempty"`
+	Elem     TypeID `json:"elem"`
 }
 
 type InterfaceType struct {

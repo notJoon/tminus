@@ -232,6 +232,7 @@ fn allocate_locals(
     Ok(())
 }
 
+/// Pointer equality relies on object identity. The IR marks zero-size pointees, and ircheck and vcgen reject comparisons of their non-nil identities.
 /// Heap table. Object IDs are 1-based (`index + 1`, with 0 denoting nil) and append-only.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Storage {
@@ -241,6 +242,7 @@ pub(crate) struct Storage {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Object {
+    pub input: bool,
     pub ty: TypeId,
     pub data: ObjectData,
 }
@@ -255,6 +257,7 @@ impl Storage {
     pub fn alloc(&mut self, ty: TypeId, val: Val) -> usize {
         self.objects.push(Object {
             ty,
+            input: false,
             data: ObjectData::Owned(val),
         });
         self.objects.len() - 1
@@ -277,6 +280,7 @@ impl Storage {
         let ty = at(fields, field, "field")?.ty;
         self.objects.push(Object {
             ty,
+            input: false,
             data: ObjectData::Field {
                 parent,
                 index: field as usize,

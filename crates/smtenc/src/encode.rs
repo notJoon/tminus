@@ -46,7 +46,11 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
 
     let mut body = String::new();
     for sort in &enc.sorts {
-        writeln!(body, "(declare-sort {sort} 0)").unwrap();
+        if sort == "Str" && enc.byte_sequences {
+            writeln!(body, "(define-sort Str () (Seq (_ BitVec 8)))").unwrap();
+        } else {
+            writeln!(body, "(declare-sort {sort} 0)").unwrap();
+        }
     }
     for decl in enc
         .decls
@@ -56,13 +60,40 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
     {
         writeln!(body, "{decl}").unwrap();
     }
-    if enc.literals.len() > 1 {
+    if enc.byte_sequences {
+        for (name, hex) in &enc.literals {
+            if hex.is_empty() {
+                writeln!(body, "(assert (= {name} (as seq.empty Str)))").unwrap();
+            } else {
+                write!(body, "(assert (= {name} (seq.++ (as seq.empty Str)").unwrap();
+                for i in (0..hex.len()).step_by(2) {
+                    write!(body, " (seq.unit #x{})", &hex[i..i + 2]).unwrap();
+                }
+                writeln!(body, ")))").unwrap();
+            }
+        }
+    } else if enc.literals.len() > 1 {
         let names: Vec<_> = enc.literals.iter().map(|(n, _)| n.as_str()).collect();
         writeln!(body, "(assert (distinct {}))", names.join(" ")).unwrap();
     }
     if enc.functions.contains_key(STRING_LEN) {
         for (name, hex) in &enc.literals {
             writeln!(body, "(assert (= ({STRING_LEN} {name}) {}))", hex.len() / 2).unwrap();
+        }
+        // A model may otherwise assign the default length zero to an unmeasured input.
+        if let Some((empty, _)) = enc.literals.iter().find(|(_, hex)| hex.is_empty()) {
+            for (term, name) in vc.terms.iter().zip(&enc.memo) {
+                if term.ty == Ty::Str
+                    && matches!(term.op, TermOp::Var(_))
+                    && let Some(name) = name
+                {
+                    writeln!(
+                        body,
+                        "(assert (or (= {name} {empty}) (> ({STRING_LEN} {name}) 0)))"
+                    )
+                    .unwrap();
+                }
+            }
         }
     }
     body.push_str(&assertions);
@@ -136,6 +167,7 @@ pub(crate) struct RawBinding {
 pub(crate) struct TermEncoder<'a> {
     pub vc: &'a VerificationConditions,
     pub names: NameGen,
+    byte_sequences: bool,
     memo: Vec<Option<String>>,
     pub(crate) bv_memo: HashMap<(TermId, u16), String>,
     pub(crate) used_bv: HashSet<TermId>,
@@ -161,6 +193,7 @@ impl<'a> TermEncoder<'a> {
         Self {
             vc,
             names: NameGen::from_vc(vc),
+            byte_sequences: vc.terms.iter().any(|term| term.op == TermOp::StringConcat),
             memo: vec![None; vc.terms.len()],
             bv_memo: HashMap::new(),
             used_bv: HashSet::new(),
@@ -341,6 +374,8 @@ impl<'a> TermEncoder<'a> {
             | TermOp::Shr => self.encode_bit_op(id, term)?,
             TermOp::BitNot => self.encode_bit_not(term)?,
 
+            TermOp::StringConcat => self.app("seq.++", 2, &term.args)?,
+            TermOp::StringLen if self.byte_sequences => self.app("seq.len", 1, &term.args)?,
             TermOp::StringLen => self.encode_application(STRING_LEN, id, term)?,
             TermOp::Apply(name) => self.encode_application(name, id, term)?,
             TermOp::Raw(raw_id) => self.encode_raw(*raw_id, &term.args)?,

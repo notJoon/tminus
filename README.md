@@ -28,7 +28,7 @@ tminus [--only <ID>] [--timeout <SECS>] [--out <FILE.md>] [--json <FILE>] <PATH>
 
 * `PATH` accepts spec files or directories searched recursively for specs.
 * `--only <ID>` verifies one spec by ID.
-* `--timeout <SECS>` sets the per-spec Z3 timeout (default 60).
+* `--timeout <SECS>` sets a per-spec wall-clock budget (default 60). Discovery and lowering time count against each spec that shares them. The remaining budget covers VC generation, SMT encoding, solving, and optional playback. A timeout before spec IDs are available is reported against the input path.
 * `--out <FILE.md>` saves the Markdown printed to stdout.
 * `--json <FILE>` saves the JSON report, including an `ir_hash` for each lowered spec.
 * `--baseline <FILE>` compares matching spec IDs against a previous JSON report.
@@ -51,7 +51,9 @@ report without a hash establishes a first measurement when the new report is sav
 
 Run `tminus test ./...` to verify active same-package Go harnesses and
 `*.spec.json` files under the current directory, including specs in folders
-without Go files. Use `tminus test ./pkg` for a single directory. Recursive
+without Go files. Pass one or more directories or recursive patterns, for example
+`tminus test ./internal/frontend ./internal/lower`. Overlapping patterns run each
+discovered package or spec file once, in order of first discovery. Recursive
 discovery skips nested modules, vendor, testdata and directories starting
 with a dot or underscore. You can select any of those directories explicitly.
 The command fails on an empty selection, duplicate spec IDs, input errors, or
@@ -71,22 +73,26 @@ TMINUS_LOWER="$PWD/target/tminus-lower" python3 scripts/verify_owned.py
 
 ## Safety scan
 
-Run `tminus scan ./pkg` on one Go package to check exported functions and methods
-with symbolic arguments. For example, `tminus scan ./testdata/quotient`
+Run `tminus scan ./pkg` to check exported functions and exported methods of
+exported receiver types with symbolic arguments. For example,
+`tminus scan ./testdata/quotient`
 reports division by zero at the division expression with `input d = 0`.
 Use `--only Function` or `--only Type.Method` to select one entry point.
 The usual timeout, JSON report and baseline options also apply.
 
 Each function gets its own safety harness. The solver searches for a witness
 for each reachable safety obligation within the function's timeout. The report
-places nonzero examples first and includes unsupported functions. Findings,
+places nonzero examples first and includes unsupported functions. The Markdown
+`obligations` column counts generated safety checks. A zero means no checks were
+generated. A dash means the scan failed before a count was available. Findings,
 incomplete checks and unsupported functions produce a nonzero exit status.
 
 Inputs can be modeled integers, booleans, strings, scalar arrays, structs made
 of these types, and pointers to these values. Pointers can be nil or share a
 modeled object. Multiple pointer inputs must point to the same scalar type.
-Slice, interface and nested pointer inputs currently produce a
-diagnostic. A leading `tm.Assume(d != 0)` in the target function restricts its
+Blank (`_`) and unnamed parameters receive zero values and generate no symbolic
+inputs. Named slice, interface and nested pointer inputs produce a diagnostic.
+A leading `tm.Assume(d != 0)` in the target function restricts its
 scan inputs. Entry premises accept expressions over inputs without function
 calls or address-taking. At ordinary Go runtime a false premise panics.
 
@@ -101,7 +107,9 @@ calls or address-taking. At ordinary Go runtime a false premise panics.
 ## Specification
 
 In a same-package `*_tminus_test.go` file, write a `VerifyXxx` function with named
-integer, boolean or string inputs. Go's build constraints apply. For example,
+inputs. The input types follow the same rules as [safety scans](#safety-scan),
+including structs, scalar arrays and nullable pointers. Go's build constraints apply.
+For example,
 [the Quotient harnesses](testdata/quotient/quotient_tminus_test.go) include this proof.
 
 ```go
@@ -112,9 +120,36 @@ func VerifyQuotient(d int) {
 }
 ```
 
-Import `github.com/notJoon/tminus/tm`. Place premises first, then straight-line
-calls and assignments, then one or more assertions. Same-package predicates
-can be ordinary Go functions. In premises they take scalar arguments by value.
+Import `github.com/notJoon/tminus/tm`. Put `tm.Assume` calls at the start of the
+harness. You can introduce local variables with pure expressions before a premise.
+Premises support `len`, integer `min` and `max`, and boolean predicates with scalar
+parameters and scalar value receivers. A false `tm.Assume` inside a helper panics
+and creates a safety obligation. To share a premise, write a boolean helper and
+call `tm.Assume(valid(x))` directly in the harness.
+
+Use `tm.Assert` between steps, in branches or in loops. Set the per-loop bound
+with `tm.LoopFuel(n)` before the first premise or statement, after `tm.Expect`
+if present. The bound defaults to 34 and applies to callees as well. Reaching the
+bound with another iteration pending creates a loop exhaustion obligation.
+
+```go
+func VerifyPair(xs [2]int, limit int) {
+    tm.LoopFuel(2)
+    largest := max(xs[0], xs[1])
+    tm.Assume(largest <= limit)
+    for i := 0; i < 2; i++ {
+        tm.Assert(xs[i] <= limit)
+    }
+}
+```
+
+Harnesses can call modeled functions from other packages in the same module,
+generic helpers with concrete type arguments and closed interface methods.
+`errors.New` and `fmt.Errorf` produce non-nil errors. Arguments are evaluated,
+and formatting that might invoke user methods is rejected. Error messages and
+unwrapping are outside this model. Private package maps with constant keys and
+scalar or flat struct literals can be read if every use is an index read.
+
 Run the package tests to type-check the harness, and tminus to verify it.
 
 ```sh
@@ -126,8 +161,13 @@ Omit `--only` to run the harnesses and JSON specs in that directory. Go harnesse
 To test that a counterexample exists, put `tm.Expect("sat")` first in the harness,
 before any premises. A witness for a failed assertion or safety check then counts
 as a pass, and `unsat` fails. You can also write `tm.Expect("unsat")` explicitly.
-Both expectations require a matching solver verdict; contradictory premises and
-verification errors fail the check. The Quotient package checks both an incorrect assertion and a zero divisor with `tm.Expect("sat")`.
+Contradictory premises fail these checks. Use `tm.Expect("vacuous")` to check
+that the premises themselves are inconsistent. Verification errors always fail.
+The `--playback` option replays concrete scalar inputs and nil pointers. Reports
+mark unsupported inputs, including structs, arrays and non-nil pointers, as skipped.
+A skipped replay leaves the verdict check unchanged. A spurious witness, replay
+error or timeout fails the run even for an expected SAT result. The generated
+test and overlay live in the system temporary directory.
 
 JSON specs support external targets, SMT-LIB predicates and explicit call contracts.
 

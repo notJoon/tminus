@@ -36,6 +36,15 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 		return fb.constOperand(tyID, tv.Value)
 	}
 
+	if e, ok := expr.(*ast.IndexExpr); ok {
+		if table := fb.table(e); table != nil {
+			vals, err := fb.tableLookup(e, table)
+			if err != nil {
+				return nil, err
+			}
+			return vals[0], nil
+		}
+	}
 	switch e := expr.(type) {
 	case *ast.Ident, *ast.StarExpr, *ast.SelectorExpr, *ast.IndexExpr:
 		p, err := fb.place(e)
@@ -58,6 +67,15 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 			if len(e.Elts) == 0 {
 				return fb.load(e, tyID, fb.tempLocal(tyID)), nil
 			}
+			ptrTy, err := fb.l.types.lower(types.NewPointer(tv.Type))
+			if err != nil {
+				return nil, err
+			}
+			ptr, err := fb.address(e, ptrTy)
+			if err != nil {
+				return nil, err
+			}
+			return fb.load(e, tyID, ir.Deref{Ptr: ptr}), nil
 		case ir.SliceType:
 			return fb.sliceLiteral(e, tyID, base.Elem)
 		}
@@ -132,8 +150,10 @@ func (fb *funcBuilder) sliceLiteral(e *ast.CompositeLit, sliceTy, elemTy ir.Type
 		return nil, err
 	}
 	n := int64(len(values))
-	arrTy := fb.l.types.intern(ir.ArrayType{Len: n, Elem: elemTy})
-	ptrTy := fb.l.types.intern(ir.PointerType{Elem: arrTy})
+	ptrTy, arrTy, err := fb.l.types.backingArray(fb.l.pkg.Info.TypeOf(e), n)
+	if err != nil {
+		return nil, err
+	}
 	arrPtr := fb.allocValue(ptrTy)
 	fb.emit(ir.New{Origin: fb.at(e), Dst: arrPtr, Type: arrTy})
 	idxTy := fb.l.types.int64Type()
@@ -173,8 +193,7 @@ func (fb *funcBuilder) lowerMake(c *ast.CallExpr) ([]ir.Operand, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
 	}
-	slice, ok := fb.l.types.base(sliceTy).(ir.SliceType)
-	if !ok {
+	if _, ok := fb.l.types.base(sliceTy).(ir.SliceType); !ok {
 		return nil, fmt.Errorf("%s: unsupported make type %s", fb.l.pos(c), goTy)
 	}
 	constNonNeg := func(e ast.Expr) (int64, bool, error) {
@@ -204,8 +223,10 @@ func (fb *funcBuilder) lowerMake(c *ast.CallExpr) ([]ir.Operand, error) {
 	}
 	idxTy := fb.l.types.int64Type()
 	if lenConst && capConst {
-		arrTy := fb.l.types.intern(ir.ArrayType{Len: capacity, Elem: slice.Elem})
-		ptrTy := fb.l.types.intern(ir.PointerType{Elem: arrTy})
+		ptrTy, arrTy, err := fb.l.types.backingArray(goTy, capacity)
+		if err != nil {
+			return nil, err
+		}
 		arrPtr := fb.allocValue(ptrTy)
 		fb.emit(ir.New{Origin: fb.at(c), Dst: arrPtr, Type: arrTy})
 		lo := ir.Const{Type: idxTy, Int: big.NewInt(0)}
@@ -274,9 +295,46 @@ func (fb *funcBuilder) structLiteral(e *ast.CompositeLit, ty ir.TypeID, st *type
 	return fb.load(e, ty, dst), nil
 }
 
+func (b *irBuilder) structEquality(n ast.Node, op ir.Op, result ir.TypeID, st ir.StructType, x, y ir.Operand) (ir.Operand, error) {
+	// Keep both evaluated operands stable across all field loads.
+	left, right := b.tempLocal(b.operandType(x)), b.tempLocal(b.operandType(y))
+	b.emit(ir.Assign{Origin: b.at(n), Dst: left, Src: x})
+	b.emit(ir.Assign{Origin: b.at(n), Dst: right, Src: y})
+	var cmp ir.Operand
+	for i, f := range st.Fields {
+		if f.Name == "_" {
+			continue
+		}
+		compare := func() (ir.Operand, error) {
+			a := b.load(n, f.Type, ir.FieldOf{Base: left, Field: i})
+			c := b.load(n, f.Type, ir.FieldOf{Base: right, Field: i})
+			return b.equality(n, op, result, a, c)
+		}
+		var err error
+		if cmp == nil {
+			cmp, err = compare()
+		} else {
+			cmp, err = b.shortCircuit(n, cmp, op == ir.OpNe, compare)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if cmp == nil {
+		return ir.Const{Type: result, Bool: op == ir.OpEq}, nil
+	}
+	return cmp, nil
+}
+
 func (fb *funcBuilder) exprList(es []ast.Expr) ([]ir.Operand, error) {
 	if len(es) == 1 {
 		switch x := ast.Unparen(es[0]).(type) {
+		case *ast.IndexExpr:
+			if _, tuple := fb.l.pkg.Info.TypeOf(x).(*types.Tuple); tuple {
+				if table := fb.table(x); table != nil {
+					return fb.tableLookup(x, table)
+				}
+			}
 		case *ast.TypeAssertExpr:
 			if _, tuple := fb.l.pkg.Info.TypeOf(x).(*types.Tuple); tuple {
 				return fb.assertion(x, true)

@@ -4,14 +4,18 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use vcgen::ir::{LocalDecl, Program, Spec, TrapKind, Type};
+use std::time::Duration;
+use vcgen::ir::{LocalDecl, Program, Spec, Stmt, TrapKind, Type};
 use vcgen::{Obligation, ObligationKind};
 
 struct TempFileGuard(PathBuf);
 
 impl TempFileGuard {
     fn create(path: PathBuf) -> io::Result<(fs::File, Self)> {
-        let file = fs::File::create_new(&path)?;
+        let mut options = fs::File::options();
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options.write(true).create_new(true).open(&path)?;
         Ok((file, Self(path)))
     }
 }
@@ -23,6 +27,7 @@ impl Drop for TempFileGuard {
 }
 
 /// Everything native replay needs after the solver and IR have been released.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Replay {
     call: String,
     panic_site: Option<(PathBuf, u32)>,
@@ -56,7 +61,7 @@ impl Replay {
         })
     }
 
-    fn run(&self, pkg_dir: &Path) -> PlaybackResult {
+    fn run(&self, pkg_dir: &Path, timeout: Duration) -> PlaybackResult {
         let Some(pkg_name) = detect_package_name(pkg_dir) else {
             return PlaybackResult {
                 status: "error".into(),
@@ -66,7 +71,7 @@ impl Replay {
                 ),
             };
         };
-        match run_test(pkg_dir, &pkg_name, &self.call) {
+        match run_test(pkg_dir, &pkg_name, &self.call, timeout) {
             Ok(output) => {
                 let combined = format!(
                     "{}\n{}",
@@ -75,6 +80,10 @@ impl Replay {
                 );
                 self.classify(output.status.success(), &combined)
             }
+            Err(err) if err.kind() == io::ErrorKind::TimedOut => PlaybackResult {
+                status: "timeout".into(),
+                detail: "playback timed out".into(),
+            },
             Err(err) => PlaybackResult {
                 status: "error".into(),
                 detail: format!("run playback test: {err}"),
@@ -123,9 +132,13 @@ impl Replay {
     }
 }
 
-pub fn run_playback(pkg_dir: &Path, plan: Result<Replay, String>) -> PlaybackResult {
+pub fn run_playback(
+    pkg_dir: &Path,
+    plan: Result<Replay, String>,
+    timeout: Duration,
+) -> PlaybackResult {
     match plan {
-        Ok(replay) => replay.run(pkg_dir),
+        Ok(replay) => replay.run(pkg_dir, timeout),
         Err(detail) => PlaybackResult {
             status: "skipped".into(),
             detail,
@@ -133,13 +146,18 @@ pub fn run_playback(pkg_dir: &Path, plan: Result<Replay, String>) -> PlaybackRes
     }
 }
 
-fn run_test(pkg_dir: &Path, pkg_name: &str, call: &str) -> io::Result<std::process::Output> {
+fn run_test(
+    pkg_dir: &Path,
+    pkg_name: &str,
+    call: &str,
+    timeout: Duration,
+) -> io::Result<std::process::Output> {
     // An overlay keeps concurrent go test commands from seeing each other's generated files.
-    let pkg_dir = pkg_dir.canonicalize()?;
+    let temp = std::env::temp_dir().canonicalize()?;
     let mut index = 0;
     let (id, mut file, source) = loop {
         let id = format!("{}_{index}", std::process::id());
-        let path = pkg_dir.join(format!("_tminus_playback_{id}.src"));
+        let path = temp.join(format!("_tminus_playback_{id}.src"));
         match TempFileGuard::create(path) {
             Ok((file, source)) => break (id, file, source),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => index += 1,
@@ -150,15 +168,18 @@ fn run_test(pkg_dir: &Path, pkg_name: &str, call: &str) -> io::Result<std::proce
     file.write_all(test_source(pkg_name, &name, call).as_bytes())?;
     drop(file);
     let (config, overlay) =
-        TempFileGuard::create(pkg_dir.join(format!("_tminus_playback_{id}.json")))?;
+        TempFileGuard::create(temp.join(format!("_tminus_playback_{id}.json")))?;
     let test = format!("z_tminus_playback_{id}_test.go");
     serde_json::to_writer(config, &serde_json::json!({"Replace": {test: source.0}}))?;
-    Command::new("go")
-        .current_dir(pkg_dir)
-        .args(["test", "-overlay"])
-        .arg(&overlay.0)
-        .args(["-count=1", "-run", &format!("^{name}$"), "."])
-        .output()
+    crate::process::output(
+        Command::new("go")
+            .current_dir(pkg_dir)
+            .args(["test", "-overlay"])
+            .arg(&overlay.0)
+            .args(["-count=1", "-run", &format!("^{name}$"), "."]),
+        &[],
+        timeout,
+    )
 }
 
 fn test_source(pkg_name: &str, name: &str, call: &str) -> String {
@@ -207,6 +228,7 @@ fn build_go_args(
             .underlying(local.ty)
             .map_err(|_| format!("parameter {} type out of range", local.name))?;
         match ty {
+            Type::Pointer { .. } if raw == "nil" => Ok(raw.clone()),
             Type::Int { .. } => normalize_int_literal(raw),
             Type::Bool if raw == "true" || raw == "false" => Ok(raw.clone()),
             Type::Bool => Err(format!("non-boolean witness {raw:?} for {}", local.name)),
@@ -223,14 +245,12 @@ fn build_go_args(
     };
     if func.params.is_empty() {
         // Go harness parameters are lowered to input choices in local declaration order.
-        return func
-            .locals
+        let count = func
+            .body
             .iter()
-            .filter(|local| {
-                !local.name.is_empty() && model.contains_key(&format!("input {}", local.name))
-            })
-            .map(argument)
-            .collect();
+            .filter(|stmt| matches!(stmt, Stmt::Choose { input: Some(_), .. }))
+            .count();
+        return func.locals.iter().take(count).map(argument).collect();
     }
     func.params
         .iter()

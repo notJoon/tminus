@@ -30,17 +30,20 @@ type exprEffects struct {
 	read  bool
 }
 
-// effectAnalyzer performs pure static AST analysis of address captures,
-// expression read/call effects, and operand interference within one function body.
+// effectAnalyzer owns intra-function evaluation-order interference checks:
+// tracking local address captures, expression read/call effects, and potential
+// memory writes across source functions, copy, and interface dispatchers.
 type effectAnalyzer struct {
 	pkg       *frontend.TypedPackage
+	worlds    *worldCache
 	addressed map[types.Object]bool
 	cache     map[ast.Expr]exprEffects
 }
 
-func newEffectAnalyzer(pkg *frontend.TypedPackage, body *ast.BlockStmt) *effectAnalyzer {
+func newEffectAnalyzer(pkg *frontend.TypedPackage, worlds *worldCache, body *ast.BlockStmt) *effectAnalyzer {
 	ea := &effectAnalyzer{
 		pkg:       pkg,
+		worlds:    worlds,
 		addressed: make(map[types.Object]bool),
 		cache:     make(map[ast.Expr]exprEffects),
 	}
@@ -98,7 +101,7 @@ func (ea *effectAnalyzer) effects(e ast.Expr) exprEffects {
 		}
 		switch x := n.(type) {
 		case *ast.CallExpr:
-			if f, _ := calleeFunc(info, x.Fun); f != nil && f.Pkg() == ea.pkg.Pkg || builtinName(info, x.Fun) == "copy" {
+			if ea.isStatefulCall(x) {
 				fx.calls++
 			}
 		case *ast.UnaryExpr:
@@ -220,23 +223,59 @@ func (ea *effectAnalyzer) checkAssign(targets, rhs []ast.Expr) error {
 	return nil
 }
 
-func typeCanReach(ty types.Type, local types.Object) bool {
+func (ea *effectAnalyzer) isStatefulCall(c *ast.CallExpr) bool {
+	info := ea.pkg.Info
+	if builtinName(info, c.Fun) == "copy" {
+		return true
+	}
+	f, sel := calleeFunc(info, c.Fun)
+	if sel != nil && info.Selections[sel] != nil && types.IsInterface(info.TypeOf(sel.X)) {
+		return true
+	}
+	return f != nil && ea.pkg.Sources[f.Pkg()]
+}
+
+func (ea *effectAnalyzer) typeCanReach(ty types.Type, local types.Object, seen map[types.Type]bool) bool {
+	if ty == nil {
+		return false
+	}
+	ty = types.Unalias(ty)
+	if seen[ty] {
+		return false
+	}
+	seen[ty] = true
 	var localArray *types.Array
 	if local != nil {
 		localArray, _ = local.Type().Underlying().(*types.Array)
 	}
-	for {
-		switch t := types.Unalias(ty).(type) {
-		case *types.Slice:
-			return local == nil || localArray != nil && types.Identical(localArray.Elem(), t.Elem())
-		case *types.Pointer:
-			if local == nil || types.Identical(t.Elem(), local.Type()) {
+	switch t := ty.Underlying().(type) {
+	case *types.Slice:
+		return local == nil || localArray != nil && types.Identical(localArray.Elem(), t.Elem())
+	case *types.Pointer:
+		return local == nil || types.Identical(t.Elem(), local.Type()) || ea.typeCanReach(t.Elem(), local, seen)
+	case *types.Array:
+		return t.Len() > 0 && ea.typeCanReach(t.Elem(), local, seen)
+	case *types.Struct:
+		for field := range t.Fields() {
+			if ea.typeCanReach(field.Type(), local, seen) {
 				return true
 			}
-			ty = t.Elem()
-		default:
-			return false
 		}
+		return false
+	case *types.Interface:
+		if ea.worlds == nil {
+			return true
+		}
+		world, configured := ea.worlds.implementors(ty)
+		open, _ := worldPolicy(world)
+		if !configured && (open || t.Empty()) {
+			return true
+		}
+		return slices.ContainsFunc(world, func(impl types.Type) bool {
+			return ea.typeCanReach(impl, local, seen)
+		})
+	default:
+		return false
 	}
 }
 
@@ -252,10 +291,10 @@ func (ea *effectAnalyzer) callMayWrite(e ast.Expr, local types.Object) bool {
 		if implicitAddr {
 			if id, ok := ast.Unparen(arg).(*ast.Ident); ok && local != nil {
 				obj := info.Uses[id]
-				return obj == local || typeCanReach(obj.Type(), local)
+				return obj == local || ea.typeCanReach(obj.Type(), local, map[types.Type]bool{})
 			}
 		}
-		return typeCanReach(ty, local)
+		return ea.typeCanReach(ty, local, map[types.Type]bool{})
 	}
 	found := false
 	ast.Inspect(e, func(n ast.Node) bool {
@@ -273,7 +312,11 @@ func (ea *effectAnalyzer) callMayWrite(e ast.Expr, local types.Object) bool {
 		if _, sel := calleeFunc(info, c.Fun); sel != nil {
 			if s := info.Selections[sel]; s != nil && s.Kind() == types.MethodVal {
 				addr, _ := recvMode(info, sel)
-				found = reaches(sel.X, s.Obj().Type().(*types.Signature).Recv().Type(), addr)
+				recvTy := s.Obj().Type().(*types.Signature).Recv().Type()
+				if types.IsInterface(s.Recv()) {
+					recvTy = s.Recv()
+				}
+				found = reaches(sel.X, recvTy, addr)
 			}
 		}
 		for _, arg := range c.Args {

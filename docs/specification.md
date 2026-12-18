@@ -186,15 +186,15 @@ Predicate names retain the field path and encode each index as a dot followed by
 
 **Strings.** Equality and inequality compare bytes. Go `len(s)` counts bytes and is zero exactly when `s == ""`. A symbolic string can differ from every literal in the Case. An SMT-LIB string literal escapes an embedded double quote by doubling it. JSON escaping also applies.
 
-During symbolic execution, adding an empty string preserves the other operand. Two literals concatenate exactly up to 4,096 result bytes. Other concatenations use the uninterpreted function `$str_concat`. The report marks the verdict conditional because the model does not relate the result's bytes or length to its inputs. Such counterexamples can be spurious and native playback skips them.
+Adding an empty string preserves the other operand. Queries with symbolic concatenation use SMT sequences of 8-bit values, so concatenation, equality and length preserve Go bytes, including invalid UTF-8. The executor folds literal pairs up to 4,096 result bytes. Larger literal pairs and further additions to those abstract results use the uninterpreted function `$str_concat` to bound repeated doubling. These cases are conditional and native playback skips them.
 
 **Arrays.** A predicate reads an element with `select`, e.g. `(select pre_a 1)`. For a pointer to an array, the compatibility bindings `pre_a_ptr`, `pre_a_elems_arr`, and `pre_a_elems_len` expose its identity, contents, and fixed length. The same suffixes apply to later snapshots.
 
 **Slices.** Slices with scalar elements support symbolic lengths and capacities. A two-index reslice checks an explicit upper bound against capacity and defaults to the current length when omitted. In a predicate, `(select post_s 0)` reads the first element of the captured window. A named return captures the elements when the call returns. An observed field captures them at the corresponding snapshot. Indices outside the window yield the element type’s zero value. The predicate binding represents contents only, so nil and empty slices have the same binding.
 
-**Pointers.** A pointer binds to an integer object ID. Zero denotes nil, and equal nonzero IDs denote aliases. Each top-level pointer declaration allocates a distinct non-nil object with a symbolic pointee. Passing the same declaration twice passes the same pointer. Assignments can establish aliases later.
+**Pointers.** A pointer binds to an integer object ID. Zero denotes nil, and equal nonzero IDs denote aliases. For zero-size pointees, Go code can compare a pointer with nil; comparing two non-nil zero-size pointers is rejected because Go leaves their runtime addresses unspecified. Raw SMT predicates, call contracts, and whole-struct snapshots cannot observe a zero-size pointer’s object ID. Each top-level pointer declaration allocates a distinct non-nil object with a symbolic pointee. Passing the same declaration twice passes the same pointer. Assignments can establish aliases later.
 
-**Structs.** Scalar and array fields start symbolic, and pointer fields start nil. Whole-struct snapshots compare by value as integer arrays in field declaration and array-index order. Boolean leaves encode as 0 or 1. Structs with string fields require individual field observation.
+**Structs.** Scalar and array fields start symbolic, and pointer fields start nil. Whole-struct snapshots compare by value as integer arrays in field declaration and array-index order. Boolean leaves encode as 0 or 1. Structs with string fields or pointers to zero-size types require individual field observation.
 
 ## Outcomes
 
@@ -212,7 +212,7 @@ Panic arguments are evaluated in Go order. An explicit panic preserves completed
 
 ### Abstraction rules
 
-Imported calls other than modeled intrinsics, explicitly opaque calls, open interface dispatch, and recursive calls beyond the [configured depth](#verification-bounds) are abstracted. Each abstract call assumes normal return and an unchanged heap, including memory reachable through arguments. Symbolic pointer results and slice headers are unsupported at these boundaries.
+Imported calls other than modeled intrinsics (`math/bits` operations and nilness-only `errors.New` / `fmt.Errorf`), explicitly opaque calls, open interface dispatch, and recursive calls beyond the [configured depth](#verification-bounds) are abstracted. `errors.New` and `fmt.Errorf` evaluate their arguments and return a non-nil opaque error without closing an inferred `error` interface; calling `Error()` on an interface that may hold an opaque error, or asserting an `Unwrap()` interface when `fmt.Errorf` may wrap (`%w`), is rejected. Each abstract call assumes normal return and an unchanged heap, including memory reachable through arguments. Symbolic pointer results and slice headers are unsupported at these boundaries.
 
 ### Opaque calls
 
@@ -230,7 +230,7 @@ For example, `"contracts":{"example.org/dep.Identity":["(= result0 arg0)"]}` ass
 
 ## Interfaces
 
-An interface declaration has a symbolic dynamic type and payload. For example, `"implementors":{"Score":["Low","High"]}` lists two distinct concrete types implementing `Score`. For keys absent from the map, candidates are inferred from selected declarations, including supported basic types for empty interfaces.
+An interface declaration has a symbolic dynamic type and payload. For example, `"implementors":{"Score":["Low","High"]}` lists two distinct concrete types implementing `Score`. For keys absent from the map, candidates are inferred from selected declarations. Empty interfaces such as `any` stay open unless explicitly configured.
 
 | Candidate count | Dispatch | Predicate tag |
 | --- | --- | --- |
@@ -248,7 +248,7 @@ An interface symbol refers directly to the tag. For a declaration `v` of type `S
 | `vacuous` | The premises are unsatisfiable. |
 | `error` | Verification failed. The report identifies the failing stage. |
 | `unknown` | The solver could not decide the query. |
-| `timeout` | The Case exceeded its solver time budget. The premises check shares that budget. |
+| `timeout` | The Case exceeded its wall-clock budget. Discovery, lowering, verification, the premises check and optional playback share that budget. |
 
 ### Expected verdicts
 
@@ -262,7 +262,7 @@ Each failing check includes its source or Case location and relevant values. Arr
 
 ### Go frontend
 
-Selected package variables and execution of selected package `init` functions are unsupported. By default, selection follows relevant init functions for referenced globals. With `skip_init: true`, selection skips those init dependencies. A referenced package variable can still cause lowering to fail. The mere presence of unrelated globals or init functions in a package does not reject every Case.
+Selected mutable package variables and execution of selected package `init` functions are unsupported; unexported package-level map literals with constant keys that are never reassigned or mutated are folded as read-only lookup tables, and concrete calls to generic functions with source bodies are specialized per instantiation. By default, selection follows relevant init functions for referenced globals. With `skip_init: true`, selection skips those init dependencies. A referenced non-table package variable causes lowering to fail. The mere presence of unrelated globals or init functions in a package does not reject every Case.
 
 String ordering, indexing, slicing, and iteration are unsupported. The frontend rejects opaque panic formatting for aggregates, interfaces, and arguments that may invoke user methods. It rejects evaluation orders it cannot preserve across calls, receivers, and assignments with interfering reads and writes.
 

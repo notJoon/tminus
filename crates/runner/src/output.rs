@@ -1,0 +1,310 @@
+//! Assemble and render CLI reports from completed verification rows.
+use runner::report::{BuildError, IrDrift, ReportedObligation, SpecResult, md_cell};
+use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write;
+use std::io;
+use std::time::Duration;
+
+/// Projects a stage failure or timeout onto an existing `SpecResult` header.
+pub(super) fn error_row(base: SpecResult, stage: &str, err: &io::Error) -> SpecResult {
+    SpecResult {
+        verdict: if err.kind() == io::ErrorKind::TimedOut {
+            "timeout"
+        } else {
+            "error"
+        }
+        .into(),
+        error: Some(BuildError {
+            stage: stage.into(),
+            message: err.to_string(),
+        }),
+        ..base
+    }
+}
+
+/// Owns the accumulated verification rows and enforces unique row IDs
+/// so every saved JSON report satisfies `runner::report::indexed` on reload.
+#[derive(Default)]
+pub(super) struct Report {
+    rows: Vec<SpecResult>,
+    row_ids: HashSet<String>,
+}
+
+impl Report {
+    pub(super) fn all_passed(&self) -> bool {
+        self.rows.iter().all(passes)
+    }
+
+    pub(super) fn to_json(&self) -> Vec<u8> {
+        serde_json::to_vec_pretty(&self.rows).unwrap()
+    }
+
+    pub(super) fn sort_for_scan(&mut self) {
+        fn priority(ob: &ReportedObligation) -> u8 {
+            match &ob.model {
+                None => 2,
+                Some(model)
+                    if model
+                        .values()
+                        .all(|v| matches!(v.as_str(), "0" | "nil" | "false" | "\"\"")) =>
+                {
+                    1
+                }
+                Some(_) => 0,
+            }
+        }
+        for row in &mut self.rows {
+            row.obligations.sort_by_key(priority);
+        }
+        self.rows
+            .sort_by_key(|r| r.obligations.first().map_or(2, priority));
+    }
+
+    fn unique_row_id(&mut self, preferred: String) -> String {
+        if self.row_ids.insert(preferred.clone()) {
+            return preferred;
+        }
+        (2..)
+            .map(|n| format!("{preferred}#{n}"))
+            .find(|candidate| self.row_ids.insert(candidate.clone()))
+            .expect("unbounded duplicate suffix sequence")
+    }
+
+    pub(super) fn push_unrun(
+        &mut self,
+        id: String,
+        stage: &str,
+        err: &io::Error,
+        elapsed: Option<Duration>,
+    ) {
+        let base = SpecResult {
+            id: self.unique_row_id(id),
+            elapsed_ms: elapsed.map_or(0, |d| d.as_millis()),
+            ..Default::default()
+        };
+        self.rows.push(error_row(base, stage, err));
+    }
+
+    pub(super) fn input_error(&mut self, id: String, message: String) {
+        self.push_unrun(id, "input", &io::Error::other(message), None);
+    }
+
+    pub(super) fn push_verified(
+        &mut self,
+        row: SpecResult,
+        baseline: &BTreeMap<String, SpecResult>,
+    ) {
+        let ir_drift =
+            row.ir_hash
+                .as_ref()
+                .zip(baseline.get(&row.id))
+                .and_then(|(current, previous)| {
+                    previous
+                        .ir_hash
+                        .as_ref()
+                        .filter(|old| *old != current)
+                        .map(|old| IrDrift {
+                            previous_hash: old.clone(),
+                            previous_verdict: previous.verdict.clone(),
+                        })
+                });
+        let id = self.unique_row_id(row.id);
+        self.rows.push(SpecResult {
+            id,
+            ir_drift,
+            ..row
+        });
+    }
+
+    pub(super) fn to_markdown(&self, scan: bool) -> String {
+        let mut md = String::from(if scan {
+            "| spec | expect | verdict | result | obligations | ms |\n| --- | --- | --- | --- | ---: | ---: |\n"
+        } else {
+            "| spec | expect | verdict | result | ms |\n| --- | --- | --- | --- | ---: |\n"
+        });
+        let (mut pass, mut fail, mut timeout, mut error) = (0, 0, 0, 0);
+        for row in &self.rows {
+            let result = if passes(row) {
+                pass += 1;
+                "pass"
+            } else {
+                match row.verdict.as_str() {
+                    "timeout" => timeout += 1,
+                    "error" => error += 1,
+                    _ => fail += 1,
+                }
+                "fail"
+            };
+            // Rows without an expectation never ran, so omit elapsed time.
+            let ran = !row.expect.is_empty();
+            let mut cells = vec![
+                md_cell(&row.id),
+                row.expect.clone(),
+                row.verdict.clone(),
+                result.into(),
+            ];
+            if scan {
+                let failed = matches!(row.verdict.as_str(), "error" | "timeout");
+                cells.push(if row.obligations.is_empty() && failed {
+                    "-".into()
+                } else {
+                    row.obligations.len().to_string()
+                });
+            }
+            cells.push(if ran {
+                row.elapsed_ms.to_string()
+            } else {
+                String::new()
+            });
+            md.push('|');
+            for cell in cells {
+                if cell.is_empty() {
+                    md.push_str(" |");
+                } else {
+                    write!(md, " {cell} |").unwrap();
+                }
+            }
+            md.push('\n');
+        }
+        for row in &self.rows {
+            let mut details = Vec::new();
+            if let Some(drift) = &row.ir_drift {
+                details.push(if drift.previous_verdict == row.verdict {
+                    "verdict unchanged, covered code changed".into()
+                } else {
+                    format!(
+                        "covered code changed, verdict {} → {}",
+                        md_cell(&drift.previous_verdict),
+                        row.verdict
+                    )
+                });
+            }
+            if let Some(e) = &row.error {
+                details.push(format!("{}: {}", e.stage, e.message));
+            }
+            if row.verdict == "vacuous" {
+                details.push("premises unsatisfiable".into());
+            }
+            if row.conditional {
+                details.push(format!("{} under assumptions", row.verdict));
+            }
+            for a in &row.assumptions {
+                let mut site = format!("{} {} at {}", a.kind, a.target, a.location);
+                if let Some(predicate) = &a.predicate {
+                    write!(site, " {predicate}").unwrap();
+                } else if let Some(limit) = a.implementor_limit {
+                    write!(site, " (implementor limit {limit} exceeded)").unwrap();
+                }
+                details.push(site);
+            }
+            for ob in &row.obligations {
+                let Some(model) = &ob.model else { continue };
+                let location = match (&ob.path, ob.line, ob.col) {
+                    (Some(path), Some(line), Some(col))
+                        if ob.spec.is_none() || ob.kind != "postcondition" =>
+                    {
+                        format!("{path}:{line}:{col}")
+                    }
+                    _ => ob
+                        .spec
+                        .as_deref()
+                        .unwrap_or("<unknown>")
+                        .trim_start_matches(&format!("{}:", row.id))
+                        .to_owned(),
+                };
+                let mut detail = match &ob.predicate {
+                    Some(text) => format!(
+                        "failed {}: {} ({location})",
+                        ob.kind,
+                        predicate_preview(text)
+                    ),
+                    None => format!("failed {} at {location}", ob.kind),
+                };
+                if !model.is_empty() {
+                    let mut values: Vec<_> = model.iter().collect();
+                    values.sort_by_key(|(name, _)| name.starts_with("post_"));
+                    detail.push('\n');
+                    for (name, value) in values {
+                        write!(detail, "\n    {name} = {}", model_value(value)).unwrap();
+                    }
+                }
+                details.push(detail);
+            }
+            if let Some(pb) = &row.playback {
+                details.push(format!("playback ({}): {}", pb.status, pb.detail));
+            }
+            if !details.is_empty() {
+                writeln!(md, "\n**{}**\n\n{}", row.id, details.join("\n\n")).unwrap();
+            }
+        }
+        writeln!(
+            md,
+            "\n{pass} pass, {fail} fail, {timeout} timeout, {error} error"
+        )
+        .unwrap();
+        md
+    }
+}
+
+fn predicate_preview(text: &str) -> String {
+    let mut lines = text.trim().lines();
+    let mut chars = lines.next().unwrap_or_default().chars();
+    let mut preview: String = chars.by_ref().take(64).collect();
+    if chars.next().is_some() || lines.next().is_some() {
+        preview.push('…');
+    }
+    preview
+}
+
+fn model_value(value: &str) -> String {
+    if let Some(n) = value.strip_prefix("(- ").and_then(|s| s.strip_suffix(')'))
+        && !n.is_empty()
+        && n.bytes().all(|b| b.is_ascii_digit())
+    {
+        return format!("-{n}");
+    }
+    value.into()
+}
+
+/// `expect: "error"` means the spec could not be built, never that the solver or
+/// witness extraction failed on a query that was built.
+fn passes(row: &SpecResult) -> bool {
+    !row.expect.is_empty()
+        && row.expect == row.verdict
+        && row
+            .playback
+            .as_ref()
+            .is_none_or(|pb| matches!(pb.status.as_str(), "reproduced" | "skipped"))
+        && (row.verdict != "error"
+            || row
+                .error
+                .as_ref()
+                .is_some_and(|e| matches!(e.stage.as_str(), "vc" | "encode")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{model_value, predicate_preview};
+
+    #[test]
+    fn a_row_without_an_expectation_cannot_pass() {
+        assert!(!super::passes(&super::SpecResult::default()));
+    }
+
+    #[test]
+    fn previews_long_and_multiline_predicates() {
+        let prefix = "λ".repeat(64);
+        assert_eq!(predicate_preview(&prefix), prefix);
+        assert_eq!(
+            predicate_preview(&format!("{prefix}x")),
+            format!("{prefix}…")
+        );
+        assert_eq!(predicate_preview("(and a\n b)"), "(and a…");
+    }
+
+    #[test]
+    fn formats_only_negative_integer_literals() {
+        assert_eq!(model_value("(- 10)"), "-10");
+        assert_eq!(model_value("(- (/ 1 2))"), "(- (/ 1 2))");
+    }
+}

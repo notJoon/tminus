@@ -1,0 +1,204 @@
+package lower
+
+import (
+	"bytes"
+	"go/types"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/notJoon/tminus/internal/frontend"
+	"github.com/notJoon/tminus/internal/ir"
+	"github.com/notJoon/tminus/internal/ircheck"
+)
+
+func TestTableInfoOnlyForReaders(t *testing.T) {
+	dir := t.TempDir()
+	const src = `package sample
+var table = map[int]int{1:7}
+func read[T ~int](x T) int { return table[int(x)] }
+func id[T ~int](x T) T { return x }
+func Run(x int) int { return table[x] + read(x) + id(x) }`
+	for name, body := range map[string]string{"go.mod": "module sample\n", "sample.go": src} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pkg, err := frontend.Load(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := pkg.Pkg.Scope().Lookup("Run").(*types.Func)
+	sel, err := selectRoots(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{{ID: "Run"}}}, root, rootNone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lit := sel.tables[pkg.Pkg.Scope().Lookup("table")]
+	if lit == nil || len(sel.contexts) != 2 {
+		t.Fatal("expected one table and two specializations")
+	}
+	for fn, ctx := range sel.contexts {
+		if got := ctx.Info.TypeOf(lit) != nil; got != (fn.Name() == "read[int]") {
+			t.Errorf("%s has table info = %t", fn.Name(), got)
+		}
+	}
+}
+
+func TestLocalNamedGenericDeterminism(t *testing.T) {
+	dir := t.TempDir()
+	const src = `package sample
+func id[T any](x T) T { return x }
+func first() int {
+	type item struct{ v int }
+	return id(item{1}).v
+}
+func second() int {
+	type item struct{ v int }
+	return id(item{2}).v
+}
+func Run() int { return first() + second() }
+`
+	for name, body := range map[string]string{"go.mod": "module sample\n", "sample.go": src} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pkg, err := frontend.Load(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	run := pkg.Pkg.Scope().Lookup("Run").(*types.Func)
+	var baseline []byte
+	for range 8 {
+		prog, err := LowerFunction(pkg, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checked, err := ircheck.Check(prog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if err := checked.WriteJSON(&buf); err != nil {
+			t.Fatal(err)
+		}
+		if baseline == nil {
+			baseline = buf.Bytes()
+		} else if !bytes.Equal(baseline, buf.Bytes()) {
+			t.Fatal("nondeterministic lowered IR for same-named function-local generic type args")
+		}
+	}
+}
+
+func TestOpaqueErrorsKeepErrorInterfaceOpenAndRejectErrorMethod(t *testing.T) {
+	dir := t.TempDir()
+	const src = `package sample
+import "errors"
+func MakeErr(flag bool, incoming error) error {
+	if flag {
+		return errors.New("boom")
+	}
+	return incoming
+}
+func CallErrorMethod() string {
+	err := errors.New("boom")
+	return err.Error()
+}
+`
+	for name, body := range map[string]string{"go.mod": "module sample\n", "sample.go": src} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pkg, err := frontend.Load(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prog, err := LowerFunction(pkg, pkg.Pkg.Scope().Lookup("MakeErr").(*types.Func))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ircheck.Check(prog); err != nil {
+		t.Fatal(err)
+	}
+	var foundOpenError bool
+	for _, ty := range prog.Types {
+		if iface, ok := ty.(ir.InterfaceType); ok && iface.MethodCount == 1 {
+			if !iface.Open {
+				t.Fatalf("expected inferred error interface to remain open when errors.New is used, got %+v", iface)
+			}
+			foundOpenError = true
+		}
+	}
+	if !foundOpenError {
+		t.Fatal("expected lowered error interface type")
+	}
+
+	callErr := pkg.Pkg.Scope().Lookup("CallErrorMethod").(*types.Func)
+	if _, err := LowerFunction(pkg, callErr); err == nil || !strings.Contains(err.Error(), "sample.go:11:") || !strings.Contains(err.Error(), "opaque errors do not model Error") {
+		t.Fatalf("expected positioned opaque Error() rejection, got %v", err)
+	}
+}
+
+func TestInterfaceCallEvaluationOrderInterference(t *testing.T) {
+	dir := t.TempDir()
+	const src = `package sample
+import "io"
+
+type closer struct{ pp **int }
+func (c *closer) Close() error { *c.pp = nil; return nil }
+
+type mutator interface{ Mutate() int }
+type box struct{ pp **int; p *int }
+func (b *box) Mutate() int { *b.pp = b.p; return 1 }
+
+func ExternalInterfaceOrder(x int) int {
+	p := &x
+	pp := &p
+	var c io.Closer = &closer{pp: pp}
+	var err error
+	**pp, err = 1, c.Close()
+	_ = err
+	return x
+}
+
+func LocalInterfaceAssignOrder(x int) int {
+	p := &x
+	pp := &p
+	var m mutator = &box{pp: pp, p: p}
+	var y int
+	**pp, y = 1, m.Mutate()
+	return x + y
+}
+
+func LocalInterfaceUpdateOrder(x int) int {
+	p := &x
+	var m mutator = &box{pp: &p, p: p}
+	*p += m.Mutate()
+	return x
+}
+`
+	for name, body := range map[string]string{"go.mod": "module sample\n", "sample.go": src} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pkg, err := frontend.Load(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		fn, want string
+	}{
+		{"ExternalInterfaceOrder", "unsupported assignment evaluation order"},
+		{"LocalInterfaceAssignOrder", "unsupported assignment evaluation order"},
+		{"LocalInterfaceUpdateOrder", "unsupported compound assignment evaluation order"},
+	} {
+		fn := pkg.Pkg.Scope().Lookup(tc.fn).(*types.Func)
+		if _, err := LowerFunction(pkg, fn); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: expected %q, got %v", tc.fn, tc.want, err)
+		}
+	}
+}

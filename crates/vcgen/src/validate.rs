@@ -1,5 +1,5 @@
 use crate::VcError;
-use crate::ir::{CalleeKind, Op, Operand, Program, Stmt, Type, VERSION};
+use crate::ir::{CalleeKind, Op, Operand, Program, Stmt, Type, TypeId, VERSION};
 
 /// Parses and validates a lowered program. A stale IR version is named before any
 /// schema error it would otherwise cause.
@@ -19,6 +19,31 @@ pub fn parse_program(raw: &[u8]) -> Result<Program, VcError> {
     Ok(program)
 }
 
+// A retained nonzero field proves a struct has storage, but projection may
+// have removed other fields. An empty projection alone proves nothing.
+fn known_zero_size(program: &Program, id: TypeId) -> Result<Option<bool>, VcError> {
+    let mut pending = vec![id];
+    let mut seen = std::collections::HashSet::new();
+    let mut size = Some(true);
+    while let Some(id) = pending.pop() {
+        if !seen.insert(id) {
+            size = None;
+            continue;
+        }
+        match program.underlying(id)? {
+            Type::Array { len: 0, .. } => {}
+            Type::Array { elem, .. } => pending.push(*elem),
+            Type::Struct { fields } => {
+                size = None;
+                pending.extend(fields.iter().map(|f| f.ty));
+            }
+            Type::External { .. } => size = None,
+            _ => return Ok(Some(false)),
+        }
+    }
+    Ok(size)
+}
+
 /// Checks semantic invariants at the CheckedProgram file boundary.
 pub fn validate(program: &Program) -> Result<(), VcError> {
     if program.version != VERSION {
@@ -26,6 +51,16 @@ pub fn validate(program: &Program) -> Result<(), VcError> {
     }
     for (i, ty) in program.types.iter().enumerate() {
         match ty {
+            Type::Pointer { elem, zero_size } => {
+                if let Some(expected) = known_zero_size(program, *elem)?
+                    && *zero_size != expected
+                {
+                    return invalid_ir!(
+                        "types[{i}].zero_size: expected {expected} for pointee type {}",
+                        elem.0
+                    );
+                }
+            }
             Type::Interface {
                 implementors,
                 methods,

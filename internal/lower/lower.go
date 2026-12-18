@@ -37,13 +37,14 @@ func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*ir.Program, 
 	return LowerSelected(pkg, suite, selection)
 }
 
-// rootMode says how a single root function selected outside a suite becomes a harness.
+// rootMode describes how a single declaration is lowered outside a suite.
 type rootMode int
 
 const (
-	rootNone    rootMode = iota
-	rootHarness          // the root body is a Go harness
-	rootScan             // a generated harness calls the root with symbolic inputs
+	rootNone          rootMode = iota
+	rootHarness                // the root body is a Go harness
+	rootScan                   // a generated harness calls the root with symbolic inputs
+	rootHarnessCallee          // a Go harness calls the root with arguments of its own
 )
 
 // lowerRoot selects one declaration and its dependencies, isolating it from siblings.
@@ -59,9 +60,8 @@ func lowerRoot(pkg *frontend.TypedPackage, f *types.Func, mode rootMode) (*ir.Pr
 // LowerSelected translates the declarations selected for a validated suite.
 func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, selection Selection) (*ir.Program, error) {
 	l := &lowerer{
-		root:     selection.root,
-		rootMode: selection.rootMode,
-		pkg:      pkg,
+		sel: selection,
+		pkg: pkg,
 		prog: ir.Program{
 			Version:         ir.Version,
 			ContractTargets: selection.contractTargets,
@@ -70,7 +70,6 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 		types:       newTypeTable(pkg, selection),
 		fileIDs:     make(map[*token.File]ir.FileID, len(pkg.Files)),
 		funcIDs:     make(map[*types.Func]ir.FuncID),
-		contractIDs: selection.contractIDs,
 		dispatchIDs: make(map[dispatchKey]ir.FuncID),
 	}
 
@@ -92,9 +91,13 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 	for _, obj := range selection.Decls {
 		switch d := obj.(type) {
 		case *types.Func:
+			if ctx := selection.contexts[obj]; ctx != nil {
+				l.pkg = ctx
+			}
 			if err := l.lowerFuncDecl(selection.nodes[obj].(*ast.FuncDecl), selection.bodies[obj]); err != nil {
 				return nil, err
 			}
+			l.pkg = pkg
 		case *types.TypeName:
 			if _, err := l.types.lower(d.Type()); err != nil {
 				return nil, fmt.Errorf("%s: type %s: %w", l.posOf(d.Pos()), d.Name(), err)
@@ -124,18 +127,17 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 }
 
 func (l *lowerer) isHarnessRoot(f *types.Func) bool {
-	return l.rootMode == rootHarness && f == l.root
+	return l.sel.rootMode == rootHarness && f == l.sel.root
 }
 
+// lowerer translates a read-only Selection into an ir.Program.
 type lowerer struct {
-	root        *types.Func
-	rootMode    rootMode
+	sel         Selection
 	pkg         *frontend.TypedPackage
 	prog        ir.Program
 	types       typeTable
 	fileIDs     map[*token.File]ir.FileID
 	funcIDs     map[*types.Func]ir.FuncID
-	contractIDs map[*types.Func]*ir.ContractID
 	dispatchIDs map[dispatchKey]ir.FuncID
 	dispatchers []ir.Func
 }
@@ -185,6 +187,7 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 	if !ok {
 		return fmt.Errorf("%s: func %s: missing type info", l.pos(decl), name)
 	}
+	name = callName(l.pkg, obj)
 	sig := obj.Type().(*types.Signature)
 	if sig.Variadic() {
 		return fmt.Errorf("%s: func %s: variadic parameter requires packing arguments into a callee slice (#8)", l.pos(decl), name)
@@ -196,9 +199,9 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 		labels:      make(map[string]ir.LabelID),
 		resultTypes: sig.Results(),
 	}
-	fb.fn.Contract = l.contractIDs[obj.Origin()]
+	fb.fn.Contract = l.sel.contractIDs[obj.Origin()]
 	if body {
-		fb.order = newEffectAnalyzer(l.pkg, decl.Body)
+		fb.order = newEffectAnalyzer(l.pkg, &l.sel.worlds, decl.Body)
 	}
 
 	fields := decl.Type.Params.List
@@ -216,8 +219,6 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 			return fmt.Errorf("%s: expected named receiver", l.pos(decl.Recv))
 		}
 		fb.fn.Recv = &ir.Receiver{Type: id, Ptr: isPtr}
-		name = callName(l.pkg, obj)
-		fb.fn.Name = name
 		fields = append(slices.Clone(decl.Recv.List), fields...)
 	}
 	for _, field := range fields {
@@ -416,15 +417,16 @@ func (b *irBuilder) operandType(v ir.Operand) ir.TypeID {
 // funcBuilder lowers one Go source function body into IR.
 type funcBuilder struct {
 	irBuilder
-	order       *effectAnalyzer
-	locals      map[*types.Var]ir.LocalID
-	labels      map[string]ir.LabelID
-	results     []ir.LocalID
-	resultTypes *types.Tuple
-	defers      []ir.Unwind
-	epilogue    *ir.LabelID
-	inLoop      bool
-	breakTo     breakTo
+	harness, claimed bool
+	order            *effectAnalyzer
+	locals           map[*types.Var]ir.LocalID
+	labels           map[string]ir.LabelID
+	results          []ir.LocalID
+	resultTypes      *types.Tuple
+	defers           []ir.Unwind
+	epilogue         *ir.LabelID
+	inLoop           bool
+	breakTo          breakTo
 }
 
 func (fb *funcBuilder) addLocal(v *types.Var, span *ir.Span) (ir.LocalID, error) {

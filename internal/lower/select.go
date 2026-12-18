@@ -35,8 +35,13 @@ type specSelection struct {
 	reserved    map[string]bool // All predicate symbols, including contract-local binders.
 }
 
-// Selection lists source declarations and their required initializers in execution order.
+// Selection owns the immutable reachability, specialization, constant-table,
+// and interface-world facts computed before IR emission.
 type Selection struct {
+	tables          map[types.Object]*ast.CompositeLit
+	opaque          opaqueErrors
+	targets         map[types.Type]*types.Func
+	contexts        map[types.Object]*frontend.TypedPackage
 	root            *types.Func
 	rootMode        rootMode
 	contractIDs     map[*types.Func]*ir.ContractID
@@ -44,7 +49,6 @@ type Selection struct {
 	methods         methodUses
 	worlds          worldCache
 	usesInterfaces  bool
-	basics          map[*types.Basic]bool
 	specs           []specSelection
 	fields          fieldUses
 	bodies          map[types.Object]bool
@@ -54,6 +58,7 @@ type Selection struct {
 }
 
 type selector struct {
+	instances    map[*types.Func][]specialization
 	pkg          *frontend.TypedPackage
 	sel          Selection
 	initFuncs    []types.Object
@@ -75,14 +80,17 @@ func selectRoots(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, root *ty
 		return Selection{}, err
 	}
 	s := &selector{
-		pkg: pkg,
+		instances: map[*types.Func][]specialization{},
+		pkg:       pkg,
 		sel: Selection{
+			tables:      map[types.Object]*ast.CompositeLit{},
+			targets:     map[types.Type]*types.Func{},
+			contexts:    map[types.Object]*frontend.TypedPackage{},
 			root:        root,
 			rootMode:    mode,
 			contractIDs: map[*types.Func]*ir.ContractID{},
 			methods:     methodUses{},
 			worlds:      worldCache{explicit: explicit, inferred: map[types.Type]inferredWorld{}},
-			basics:      map[*types.Basic]bool{},
 			fields:      fieldUses{},
 			bodies:      map[types.Object]bool{},
 			nodes:       map[types.Object]ast.Node{},
@@ -115,7 +123,9 @@ func selectRoots(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, root *ty
 	for obj := range s.all {
 		s.sel.Decls = append(s.sel.Decls, obj)
 	}
-	slices.SortFunc(s.sel.Decls, func(a, b types.Object) int { return cmp.Compare(a.Pos(), b.Pos()) })
+	slices.SortFunc(s.sel.Decls, func(a, b types.Object) int {
+		return cmp.Or(cmp.Compare(a.Pos(), b.Pos()), strings.Compare(a.Name(), b.Name()))
+	})
 	for _, init := range pkg.Info.InitOrder {
 		if s.all[init.Lhs[0]] {
 			s.sel.InitOrder = append(s.sel.InitOrder, init)
@@ -138,15 +148,8 @@ func selectRoots(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, root *ty
 }
 
 func (s *selector) recordType(t types.Type) {
-	if t == nil {
-		return
-	}
-	if types.IsInterface(t) {
+	if t != nil && types.IsInterface(t) {
 		s.sel.usesInterfaces = true
-		return
-	}
-	if b, ok := types.Unalias(types.Default(t)).(*types.Basic); ok && b.Info()&(types.IsInteger|types.IsBoolean|types.IsString) != 0 {
-		s.sel.basics[b] = true
 	}
 }
 
@@ -233,6 +236,7 @@ func (s *selector) resolveOpaques(spec *frontend.VerificationSpec) (map[types.Ob
 // suppress package init functions for a later spec that touches the same global.
 type specSelector struct {
 	*selector
+	pkg          *frontend.TypedPackage
 	spec         *frontend.VerificationSpec
 	selected     specSelection
 	opaque       map[types.Object]bool
@@ -256,6 +260,7 @@ func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*
 
 	ss := &specSelector{
 		selector: s,
+		pkg:      s.pkg,
 		spec:     spec,
 		selected: selected,
 		opaque:   opaque,
@@ -265,6 +270,13 @@ func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*
 	}
 
 	if root != nil {
+		if s.sel.rootMode == rootHarness {
+			for _, p := range scanParams(root) {
+				if err := s.sel.fields.functionInput(p.Type(), map[types.Type]bool{}); err != nil {
+					return err
+				}
+			}
+		}
 		ss.visit(root)
 	}
 	for _, name := range explicitNames {
@@ -411,6 +423,15 @@ func (ss *specSelector) visitLive(n ast.Node) ast.Visitor {
 	switch n := n.(type) {
 	case *ast.StructType:
 		return nil
+	case *ast.BinaryExpr:
+		if n.Op == token.EQL || n.Op == token.NEQ {
+			ss.sel.fields.whole(info.TypeOf(n.X))
+			ss.sel.fields.whole(info.TypeOf(n.Y))
+		}
+	case *ast.SwitchStmt:
+		if n.Tag != nil {
+			ss.sel.fields.whole(info.TypeOf(n.Tag))
+		}
 	case *ast.IfStmt:
 		if v := info.Types[n.Cond].Value; v != nil {
 			ss.inspect(n.Init)
@@ -440,11 +461,29 @@ func (ss *specSelector) visitLive(n ast.Node) ast.Visitor {
 				return nil
 			}
 		}
-		if f, _ := calleeFunc(info, n.Fun); f != nil && len(ss.spec.Contracts) > 0 {
+		f, _ := calleeFunc(info, n.Fun)
+		ss.sel.opaque.observeCall(info, n, f)
+		if f != nil && len(ss.spec.Contracts) > 0 {
 			ss.markContract(f)
 		}
 	case *ast.Ident:
-		ss.visit(info.Uses[n])
+		obj := info.Uses[n]
+		if f, ok := obj.(*types.Func); ok && ss.sel.nodes[f] != nil && f.Type().(*types.Signature).TypeParams().Len() > 0 {
+			if inst, ok := info.Instances[n]; ok {
+				concrete, err := ss.specialize(n.Pos(), f, inst)
+				if err != nil {
+					ss.err = err
+					return nil
+				}
+				obj = concrete
+				ss.sel.targets[inst.Type] = concrete
+			}
+		}
+		ss.visit(obj)
+		// Only a specialization reading the table needs its initializer's type facts.
+		if lit := ss.sel.tables[obj]; lit != nil && info.TypeOf(lit) == nil {
+			copyTableInfo(info, ss.selector.pkg.Info, lit)
+		}
 	case *ast.SelectorExpr:
 		if sel := info.Selections[n]; sel != nil {
 			if _, ok := sel.Recv().Underlying().(*types.Interface); ok && sel.Kind() == types.MethodVal {
@@ -471,9 +510,27 @@ func (ss *specSelector) visit(obj types.Object) {
 		return
 	}
 	ss.seen[obj] = true
+	caller := ss.pkg
+	ss.pkg = ss.selector.pkg
+	if ctx := ss.sel.contexts[obj]; ctx != nil {
+		ss.pkg = ctx
+	}
+	defer func() { ss.pkg = caller }()
 	if _, ok := obj.(*types.Const); ok {
 		ast.Walk(syntaxVisitor(ss.visitFolded), node)
 		return
+	}
+	if v, ok := obj.(*types.Var); ok {
+		// The decision is package-wide, so remember rejections across specs too.
+		table, decided := ss.sel.tables[v]
+		if !decided {
+			table = ss.constantTable(v)
+			ss.sel.tables[v] = table
+		}
+		if table != nil {
+			ss.inspect(table)
+			return
+		}
 	}
 	if !ss.all[obj] {
 		ss.all[obj] = true

@@ -28,7 +28,8 @@ func scanPackage(dir, only string, out io.Writer) error {
 			}
 			f := pkg.Info.Defs[fd.Name].(*types.Func)
 			name := lower.LocalFuncName(f)
-			if only != "" && name != only {
+			// Method names are receiver-qualified, so this also checks receiver visibility.
+			if !ast.IsExported(name) || only != "" && name != only {
 				continue
 			}
 			prog, err := lower.LowerScan(pkg, f)

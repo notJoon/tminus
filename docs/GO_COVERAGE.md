@@ -7,6 +7,14 @@ The measurement counts each function and method, including unexported declaratio
 and init functions. A declaration counts as lowered when its body and reachable
 dependencies pass the Go IR checker. A package load error fails the measurement.
 
+The JSON report gives two counts for each package and for the whole run.
+`lowered` allows external calls and open interface calls. `harness_lowered`
+checks each production declaration as a callee of a same-package Go harness.
+It loads same-module dependencies from source and requires modeled call targets
+throughout the reachable code. Both counts measure checked IR. Neither checks
+whether a particular harness can construct the inputs or prove a property.
+The rejection list and reason histogram describe the `lowered` count.
+
 Run from the repository root with the Go toolchain selected on PATH.
 
 ```sh
@@ -34,9 +42,6 @@ taking the address of a composite literal for 9, range statements for 5, string
 length for 4, string conversion and concatenation for 3 each, and slicing for 1.
 Slice length is the first implementation target because existing slice views
 already carry their length.
-
-This metric covers translation to checked IR. Running a spec or safety scan
-also requires modelable inputs and successful VC generation and solving.
 
 With slice length implemented, 16 of 70 bodies still lower. All 19 former
 `len` rejections now reach slice indexing. This identifies the next operation

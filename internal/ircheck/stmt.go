@@ -3,6 +3,7 @@ package ircheck
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/notJoon/tminus/internal/ir"
@@ -21,7 +22,93 @@ func checkBody(p *ir.Program, fn *ir.Func, harness bool) error {
 	if err := fc.block(fn.Body); err != nil {
 		return err
 	}
-	return fc.flow.finish(fn.Name)
+	if err := fc.flow.finish(fn.Name); err != nil {
+		return err
+	}
+	// Opaque callees have signatures only.
+	if len(fn.Body) == 0 && slices.ContainsFunc(p.Specs, func(s ir.Spec) bool {
+		return slices.Contains(s.Opaque, fn.Name) || slices.Contains(s.OpaqueFunction, fn.Name)
+	}) {
+		return nil
+	}
+	if len(fn.Results) > 0 && fallsThrough(fn.Body) {
+		return fmt.Errorf("function %s finished without returning", fn.Name)
+	}
+	return nil
+}
+
+// blockExit summarizes the pure control-flow exit properties of an IR block.
+type blockExit struct {
+	live  bool
+	broke bool
+	jumps map[ir.LabelID]bool
+}
+
+func mergeJumps(sets ...map[ir.LabelID]bool) map[ir.LabelID]bool {
+	out := make(map[ir.LabelID]bool)
+	for _, set := range sets {
+		maps.Copy(out, set)
+	}
+	return out
+}
+
+// fallsThrough reports whether control can reach the end of body without returning
+// or unconditionally panicking. Keep in sync with vcgen's falls_through.
+func fallsThrough(body ir.Block) bool {
+	end := evalBlockExit(body, nil)
+	return end.live || len(end.jumps) > 0
+}
+
+func evalBlockExit(body ir.Block, pending map[ir.LabelID]bool) blockExit {
+	flow := blockExit{live: true, jumps: mergeJumps(pending)}
+	for _, stmt := range body {
+		if label, ok := stmt.(ir.Label); ok {
+			resumed := flow.jumps[label.Target]
+			next := mergeJumps(flow.jumps)
+			delete(next, label.Target)
+			flow = blockExit{live: flow.live || resumed, broke: flow.broke, jumps: next}
+			continue
+		}
+		if !flow.live {
+			continue
+		}
+		switch s := stmt.(type) {
+		case ir.Jump:
+			next := mergeJumps(flow.jumps)
+			next[s.Target] = true
+			flow = blockExit{live: false, broke: flow.broke, jumps: next}
+		case ir.Return, ir.Continue:
+			flow = blockExit{live: false, broke: flow.broke, jumps: flow.jumps}
+		case ir.Break:
+			flow = blockExit{live: false, broke: true, jumps: flow.jumps}
+		case ir.Trap:
+			c, _ := s.Cond.(ir.Const)
+			flow = blockExit{live: s.Kind != ir.TrapPanic || !c.Bool, broke: flow.broke, jumps: flow.jumps}
+		case ir.Unwind:
+			inner := evalBlockExit(s.Body, flow.jumps)
+			flow = blockExit{live: inner.live, broke: flow.broke || inner.broke, jumps: inner.jumps}
+		case ir.If:
+			yes := evalBlockExit(s.Then, nil)
+			no := evalBlockExit(s.Else, nil)
+			flow = blockExit{
+				live:  yes.live || no.live,
+				broke: flow.broke || yes.broke || no.broke,
+				jumps: mergeJumps(flow.jumps, yes.jumps, no.jumps),
+			}
+		case ir.Loop:
+			h := evalBlockExit(s.Head, nil)
+			b := evalBlockExit(s.Body, h.jumps)
+			p := evalBlockExit(s.Post, b.jumps)
+			c, _ := s.Cond.(ir.Const)
+			exits := h.broke || b.broke || p.broke
+			flow = blockExit{
+				live:  exits || !c.Bool,
+				broke: flow.broke,
+				jumps: mergeJumps(flow.jumps, p.jumps),
+			}
+		}
+	}
+	return flow
 }
 
 type incoming struct {
@@ -438,7 +525,11 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		if !sameType(fc.prog, dstTy, s.Type) {
 			return fmt.Errorf("eval result type %d does not match Dst type %d", s.Type, dstTy)
 		}
-		return fc.checkEvalOp(s.Op, argTys, dstTy)
+		err = fc.checkEvalOp(s, argTys, dstTy)
+		if err != nil && s.Span != nil {
+			return fmt.Errorf("%s:%d:%d: %w", fc.prog.Files[s.Span.File].Path, s.Span.Line, s.Span.Col, err)
+		}
+		return err
 	case ir.Call:
 		if id := s.Callee.Contract; id != nil {
 			if (s.Callee.Kind != ir.CalleeExtern && s.Callee.Kind != ir.CalleeIface) || !inRange(*id, len(fc.prog.ContractTargets)) || fc.prog.ContractTargets[*id] != s.Callee.Name {
@@ -542,8 +633,14 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 			if b.Name == "" {
 				return fmt.Errorf("raw bind[%d]: empty name", i)
 			}
-			if _, err := fc.operandType(b.Val); err != nil {
+			ty, err := fc.operandType(b.Val)
+			if err != nil {
 				return err
+			}
+			if ptr, ok := fc.underlying(ty).(ir.PointerType); ok && ptr.ZeroSize && b.Referenced {
+				if _, nilPtr := b.Val.(ir.Const); !nilPtr {
+					return fmt.Errorf("raw binding %s: cannot observe pointers to zero-size type", b.Name)
+				}
 			}
 		}
 		_, err := fc.defineValue(s.Dst)

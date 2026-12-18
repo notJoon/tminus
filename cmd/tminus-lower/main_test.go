@@ -100,8 +100,43 @@ func TestGoHarnessDiscoveryAndBoundaries(t *testing.T) {
 	check(body, "undefined: unknown")
 	t.Setenv("GOFLAGS", "")
 	check("func VerifySample(){proof.Assert(true); proof.Assume(false)}", "Assume must precede")
-	check("func VerifySample(x int){proof.Assert(true); x++}", "trailing Assert")
-	check("func VerifySample(x int){ if x>0 {proof.Assert(true)} }", "straight-line")
+	check("func VerifySample(x int){proof.Assert(true); x++}", "")
+	check("func VerifySample(x int){ if x>0 {proof.Assert(true)} }", "")
 	check("func helper(){proof.Assert(false)}; func VerifySample(){helper(); proof.Assert(true)}", "top-level verification statement")
+	check("func VerifySample(){proof.LoopFuel(-1); proof.Assert(true)}", "invalid LoopFuel")
+	check("func VerifySample(n int){proof.LoopFuel(n); proof.Assert(true)}", "leading constant")
+	check("func VerifySample(){proof.LoopFuel(2); proof.LoopFuel(3); proof.Assert(true)}", "leading constant")
+	check("func VerifySample(x int){if x>0 {proof.Assume(false)}; proof.Assert(true)}", "leading harness statement")
+	check("func VerifySample(a, b *cell){proof.Assert(a==b)}", "sample_tminus_test.go:3:22: VerifySample: multiple symbolic pointers")
+	check("func VerifySample(s []int){proof.Assert(len(s)>=0)}", "sample_tminus_test.go:3:19: VerifySample: unsupported symbolic input s ([]int)")
+	check(`import "errors"
+func VerifySample(){ err := errors.New("x"); proof.Assert(err.Error() != "") }`, "opaque errors do not model Error")
+	check("var table=map[int]int{1:2}; func write(){table[1]=3}; func VerifySample(){proof.Assert(table[1]==2)}", "package variable")
+	check(`import "errors"
+type marked interface{ Marker(); Unwrap() error }
+type tagged struct{}
+func (tagged) Marker() {}
+func (tagged) Unwrap() error { return nil }
+func VerifySample(){ var v marked = tagged{}; _, ok := v.(interface{Unwrap() error}); proof.Assert(ok && errors.New("x") != nil) }`, "")
+	check(`import "errors"
+type Local int
+func VerifySample(){ var v any = Local(1); _ = errors.New("x"); _, ok := v.(interface{Unwrap() error}); proof.Assert(!ok) }`, "")
+	check(`import "fmt"
+type Local int
+func VerifySample(){ var v any = Local(1); _ = fmt.Errorf("%w", fmt.Errorf("inner")); _, ok := v.(interface{Unwrap() error}); proof.Assert(!ok) }`, "opaque errors do not model Unwrap")
+	check(`import "fmt"
+func VerifySample(){ var v any = fmt.Errorf("literal %%w"); _, ok := v.(interface{Unwrap() error}); proof.Assert(!ok) }`, "")
+	check(`import "fmt"
+func VerifySample(){ var err any = fmt.Errorf("disk %d%5% writable", 95); _, ok := err.(interface{Unwrap() error}); proof.Assert(!ok) }`, "")
+	for _, args := range []string{`"%]%w", 1`, `"%*+%w", 1, 2`} {
+		check(`import ("fmt"; "errors")
+func VerifySample(){ var err any = fmt.Errorf(`+args+`, errors.New("x")); _, ok := err.(interface{Unwrap() error}); proof.Assert(!ok) }`, "opaque errors do not model Unwrap")
+	}
+	check(`import "fmt"
+func VerifySample(format string){ var v any = fmt.Errorf(format, fmt.Errorf("inner")); _, ok := v.(interface{Unwrap() error}); proof.Assert(!ok) }`, "opaque errors do not model Unwrap")
+	for _, result := range []string{"error", "[]error"} {
+		check(`import "fmt"
+func VerifySample(){ err := fmt.Errorf("wrapped: %w", fmt.Errorf("inner")); _, ok := err.(interface{Unwrap() `+result+`}); proof.Assert(ok) }`, "opaque errors do not model Unwrap")
+	}
 	check("func VerifySample(){var c cell; proof.Assert(c.Removed == 0)}", "c.Removed undefined")
 }

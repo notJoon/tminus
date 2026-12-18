@@ -15,7 +15,8 @@ var evalArity = map[ir.Op]int{
 	ir.OpConvert: 1, ir.OpShl: 2, ir.OpShr: 2, ir.OpAnd: 2, ir.OpOr: 2, ir.OpXor: 2, ir.OpAndNot: 2, ir.OpCom: 1, ir.OpNot: 1,
 }
 
-func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) error {
+func (fc *funcChecker) checkEvalOp(s ir.Eval, args []ir.TypeID, dst ir.TypeID) error {
+	op := s.Op
 	want, ok := evalArity[op]
 	if !ok {
 		return fmt.Errorf("unsupported eval op %q", op)
@@ -83,6 +84,9 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 				return nil
 			}
 		}
+		if isBool(args[0]) && isBool(dst) {
+			return nil
+		}
 		if !isInt(args[0]) || !isInt(dst) {
 			return fmt.Errorf("convert requires integers")
 		}
@@ -105,8 +109,18 @@ func (fc *funcChecker) checkEvalOp(op ir.Op, args []ir.TypeID, dst ir.TypeID) er
 			return fmt.Errorf("op %s requires matching integer operand and result type", op)
 		}
 	case ir.OpEq, ir.OpNe:
+		if _, ok := fc.underlying(args[0]).(ir.StructType); ok {
+			return fmt.Errorf("op %s requires field-wise struct comparison", op)
+		}
 		if !sameType(fc.prog, args[0], args[1]) || !isBool(dst) {
 			return fmt.Errorf("op %s requires matching operand types and bool result", op)
+		}
+		if ptr, ok := fc.underlying(args[0]).(ir.PointerType); ok && ptr.ZeroSize {
+			_, leftNil := s.Args[0].(ir.Const)
+			_, rightNil := s.Args[1].(ir.Const)
+			if !leftNil && !rightNil {
+				return fmt.Errorf("unsupported comparison of pointers to zero-size type")
+			}
 		}
 	case ir.OpLt, ir.OpLe, ir.OpGt, ir.OpGe:
 		if !isInt(args[0]) || !sameType(fc.prog, args[0], args[1]) || !isBool(dst) {

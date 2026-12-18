@@ -24,6 +24,16 @@ func WithPremise(d int) int {
 	return 10 / d
 }
 
+type hidden struct{}
+
+func (*hidden) Ignore(_ []byte) {}
+
+func Ignore(_ []byte) {}
+
+func Unnamed([]byte) {}
+
+func Divide(_ []byte, d int) int { return 10 / d }
+
 func Unsupported(s []int) int { return len(s) }
 
 // Cell.X and p may refer to the same storage.
