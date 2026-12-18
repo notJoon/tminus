@@ -315,6 +315,12 @@ fn verify(
             opts.plan_playback && result.verdict == Verdict::Sat && result.witness_error.is_none()
         })
         .map(|result| plan_playback(program, spec, &vc, result));
+    let input_order = vc
+        .model_values
+        .iter()
+        .filter(|v| v.scope == tminus_ir::WitnessScope::Input)
+        .map(|v| v.name.clone())
+        .collect();
     let obligations = report_obligations(program, &vc, outcome);
     let assumptions = report_assumptions(program, vc.call_assumptions);
     (
@@ -322,6 +328,7 @@ fn verify(
             verdict,
             error,
             obligations,
+            input_order,
             conditional: !assumptions.is_empty(),
             assumptions,
             elapsed_ms: start.elapsed().as_millis(),

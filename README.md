@@ -93,8 +93,8 @@ The usual timeout, JSON report and baseline options also apply.
 Each function gets its own safety harness. The solver searches for a witness
 for each reachable safety obligation within the function's timeout. The report
 places nonzero examples first and includes unsupported functions. The Markdown
-`obligations` column counts generated safety checks. A zero means no checks were
-generated. A dash means the scan failed before a count was available. Findings,
+`obligations` column counts distinct source sites of generated safety checks; the JSON
+report lists every obligation. A zero means no checks were generated. A dash means the scan failed before a count was available. Findings,
 incomplete checks and unsupported functions produce a nonzero exit status.
 
 Inputs can be modeled integers, booleans, strings, scalar arrays, structs made

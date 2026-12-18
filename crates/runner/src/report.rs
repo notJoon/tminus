@@ -40,6 +40,8 @@ pub struct SpecResult {
     pub verdict: String,
     pub elapsed_ms: u128,
     pub check_safety: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_order: Vec<String>,
     pub obligations: Vec<ReportedObligation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playback: Option<PlaybackResult>,
@@ -70,7 +72,7 @@ pub struct ReportedObligation {
     pub predicate: Option<String>,
     pub included: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<std::collections::BTreeMap<String, String>>,
+    pub model: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Serialize, Deserialize)]

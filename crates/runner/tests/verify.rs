@@ -356,7 +356,7 @@ fn tminus_cli_outputs_and_rejections() {
     assert_eq!(rows[0]["verdict"], "error");
     assert_eq!(failed.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&failed.stdout).contains("| Undetermined | sat | error | fail |")
+        String::from_utf8_lossy(&failed.stdout).contains("| Undetermined | sat | error | error |")
     );
     // `expect: "error"` covers build failures only, so a witness failure still fails.
     let lowered = fs::read_to_string(&scratch).unwrap();
@@ -369,7 +369,7 @@ fn tminus_cli_outputs_and_rejections() {
     assert_eq!(still_failed.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&still_failed.stdout)
-            .contains("| Undetermined | error | error | fail |")
+            .contains("| Undetermined | error | error | error |")
     );
 
     // Fail with exit code 1 on verdict mismatch.
@@ -392,7 +392,7 @@ fn tminus_cli_outputs_and_rejections() {
         .unwrap();
     let text = String::from_utf8_lossy(&mixed.stdout);
     assert_eq!(mixed.status.code(), Some(1));
-    assert!(text.contains(&format!("| {} | | error | fail | |", scratch.display())));
+    assert!(text.contains(&format!("| {} | | error | error | |", scratch.display())));
     assert!(text.contains("| Exchange_correct | unsat | unsat | pass |"));
     assert!(!text.contains("Exchange_incorrect"));
     assert!(text.ends_with("1 pass, 0 fail, 0 timeout, 1 error\n"));
@@ -1094,7 +1094,7 @@ fn go_harness_verdicts_and_witnesses() {
         "| VerifyQuotient | unsat | unsat | pass |",
         "| VerifyWrongQuotient | sat | sat | pass |",
         "| VerifyDivisor | sat | sat | pass |",
-        "failed postcondition at testdata/quotient/quotient_tminus_test.go:15:15\n\n    input d = 3\n    r = 4",
+        "failed assertion at testdata/quotient/quotient_tminus_test.go:15:15\n\n    input d = 3\n    r = 4",
         "failed div_zero at testdata/quotient/quotient.go:6:9\n\n    input d = 0",
     ] {
         assert!(report.contains(expected), "{report}");
@@ -1125,7 +1125,7 @@ fn go_harness_verdicts_and_witnesses() {
     let report = String::from_utf8(diagnostics.stdout).unwrap();
     for expected in [
         "| VerifyContradiction | unsat | vacuous | fail |",
-        "| VerifyUnsupported | | error | fail |",
+        "| VerifyUnsupported | | error | error |",
         "Go harness requires a modeled body for strconv.Itoa",
     ] {
         assert!(report.contains(expected), "{report}");
@@ -1142,7 +1142,7 @@ fn go_harness_verdicts_and_witnesses() {
         report.contains("| VerifySetFieldWrong | sat | sat | pass |"),
         "{report}"
     );
-    assert!(report.contains("failed postcondition"), "{report}");
+    assert!(report.contains("failed assertion"), "{report}");
     assert!(
         !run(&["testdata/structs", "--only", "Missing"])
             .status
@@ -1220,7 +1220,7 @@ fn ir_drift_compares_the_reachable_program_across_reports() {
     let (changed, md) = run(true);
     assert_ne!(&changed["ir_hash"], hash);
     assert_eq!(&changed["ir_drift"]["previous_hash"], hash);
-    assert!(md.contains("verdict unchanged, covered code changed"));
+    assert!(md.contains("covered code changed, verdict unchanged"));
 
     let mut legacy = original;
     legacy.as_object_mut().unwrap().remove("ir_hash");
@@ -1250,7 +1250,7 @@ fn safety_scan_reports_each_reachable_failure_and_keeps_unsupported_rows() {
     assert!(md.contains("| result | obligations | ms |"), "{md}");
     assert!(md.contains("| Ignore | unsat | unsat | pass | 0 |"), "{md}");
     assert!(md.contains("| Branch | unsat | sat | fail | 2 |"), "{md}");
-    assert!(md.contains("| Unsupported | | error | fail | - |"), "{md}");
+    assert!(md.contains("| Unsupported | | error | error | - |"), "{md}");
     assert!(!rows.iter().any(|r| r["id"] == "hidden.Ignore"));
     assert_eq!(row("Unnamed")["verdict"], "unsat");
     let model = &row("Divide")["obligations"][0]["model"];
@@ -1521,7 +1521,7 @@ func VerifyCarryAssert(c uint64) {
     assert!(run.status.success(), "{report}");
     for expected in [
         "failed bits_carry at ",
-        "failed postcondition at ",
+        "failed assertion at ",
         "failed div_zero at ",
         "playback (reproduced): VerifyCarryDiv(2, 0) -> runtime error: integer divide by zero",
         "playback (reproduced): VerifyCarryAssert(2)",
@@ -1838,6 +1838,20 @@ fn timeout_stops_vc_generation_and_continues_with_the_next_spec() {
     assert!(start.elapsed().as_secs() < 10);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(rows[0]["verdict"], "timeout", "{rows:?}");
+    let md = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        md.contains("| Quotient_d3_is_4 | unsat | timeout | timeout |"),
+        "{md}"
+    );
+    assert!(
+        md.contains("covered code changed, verdict unsat → timeout"),
+        "{md}"
+    );
+    assert_eq!(rows[0]["error"]["message"], "timed out");
+    assert!(
+        md.contains("verify: timed out within the --timeout 1s per-spec budget, which also covers discovery and lowering"),
+        "{md}"
+    );
     let hash = rows[0]["ir_hash"].as_str().unwrap();
     assert_eq!(hash.len(), 64);
     assert_ne!(hash, previous_hash);
@@ -1904,4 +1918,58 @@ fn zero_size_pointer_identity() {
         .unwrap();
     eq["args"][1] = eq["args"][0].clone();
     rejected(&wire);
+}
+
+#[test]
+fn markdown_keeps_parameter_order() {
+    let out = cli(&[
+        "test",
+        "./internal/lower",
+        "--only",
+        "VerifyBitsDiv64OverflowSat",
+    ]);
+    let md = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        md.contains("input hi = 1\n    input lo = 0\n    input div = 1"),
+        "{md}"
+    );
+}
+
+#[test]
+fn markdown_counts_unique_scan_sites() {
+    let out = cli(&[
+        "scan",
+        "./internal/semantics/callsbits",
+        "--only",
+        "LoopGuard",
+    ]);
+    let md = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        md.contains("| LoopGuard | unsat | sat | fail | 2 |"),
+        "{md}"
+    );
+}
+
+#[test]
+fn markdown_and_json_name_opaque_errors() {
+    let dir = TempDirGuard::temporary("opaque-model");
+    let path = dir.0.join("report.json");
+    let out = cli(&[
+        "test",
+        "./internal/spec",
+        "--only",
+        "VerifyCasesPresentDuplicateSat",
+        "--json",
+        path.to_str().unwrap(),
+    ]);
+    let rows: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert!(
+        rows[0]["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["model"]["err"] == "$opaqueError(…)")
+    );
+    let md = String::from_utf8(out.stdout).unwrap();
+    assert!(md.contains("err = $opaqueError(…)"), "{md}");
 }

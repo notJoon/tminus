@@ -306,7 +306,7 @@ fn main() -> ExitCode {
     if scan {
         report.sort_for_scan();
     }
-    let markdown = report.to_markdown(scan);
+    let markdown = report.to_markdown(scan, cli.timeout);
     print!("{markdown}");
     let mut exit = if run.missing_lower || unmatched.is_some() {
         2
