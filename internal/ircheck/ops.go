@@ -25,9 +25,6 @@ func (fc *funcChecker) checkEvalOp(s ir.Eval, args []ir.TypeID, dst ir.TypeID) e
 		return fmt.Errorf("op %s requires %d operand(s), got %d", op, want, len(args))
 	}
 
-	isInt := func(t ir.TypeID) bool { _, ok := fc.underlying(t).(ir.IntType); return ok }
-	isBool := func(t ir.TypeID) bool { _, ok := fc.underlying(t).(ir.BoolType); return ok }
-
 	switch op {
 	case ir.OpLen, ir.OpCap:
 		valid := false
@@ -41,62 +38,20 @@ func (fc *funcChecker) checkEvalOp(s ir.Eval, args []ir.TypeID, dst ir.TypeID) e
 			return fmt.Errorf("invalid %s operand or result type", op)
 		}
 	case ir.OpPanicked:
-		if !fc.harness || !isBool(dst) {
+		if !fc.harness || !fc.isBool(dst) {
 			return fmt.Errorf("panicked requires a harness and bool result")
 		}
 	case ir.OpSlice:
-		sl, slice := fc.underlying(dst).(ir.SliceType)
-		if !slice || !isInt(args[1]) || !isInt(args[2]) {
-			return fmt.Errorf("invalid slice types")
-		}
-		var elem ir.TypeID
-		switch base := fc.underlying(args[0]).(type) {
-		case ir.PointerType:
-			array, ok := fc.underlying(base.Elem).(ir.ArrayType)
-			if !ok {
-				return fmt.Errorf("slice requires array pointer or slice")
-			}
-			elem = array.Elem
-		case ir.SliceType:
-			elem = base.Elem
-		default:
-			return fmt.Errorf("slice requires array pointer or slice")
-		}
-		if !sameType(fc.prog, elem, sl.Elem) {
-			return fmt.Errorf("invalid slice element type")
-		}
+		return fc.checkSliceOp(args, dst)
 	case ir.OpConvert:
-		if iface, ok := fc.underlying(dst).(ir.InterfaceType); ok {
-			if iface.Open {
-				return nil
-			}
-			if source, ok := fc.underlying(args[0]).(ir.InterfaceType); ok {
-				if source.Open || len(source.Implementors) == 0 || slices.ContainsFunc(source.Implementors, func(t ir.TypeID) bool { return !slices.Contains(iface.Implementors, t) }) {
-					return fmt.Errorf("convert: implementors of interface %d are not a subset of interface %d", args[0], dst)
-				}
-			} else if !slices.Contains(iface.Implementors, args[0]) {
-				return fmt.Errorf("convert: type %d is not an implementor of interface %d", args[0], dst)
-			}
-			return nil
-		}
-		if _, ok := fc.underlying(dst).(ir.StringType); ok {
-			if _, ok := fc.underlying(args[0]).(ir.StringType); ok {
-				return nil
-			}
-		}
-		if isBool(args[0]) && isBool(dst) {
-			return nil
-		}
-		if !isInt(args[0]) || !isInt(dst) {
-			return fmt.Errorf("convert requires integers")
-		}
+		return fc.checkConvertOp(args[0], dst)
 	case ir.OpShr, ir.OpShl:
-		if !isInt(args[0]) || !isInt(args[1]) || !sameType(fc.prog, args[0], dst) {
+		if !fc.isInt(args[0]) || !fc.isInt(args[1]) || !sameType(fc.prog, args[0], dst) {
 			return fmt.Errorf("invalid shift types")
 		}
 	case ir.OpAnd, ir.OpOr, ir.OpXor, ir.OpAndNot, ir.OpAdd, ir.OpSub, ir.OpMul, ir.OpQuo, ir.OpRem:
 		_, str := fc.underlying(args[0]).(ir.StringType)
-		valid := isInt(args[0]) || op == ir.OpAdd && str
+		valid := fc.isInt(args[0]) || op == ir.OpAdd && str
 		if !valid || !sameType(fc.prog, args[0], args[1]) || !sameType(fc.prog, args[0], dst) {
 			want := "integer"
 			if op == ir.OpAdd {
@@ -105,14 +60,14 @@ func (fc *funcChecker) checkEvalOp(s ir.Eval, args []ir.TypeID, dst ir.TypeID) e
 			return fmt.Errorf("op %s requires matching %s operand and result types", op, want)
 		}
 	case ir.OpNeg, ir.OpCom:
-		if !isInt(args[0]) || !sameType(fc.prog, args[0], dst) {
+		if !fc.isInt(args[0]) || !sameType(fc.prog, args[0], dst) {
 			return fmt.Errorf("op %s requires matching integer operand and result type", op)
 		}
 	case ir.OpEq, ir.OpNe:
 		if _, ok := fc.underlying(args[0]).(ir.StructType); ok {
 			return fmt.Errorf("op %s requires field-wise struct comparison", op)
 		}
-		if !sameType(fc.prog, args[0], args[1]) || !isBool(dst) {
+		if !sameType(fc.prog, args[0], args[1]) || !fc.isBool(dst) {
 			return fmt.Errorf("op %s requires matching operand types and bool result", op)
 		}
 		if ptr, ok := fc.underlying(args[0]).(ir.PointerType); ok && ptr.ZeroSize {
@@ -123,16 +78,73 @@ func (fc *funcChecker) checkEvalOp(s ir.Eval, args []ir.TypeID, dst ir.TypeID) e
 			}
 		}
 	case ir.OpLt, ir.OpLe, ir.OpGt, ir.OpGe:
-		if !isInt(args[0]) || !sameType(fc.prog, args[0], args[1]) || !isBool(dst) {
+		if !fc.isInt(args[0]) || !sameType(fc.prog, args[0], args[1]) || !fc.isBool(dst) {
 			return fmt.Errorf("op %s requires matching integer operands and bool result", op)
 		}
 	case ir.OpNot:
-		if !isBool(args[0]) || !isBool(dst) {
+		if !fc.isBool(args[0]) || !fc.isBool(dst) {
 			return fmt.Errorf("op %s requires bool operand and result", op)
 		}
 	}
 	return nil
 }
+
+func (fc *funcChecker) checkSliceOp(args []ir.TypeID, dst ir.TypeID) error {
+	sl, ok := fc.underlying(dst).(ir.SliceType)
+	if !ok || !fc.isInt(args[1]) || !fc.isInt(args[2]) {
+		return fmt.Errorf("invalid slice types")
+	}
+	var elem ir.TypeID
+	switch base := fc.underlying(args[0]).(type) {
+	case ir.PointerType:
+		array, ok := fc.underlying(base.Elem).(ir.ArrayType)
+		if !ok {
+			return fmt.Errorf("slice requires array pointer or slice")
+		}
+		elem = array.Elem
+	case ir.SliceType:
+		elem = base.Elem
+	default:
+		return fmt.Errorf("slice requires array pointer or slice")
+	}
+	if !sameType(fc.prog, elem, sl.Elem) {
+		return fmt.Errorf("invalid slice element type")
+	}
+	return nil
+}
+
+func (fc *funcChecker) checkConvertOp(src, dst ir.TypeID) error {
+	if iface, ok := fc.underlying(dst).(ir.InterfaceType); ok {
+		if iface.Open {
+			return nil
+		}
+		if source, ok := fc.underlying(src).(ir.InterfaceType); ok {
+			if source.Open || len(source.Implementors) == 0 || slices.ContainsFunc(source.Implementors, func(t ir.TypeID) bool { return !slices.Contains(iface.Implementors, t) }) {
+				return fmt.Errorf("convert: implementors of interface %d are not a subset of interface %d", src, dst)
+			}
+			return nil
+		}
+		if !slices.Contains(iface.Implementors, src) {
+			return fmt.Errorf("convert: type %d is not an implementor of interface %d", src, dst)
+		}
+		return nil
+	}
+	if _, ok := fc.underlying(dst).(ir.StringType); ok {
+		if _, ok := fc.underlying(src).(ir.StringType); ok {
+			return nil
+		}
+	}
+	if fc.isBool(src) && fc.isBool(dst) {
+		return nil
+	}
+	if !fc.isInt(src) || !fc.isInt(dst) {
+		return fmt.Errorf("convert requires integers")
+	}
+	return nil
+}
+
+func (fc *funcChecker) isInt(t ir.TypeID) bool  { _, ok := fc.underlying(t).(ir.IntType); return ok }
+func (fc *funcChecker) isBool(t ir.TypeID) bool { _, ok := fc.underlying(t).(ir.BoolType); return ok }
 
 func (fc *funcChecker) checkChoice(dst ir.TypeID, named bool) error {
 	if named && !fc.harness {

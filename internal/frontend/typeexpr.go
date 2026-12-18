@@ -9,7 +9,7 @@ import (
 )
 
 // ResolveType checks a spec type expression and returns its type and referenced type names.
-func (pkg *TypedPackage) ResolveType(text string) (types.Type, []*types.TypeName, error) {
+func (pkg *Package) ResolveType(text string) (types.Type, []*types.TypeName, error) {
 	expr, err := parser.ParseExprFrom(pkg.Fset, "decl", text, 0)
 	if err != nil {
 		return nil, nil, err
@@ -33,7 +33,7 @@ func (pkg *TypedPackage) ResolveType(text string) (types.Type, []*types.TypeName
 	return info.Types[expr].Type, names, nil
 }
 
-func (pkg *TypedPackage) importScope(expr ast.Expr) (token.Pos, error) {
+func (pkg *Package) importScope(expr ast.Expr) (token.Pos, error) {
 	// Imports live in file scopes. A spec has no file to disambiguate a reused qualifier.
 	imports := map[string]*types.Package{}
 	for node := range ast.Preorder(expr) {

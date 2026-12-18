@@ -6,133 +6,28 @@ import (
 	"go/types"
 	"maps"
 	"slices"
-	"strings"
 
-	"github.com/notJoon/tminus/internal/frontend"
+	"github.com/notJoon/tminus/internal/callclosure"
 	"github.com/notJoon/tminus/internal/ir"
 )
-
-const maxImplementors = 8
-
-func configuredWorld(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (map[types.Type][]types.Type, []*types.TypeName, error) {
-	worlds := map[types.Type][]types.Type{}
-	var names []*types.TypeName
-	for _, key := range slices.Sorted(maps.Keys(suite.Implementors)) {
-		t, _, err := pkg.ResolveType(key)
-		if err != nil {
-			return nil, nil, err
-		}
-		t = types.Unalias(t)
-		iface, ok := t.Underlying().(*types.Interface)
-		if !ok {
-			return nil, nil, fmt.Errorf("implementors: %s is not an interface", key)
-		}
-		if _, exists := identicalKey(worlds, t); exists {
-			return nil, nil, fmt.Errorf("duplicate implementors for %s", key)
-		}
-		worlds[t] = nil
-		for _, text := range suite.Implementors[key] {
-			impl, refs, err := pkg.ResolveType(text)
-			if err != nil {
-				return nil, nil, err
-			}
-			impl = types.Unalias(impl)
-			if types.IsInterface(impl) || !types.Implements(impl, iface) {
-				return nil, nil, fmt.Errorf("implementors: %s is not a concrete implementation of %s", text, key)
-			}
-			if slices.ContainsFunc(worlds[t], func(u types.Type) bool { return types.Identical(u, impl) }) {
-				return nil, nil, fmt.Errorf("duplicate implementor %s", text)
-			}
-			worlds[t] = append(worlds[t], impl)
-			names = append(names, refs...)
-		}
-	}
-	return worlds, names, nil
-}
-
-type worldCache struct {
-	explicit   map[types.Type][]types.Type
-	candidates []types.Type
-	inferred   map[types.Type]inferredWorld
-}
-
-type inferredWorld struct {
-	checked int
-	types   []types.Type
-}
-
-// implementors returns the candidate dynamic types of t and whether the suite listed them.
-func (w *worldCache) implementors(t types.Type) ([]types.Type, bool) {
-	t = types.Unalias(t)
-	if key, ok := identicalKey(w.explicit, t); ok {
-		return w.explicit[key], true
-	}
-	key, _ := identicalKey(w.inferred, t)
-	entry := w.inferred[key]
-	if entry.checked == len(w.candidates) {
-		return entry.types, false
-	}
-	iface := t.Underlying().(*types.Interface)
-	for _, candidate := range w.candidates[entry.checked:] {
-		for _, impl := range []types.Type{candidate, types.NewPointer(candidate)} {
-			if types.Implements(impl, iface) {
-				entry.types = append(entry.types, impl)
-			}
-		}
-	}
-	slices.SortFunc(entry.types, func(a, b types.Type) int { return strings.Compare(a.String(), b.String()) })
-	entry.checked = len(w.candidates)
-	w.inferred[key] = entry
-	return entry.types, false
-}
-
-func worldPolicy(world []types.Type) (open bool, exceededLimit int) {
-	if len(world) > maxImplementors {
-		return true, maxImplementors
-	}
-	return len(world) == 0, 0
-}
 
 type dispatchKey struct {
 	iface  ir.TypeID
 	method int
 }
 
-// Receiver identity matters for embedded methods and identical unnamed interfaces.
-type methodUses map[types.Type]map[int]*ast.SelectorExpr
-
-func (uses methodUses) sites(t types.Type) map[int]*ast.SelectorExpr {
-	if key, ok := identicalKey(uses, types.Unalias(t)); ok {
-		return uses[key]
-	}
-	return nil
-}
-
-func (uses methodUses) selectMethod(sel *types.Selection, site *ast.SelectorExpr) {
-	recv := types.Unalias(sel.Recv())
-	sites := uses.sites(recv)
-	if sites == nil {
-		sites = make(map[int]*ast.SelectorExpr)
-		uses[recv] = sites
-	}
-	index := sel.Index()[len(sel.Index())-1]
-	if prev := sites[index]; prev == nil || site.Pos() < prev.Pos() {
-		sites[index] = site
-	}
-}
-
 func (tt *typeTable) lowerInterface(t types.Type, iface *types.Interface) (ir.TypeID, error) {
-	if other, ok := identicalKey(tt.interfaces, t); ok {
+	if other, ok := callclosure.IdenticalKey(tt.interfaces, t); ok {
 		return tt.interfaces[other], nil
 	}
 	id := ir.TypeID(len(tt.list))
 	tt.interfaces[t] = id
 	tt.goTypes[id] = t
 
-	world, configured := tt.worlds.implementors(t)
+	world, configured := tt.worlds.Lookup(t)
 	out := ir.InterfaceType{Inferred: !configured, MethodCount: iface.NumMethods()}
-	out.Open, out.ExceededLimit = worldPolicy(world)
-	if out.Inferred && (iface.Empty() || tt.opaque.implements(iface)) {
+	out.Open, out.ExceededLimit = callclosure.WorldPolicy(world)
+	if out.Inferred && (iface.Empty() || tt.opaque.Implements(iface)) {
 		out.Open, out.ExceededLimit = true, 0
 	}
 	tt.list = append(tt.list, out)
@@ -177,7 +72,7 @@ func (tt *typeTable) finishInterfaces() error {
 				tt.recordTypeLabel(impl, tt.goTypes[impl])
 			}
 		}
-		sites := tt.methods.sites(t)
+		sites := tt.methods.Sites(t)
 		for _, index := range slices.Sorted(maps.Keys(sites)) {
 			m, err := tt.lowerMethod(t.Underlying().(*types.Interface).Method(index), index, sites[index])
 			if err != nil {
@@ -249,26 +144,26 @@ func (b *irBuilder) equality(n ast.Node, op ir.Op, result ir.TypeID, a, bOp ir.O
 	if isUntypedNil(bOp) {
 		return b.emitEval(n, op, result, a, ir.Const{Type: left}), nil
 	}
-	types := &b.l.types
-	leftIface, leftIsInterface := types.base(left).(ir.InterfaceType)
-	rightIface, rightIsInterface := types.base(right).(ir.InterfaceType)
+	tt := &b.l.types
+	leftIface, leftIsInterface := tt.base(left).(ir.InterfaceType)
+	rightIface, rightIsInterface := tt.base(right).(ir.InterfaceType)
 	switch {
 	case leftIsInterface && rightIsInterface:
 		return nil, fmt.Errorf("%s: comparison between two interface values is unsupported", b.l.pos(n))
 	case rightIsInterface:
 		a, bOp, left, right, leftIface = bOp, a, right, left, rightIface
 	case !leftIsInterface:
-		if st, ok := types.base(left).(ir.StructType); ok {
+		if st, ok := tt.base(left).(ir.StructType); ok {
 			return b.structEquality(n, op, result, st, a, bOp)
 		}
 		return b.emitEval(n, op, result, a, bOp), nil
 	}
 
-	concrete, target := types.goType(right), types.goType(left)
-	if !types.canBox(right, leftIface) {
+	concrete, target := tt.goType(right), tt.goType(left)
+	if !tt.canBox(right, leftIface) {
 		return nil, fmt.Errorf("%s: comparison type %s outside implementors of %s", b.l.pos(n), concrete, target)
 	}
-	switch types.base(right).(type) {
+	switch tt.base(right).(type) {
 	case ir.IntType, ir.BoolType, ir.StringType, ir.PointerType:
 	default:
 		return nil, fmt.Errorf("%s: unsupported interface payload comparison for %s", b.l.pos(n), concrete)
@@ -303,7 +198,7 @@ func (b *irBuilder) assertedValue(n ast.Node, v ir.Operand, target ir.TypeID) ir
 func (b *irBuilder) checkAssertion(n ast.Node, v ir.Operand, target ir.TypeID) error {
 	source := b.operandType(v)
 	sourceIface, ok := b.l.types.goType(source).Underlying().(*types.Interface)
-	if ok && b.l.sel.opaque.rejectsUnwrap(b.l.types.goType(target), sourceIface) {
+	if ok && b.l.sel.Opaque().RejectsUnwrap(b.l.types.goType(target), sourceIface) {
 		return fmt.Errorf("%s: opaque errors do not model Unwrap", b.l.pos(n))
 	}
 	iface := b.l.types.base(source).(ir.InterfaceType)
@@ -337,7 +232,7 @@ func (fb *funcBuilder) assertion(e *ast.TypeAssertExpr, comma bool) ([]ir.Operan
 // and recursion cutoffs follow the static call path.
 func (l *lowerer) dispatch(c *ast.CallExpr, sel *types.Selection) (ir.Callee, error) {
 	t := sel.Recv()
-	if recvIface, _ := t.Underlying().(*types.Interface); l.sel.opaque.implements(recvIface) {
+	if recvIface, _ := t.Underlying().(*types.Interface); l.sel.Opaque().Implements(recvIface) {
 		return ir.Callee{}, fmt.Errorf("%s: opaque errors do not model %s", l.pos(c), sel.Obj().Name())
 	}
 	iface, err := l.types.lower(t)
@@ -349,7 +244,7 @@ func (l *lowerer) dispatch(c *ast.CallExpr, sel *types.Selection) (ir.Callee, er
 	callee := ir.Callee{
 		Kind:   ir.CalleeIface,
 		Iface:  iface,
-		Name:   callName(l.pkg, sel.Obj().(*types.Func)),
+		Name:   callclosure.CallName(l.pkg, sel.Obj().(*types.Func)),
 		Method: &index,
 	}
 	method, err := l.types.lowerMethod(sel.Obj().(*types.Func), index, c)
@@ -376,65 +271,72 @@ func (l *lowerer) dispatch(c *ast.CallExpr, sel *types.Selection) (ir.Callee, er
 		args = append(args, param(ty))
 	}
 	b.fn.Results = slices.Clone(method.Results)
-	world, _ := l.types.worlds.implementors(t)
+	world, _ := l.types.worlds.Lookup(t)
 	for _, impl := range world {
-		obj, indices, _ := types.LookupFieldOrMethod(impl, false, sel.Obj().Pkg(), name)
-		target := obj.(*types.Func)
-		fid, ok := l.funcIDs[target.Origin()]
-		if !ok {
-			return callee, fmt.Errorf("%s: missing implementation %s", l.pos(c), target.FullName())
-		}
-		ty, err := l.types.lower(impl)
-		if err != nil {
+		if err := l.emitDispatchBranch(&b, c, sel, name, impl, recv, args); err != nil {
 			return callee, err
 		}
-		match := b.typeIs(c, recv, ty)
-		body, err := b.capture(func() error {
-			value := b.emitEval(c, ir.OpTypeAssert, ty, recv)
-			var place ir.Place = b.tempLocal(ty)
-			b.emit(ir.Assign{Origin: b.at(c), Dst: place, Src: value})
-			effective := impl
-			path := indices[:len(indices)-1]
-			if len(path) > 0 {
-				if _, ptr := impl.(*types.Pointer); ptr {
-					b.nilTrap(c, value)
-					place = ir.Deref{Ptr: value}
-				}
-				place, effective, err = b.selectionPath(c, place, impl, path)
-				if err != nil {
-					return err
-				}
-			}
-			want := target.Type().(*types.Signature).Recv().Type()
-			if len(path) > 0 || !types.Identical(want, effective) {
-				value, err = b.adaptReceiver(c, place, effective, want)
-				if err != nil {
-					return err
-				}
-			}
-			var dsts []ir.ValueID
-			var vals []ir.Operand
-			for _, ty := range b.fn.Results {
-				dst := b.allocValue(ty)
-				dsts = append(dsts, dst)
-				vals = append(vals, ir.Value{ID: dst})
-			}
-			b.emit(
-				ir.Call{Origin: b.at(c), Callee: ir.Callee{Kind: ir.CalleeFunc, Func: fid}, Args: append([]ir.Operand{value}, args...), Dsts: dsts},
-				ir.Return{Origin: b.at(c), Vals: vals},
-			)
-			return nil
-		})
-		if err != nil {
-			return callee, err
-		}
-		b.emitIf(c, match, body, nil)
 	}
 	b.emit(ir.Trap{Origin: b.at(c), Kind: ir.TrapPanic, Cond: ir.Const{Type: l.types.boolType(), Bool: true}})
 	callee.Func = ir.FuncID(1 + len(l.funcIDs) + len(l.dispatchers))
 	l.dispatchIDs[key] = callee.Func
 	l.dispatchers = append(l.dispatchers, b.fn)
 	return callee, nil
+}
+
+func (l *lowerer) emitDispatchBranch(b *irBuilder, c *ast.CallExpr, sel *types.Selection, name string, impl types.Type, recv ir.Operand, args []ir.Operand) error {
+	obj, indices, _ := types.LookupFieldOrMethod(impl, false, sel.Obj().Pkg(), name)
+	target := obj.(*types.Func)
+	fid, ok := l.funcIDs[target.Origin()]
+	if !ok {
+		return fmt.Errorf("%s: missing implementation %s", l.pos(c), target.FullName())
+	}
+	ty, err := l.types.lower(impl)
+	if err != nil {
+		return err
+	}
+	match := b.typeIs(c, recv, ty)
+	body, err := b.capture(func() error {
+		value := b.emitEval(c, ir.OpTypeAssert, ty, recv)
+		var place ir.Place = b.tempLocal(ty)
+		b.emit(ir.Assign{Origin: b.at(c), Dst: place, Src: value})
+		effective := impl
+		path := indices[:len(indices)-1]
+		if len(path) > 0 {
+			if _, ptr := impl.(*types.Pointer); ptr {
+				b.nilTrap(c, value)
+				place = ir.Deref{Ptr: value}
+			}
+			place, effective, err = b.selectionPath(c, place, impl, path)
+			if err != nil {
+				return err
+			}
+		}
+		want := target.Type().(*types.Signature).Recv().Type()
+		if len(path) > 0 || !types.Identical(want, effective) {
+			value, err = b.adaptReceiver(c, place, effective, want)
+			if err != nil {
+				return err
+			}
+		}
+		var dsts []ir.ValueID
+		var vals []ir.Operand
+		for _, rty := range b.fn.Results {
+			dst := b.allocValue(rty)
+			dsts = append(dsts, dst)
+			vals = append(vals, ir.Value{ID: dst})
+		}
+		b.emit(
+			ir.Call{Origin: b.at(c), Callee: ir.Callee{Kind: ir.CalleeFunc, Func: fid}, Args: append([]ir.Operand{value}, args...), Dsts: dsts},
+			ir.Return{Origin: b.at(c), Vals: vals},
+		)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	b.emitIf(c, match, body, nil)
+	return nil
 }
 
 func untypedNil() ir.Const { return ir.Const{Type: -1} }

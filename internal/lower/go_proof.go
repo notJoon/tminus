@@ -8,18 +8,10 @@ import (
 	"go/types"
 	"slices"
 
+	"github.com/notJoon/tminus/internal/callclosure"
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 )
-
-// LowerHarness lowers one Go harness and its dependencies.
-func LowerHarness(pkg *frontend.TypedPackage, decl *ast.FuncDecl) (*ir.Program, error) {
-	f := pkg.Info.Defs[decl.Name].(*types.Func)
-	if err := checkInputs(pkg.Fset, f); err != nil {
-		return nil, err
-	}
-	return lowerRoot(pkg, f, rootHarness)
-}
 
 type intrinsicKind uint8
 
@@ -82,7 +74,7 @@ func (fb *funcBuilder) harnessStatement(stmt ast.Stmt) (intrinsicKind, ast.Expr,
 	if !ok {
 		return intrinsicNone, nil, nil
 	}
-	f, _ := calleeFunc(fb.l.pkg.Info, call.Fun)
+	f, _ := frontend.CalleeFunc(fb.l.pkg.Info, call.Fun)
 	kind := intrinsic(f)
 	if kind == intrinsicNone {
 		return intrinsicNone, nil, nil
@@ -95,16 +87,11 @@ func (fb *funcBuilder) harnessStatement(stmt ast.Stmt) (intrinsicKind, ast.Expr,
 	return kind, call.Args[0], nil
 }
 
-func harnessScalar(t types.Type) bool {
-	b, ok := t.Underlying().(*types.Basic)
-	return ok && b.Info()&(types.IsInteger|types.IsBoolean|types.IsString) != 0
-}
-
 // Passing scalars by value keeps premise calls from mutating caller state.
 // Its body and dependencies must lower without globals or abstract calls.
 func (fb *funcBuilder) premiseCall(call *ast.CallExpr) bool {
 	info := fb.l.pkg.Info
-	switch builtinName(info, call.Fun) {
+	switch frontend.BuiltinName(info, call.Fun) {
 	case "len", "min", "max":
 		return true
 	}
@@ -116,36 +103,26 @@ func (fb *funcBuilder) premiseCall(call *ast.CallExpr) bool {
 		return false
 	}
 	sig := f.Type().(*types.Signature)
-	if recv := sig.Recv(); recv != nil && !harnessScalar(recv.Type()) {
+	if recv := sig.Recv(); recv != nil && !callclosure.IsScalar(recv.Type()) {
 		return false
 	}
 	if sig.Results().Len() != 1 || !types.Identical(sig.Results().At(0).Type().Underlying(), types.Typ[types.Bool]) {
 		return false
 	}
 	for p := range sig.Params().Variables() {
-		if !harnessScalar(p.Type()) {
+		if !callclosure.IsScalar(p.Type()) {
 			return false
 		}
 	}
 	return true
 }
 
-func (fb *funcBuilder) lowerHarness(decl *ast.FuncDecl, spec *ir.Spec) error {
+func (fb *funcBuilder) lowerGoProof(decl *ast.FuncDecl, spec *ir.Spec) error {
 	if len(fb.fn.Results) != 0 {
 		return fmt.Errorf("%s: harness must not return values", fb.l.pos(decl))
 	}
-	for _, field := range decl.Type.Params.List {
-		if len(field.Names) == 0 {
-			return fmt.Errorf("%s: harness inputs must be named parameters", fb.l.pos(field))
-		}
-		for _, name := range field.Names {
-			if name.Name == "_" {
-				return fmt.Errorf("%s: harness input needs a name", fb.l.pos(name))
-			}
-			local := fb.locals[fb.l.pkg.Info.Defs[name].(*types.Var)]
-			value := fb.allocValue(fb.fn.Locals[local].Type)
-			fb.emit(ir.Choose{Origin: fb.at(name), Dst: value, Input: name.Name}, ir.Assign{Origin: fb.at(name), Dst: ir.Local{Local: local}, Src: ir.Value{ID: value}})
-		}
+	if err := fb.lowerProofParams(decl); err != nil {
+		return err
 	}
 	fb.fn.Params = nil
 	fb.harness = true
@@ -176,8 +153,8 @@ func (fb *funcBuilder) lowerHarness(decl *ast.FuncDecl, spec *ir.Spec) error {
 				return fmt.Errorf("%s: Expect requires a constant string", fb.l.pos(arg))
 			}
 			fuelPosition = 1
-			spec.Expect = constant.StringVal(value)
-			if spec.Expect != "sat" && spec.Expect != "unsat" && spec.Expect != "vacuous" {
+			spec.Expect = ir.Expect(constant.StringVal(value))
+			if spec.Expect != ir.ExpectSat && spec.Expect != ir.ExpectUnsat && spec.Expect != ir.ExpectVacuous {
 				return fmt.Errorf("%s: Expect requires \"sat\" or \"unsat\" or \"vacuous\", got %q", fb.l.pos(arg), spec.Expect)
 			}
 		case intrinsicAssume:
@@ -212,6 +189,23 @@ func (fb *funcBuilder) lowerHarness(decl *ast.FuncDecl, spec *ir.Spec) error {
 		return fmt.Errorf("%s: harness requires an Assert", fb.l.pos(decl))
 	}
 	fb.emitDefers(decl.Body)
+	return nil
+}
+
+func (fb *funcBuilder) lowerProofParams(decl *ast.FuncDecl) error {
+	for _, field := range decl.Type.Params.List {
+		if len(field.Names) == 0 {
+			return fmt.Errorf("%s: harness inputs must be named parameters", fb.l.pos(field))
+		}
+		for _, name := range field.Names {
+			if name.Name == "_" {
+				return fmt.Errorf("%s: harness input needs a name", fb.l.pos(name))
+			}
+			local := fb.locals[fb.l.pkg.Info.Defs[name].(*types.Var)]
+			value := fb.allocValue(fb.fn.Locals[local].Type)
+			fb.emit(ir.Choose{Origin: fb.at(name), Dst: value, Input: name.Name}, ir.Assign{Origin: fb.at(name), Dst: ir.Local{Local: local}, Src: ir.Value{ID: value}})
+		}
+	}
 	return nil
 }
 

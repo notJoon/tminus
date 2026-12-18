@@ -66,6 +66,7 @@ pub(crate) struct Frame {
     pub path: TermId,
     pub returned: TermId,
     pub panicked: TermId,
+    pub exhausted: TermId,
     pub broke: TermId,
     pub continued: TermId,
     /// Path condition of pending forward jumps, by LabelId.
@@ -95,6 +96,7 @@ impl Frame {
             path,
             returned: FALSE,
             panicked: FALSE,
+            exhausted: FALSE,
             broke: FALSE,
             continued: FALSE,
             jumped: vec![None; func.labels as usize],
@@ -102,9 +104,10 @@ impl Frame {
         })
     }
 
-    /// Path condition gated by the absence of `return`, `panic`, `break`, `continue`, or pending `jump`s.
+    /// Path condition for executions that can reach the current statement.
     pub fn active(&self, terms: &mut Terms) -> TermId {
         let mut stopped = terms.or(self.returned, self.panicked);
+        stopped = terms.or(stopped, self.exhausted);
         stopped = terms.or(stopped, self.broke);
         stopped = terms.or(stopped, self.continued);
         for &jump in self.jumped.iter().flatten() {
@@ -188,6 +191,7 @@ impl Frame {
             }
         }
         self.panicked = terms.ite(c, yes.panicked, self.panicked);
+        self.exhausted = terms.ite(c, yes.exhausted, self.exhausted);
         self.returned = terms.ite(c, yes.returned, self.returned);
         self.broke = terms.ite(c, yes.broke, self.broke);
         self.continued = terms.ite(c, yes.continued, self.continued);

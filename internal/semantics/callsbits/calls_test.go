@@ -6,16 +6,17 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/notJoon/tminus/internal/frontend"
+	"github.com/notJoon/tminus/internal/ir"
+	"github.com/notJoon/tminus/internal/spec"
 )
 
-func loadClaims(t *testing.T) map[string]frontend.VerificationSpec {
+func loadClaims(t *testing.T) map[string]spec.Case {
 	t.Helper()
-	suite, err := frontend.LoadSuiteSpec("../../../testdata/callsbits/callsbits.spec.json")
+	suite, err := spec.Load("../../../testdata/callsbits/callsbits.spec.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	claims := make(map[string]frontend.VerificationSpec)
+	claims := make(map[string]spec.Case)
 	for _, s := range suite.Specs {
 		claims[s.ID] = s
 	}
@@ -29,7 +30,7 @@ func equality(name, value string) string {
 	return "(= " + name + " " + value + ")"
 }
 
-func checkClaim(t *testing.T, s frontend.VerificationSpec, id, call, inputs, returns, expect string, post ...string) {
+func checkClaim(t *testing.T, s spec.Case, id, call, inputs, returns string, expect ir.Expect, post ...string) {
 	t.Helper()
 	if s.ID != id || len(s.Steps) != 1 {
 		t.Fatalf("%s: expected one call", id)
@@ -93,7 +94,7 @@ func TestNativeClaims(t *testing.T) {
 		{"ConditionalFalse", "ConditionalCallSequence", "b=false", "r", values(ConditionalCallSequence(false)), "0"},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
-			check := func(suffix, expect string, post ...string) {
+			check := func(suffix string, expect ir.Expect, post ...string) {
 				t.Helper()
 				id := tc.id + suffix
 				checkClaim(t, claims[id], id, tc.call, tc.inputs, tc.returns, expect, post...)

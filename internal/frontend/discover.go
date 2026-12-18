@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -34,9 +35,11 @@ func DiscoverProofs(pattern string) ([]string, error) {
 			if !recursive || name == "vendor" || name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
 				return filepath.SkipDir
 			}
-			if _, err := os.Stat(filepath.Join(path, "go.mod")); err == nil {
+			_, err := os.Stat(filepath.Join(path, "go.mod"))
+			if err == nil {
 				return filepath.SkipDir
-			} else if !os.IsNotExist(err) {
+			}
+			if !os.IsNotExist(err) {
 				return err
 			}
 			return nil
@@ -51,19 +54,19 @@ func DiscoverProofs(pattern string) ([]string, error) {
 		dir := filepath.Dir(path)
 		if isHarnessFile(name) && !checked[dir] {
 			checked[dir] = true
-			files, err := listPackageFiles(dir)
-			if err != nil {
+			if hasActiveHarness(dir) {
 				paths = append(paths, dir)
-				return nil
-			}
-			for _, name := range files.TestGoFiles {
-				if isHarnessFile(name) {
-					paths = append(paths, dir)
-					break
-				}
 			}
 		}
 		return nil
 	})
 	return paths, err
+}
+
+func hasActiveHarness(dir string) bool {
+	files, err := listPackageFiles(dir)
+	if err != nil {
+		return true
+	}
+	return slices.ContainsFunc(files.TestGoFiles, isHarnessFile)
 }

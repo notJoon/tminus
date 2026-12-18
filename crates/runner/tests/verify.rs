@@ -883,7 +883,7 @@ fn go_harness_verdicts_and_witnesses() {
     };
     let quotient = run(&[
         "testdata/quotient",
-        "internal/frontend",
+        "internal/spec",
         "testdata/quotient/...",
     ]);
     assert!(quotient.status.success());
@@ -910,7 +910,7 @@ fn go_harness_verdicts_and_witnesses() {
         ),
         ("internal/ircheck", "VerifyGenericRange"),
         ("internal/ircheck", "VerifyImportedExpect"),
-        ("internal/frontend", "VerifyCasesPresentTransition"),
+        ("internal/spec", "VerifyCasesPresentTransition"),
     ] {
         let check = run(&[package, "--only", spec]);
         assert!(
@@ -1128,6 +1128,97 @@ fn go_harness_concrete_playback_reproduces_sat_witnesses() {
     );
     assert!(row("VerifyQuotient").get("playback").is_none());
     fs::remove_file(report).unwrap();
+}
+
+#[test]
+fn loop_exhaustion_stops_only_the_truncated_paths() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = root.join(format!("target/loop-fuel-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("count.go"),
+        r#"package count
+func count(stop bool) int {
+    n := 0
+    for i := 0; i < 2; i++ {
+        for j := 0; j < 2; j++ {
+            if stop { break }
+            n++
+            continue
+        }
+        if stop { goto done }
+        panic(n)
+    }
+done:
+    return n
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("count_tminus_test.go"),
+        r#"package count
+import "github.com/notJoon/tminus/tm"
+func VerifyExhausted() {
+    tm.Expect("sat")
+    n := 0
+    for i := 0; i <= 34; i++ { n++ }
+    tm.Assert(n == 35)
+}
+func VerifyWithinFuel() {
+    tm.Expect("sat")
+    tm.LoopFuel(2)
+    n := 0
+    for i := 0; i < 2; i++ { n++ }
+    tm.Assert(n == 1)
+}
+func VerifyCaller(stop bool) {
+    tm.Expect("sat")
+    tm.LoopFuel(1)
+    n := count(stop)
+    tm.Assert(stop && n == 0)
+}
+func VerifyBreak() {
+    tm.Expect("sat")
+    tm.LoopFuel(1)
+    n := count(true)
+    tm.Assert(n != 0)
+}
+"#,
+    )
+    .unwrap();
+    let report = dir.join("report.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_tminus"))
+        .current_dir(&root)
+        .arg("test")
+        .arg(&dir)
+        .arg("--json")
+        .arg(&report)
+        .output()
+        .unwrap();
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    for (id, expected) in [
+        ("VerifyExhausted", vec!["loop_exhaustion"]),
+        ("VerifyWithinFuel", vec!["postcondition"]),
+        ("VerifyCaller", vec!["loop_exhaustion"]),
+        ("VerifyBreak", vec!["postcondition"]),
+    ] {
+        let row = rows.iter().find(|r| r["id"] == id).unwrap();
+        let failed: Vec<_> = row["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|ob| ob["model"].is_object())
+            .map(|ob| ob["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(failed, expected, "{id}");
+    }
 }
 
 #[test]

@@ -4,8 +4,9 @@ import (
 	"go/types"
 	"math/bits"
 
-	"github.com/notJoon/tminus/internal/frontend"
+	"github.com/notJoon/tminus/internal/callclosure"
 	"github.com/notJoon/tminus/internal/ir"
+	"github.com/notJoon/tminus/internal/spec"
 	"github.com/notJoon/tminus/tm"
 )
 
@@ -60,21 +61,21 @@ func VerifyIsUntypedNilSentinelSat(ty ir.TypeID) {
 	tm.Assert(!got)
 }
 
-// Verifies lowerer.isHarnessRoot checks both rootMode == rootHarness and pointer identity f == l.sel.root.
-func VerifyIsHarnessRootModeAndPointer(mode rootMode) {
+// Verifies lowerer.isGoProofRoot checks both RootMode == ModeGoProof and pointer identity f == l.sel.Root.
+func VerifyIsHarnessRootModeAndPointer(mode FuncMode) {
 	root := &types.Func{}
 	other := &types.Func{}
-	l := lowerer{sel: Selection{root: root, rootMode: mode}}
-	tm.Assert(l.isHarnessRoot(root) == (mode == rootHarness))
-	tm.Assert(!l.isHarnessRoot(other))
-	tm.Assert(!l.isHarnessRoot(nil))
+	l := lowerer{sel: callclosure.WithRoot(root, mode)}
+	tm.Assert(l.isGoProofRoot(root) == (mode == ModeGoProof))
+	tm.Assert(!l.isGoProofRoot(other))
+	tm.Assert(!l.isGoProofRoot(nil))
 }
 
-// Counterexample + playback: when l.sel.root is nil and mode == rootHarness (1), isHarnessRoot(nil) is true.
-func VerifyIsHarnessRootZeroReceiverNilMatchSat(mode rootMode) {
+// Counterexample + playback: when l.sel.Root is nil and mode == ModeGoProof (1), isGoProofRoot(nil) is true.
+func VerifyIsHarnessRootZeroReceiverNilMatchSat(mode FuncMode) {
 	tm.Expect("sat")
-	l := lowerer{sel: Selection{rootMode: mode}}
-	matched := l.isHarnessRoot(nil)
+	l := lowerer{sel: callclosure.WithRoot(nil, mode)}
+	matched := l.isGoProofRoot(nil)
 	tm.Assert(!matched)
 }
 
@@ -93,7 +94,7 @@ func VerifyIRBuilderOriginSequence(start ir.StmtID, line, col int) {
 // Verifies specBuilder.specOrigin increments embedded StmtIDs and allocates distinct SpecPath metadata.
 func VerifySpecBuilderOriginAllocations(specID, fieldA, fieldB string, start ir.StmtID) {
 	tm.Assume(boundedStmtID(start))
-	vs := frontend.VerificationSpec{ID: specID}
+	vs := spec.Case{ID: specID}
 	sb := specBuilder{
 		irBuilder: irBuilder{nextStmt: start},
 		spec:      &vs,
@@ -186,4 +187,23 @@ func VerifyBreakTargetClassification(label ir.LabelID) {
 	tm.Assert(none.kind == breakNone && none.label == 0)
 	tm.Assert(loop.kind == breakLoop && loop.kind != breakLabel)
 	tm.Assert(labeled.kind == breakLabel && labeled.label == label)
+}
+
+// Verifies intrinsicKind.String is nonempty exactly for the four tm intrinsics and is injective.
+func VerifyIntrinsicKindString(k, j intrinsicKind) {
+	name := k.String()
+	tm.Assert((name != "") == (k >= intrinsicAssume && k <= intrinsicLoopFuel))
+	tm.Assert(name == "" || k == j || name != j.String())
+}
+
+// Verifies irBuilder.origin and specBuilder.specOrigin share one counter, so interleaved
+// source and spec origins never reuse a StmtID.
+func VerifyInterleavedOriginsUnique(specID, field string, start ir.StmtID, line int) {
+	tm.Assume(boundedStmtID(start))
+	sb := specBuilder{irBuilder: irBuilder{nextStmt: start}, spec: &spec.Case{ID: specID}}
+	a := sb.origin(&ir.Span{Line: line})
+	b := sb.specOrigin(field)
+	c := sb.origin(nil)
+	tm.Assert(a.Stmt == start && b.Stmt == start+1 && c.Stmt == start+2)
+	tm.Assert(a.Spec == nil && c.Spec == nil && b.Spec != nil && b.Spec.Field == field)
 }

@@ -10,61 +10,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/notJoon/tminus/internal/callclosure"
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
+	"github.com/notJoon/tminus/internal/spec"
 )
-
-func (s *selector) selectPredicates(spec *frontend.VerificationSpec) (specSelection, error) {
-	selected := specSelection{
-		paths:       map[string]resolvedPath{},
-		symbols:     map[string]bool{},
-		postSymbols: map[string]bool{},
-		contracts:   map[*types.Func][]*frontend.Predicate{},
-	}
-	parse := func(texts []string, refs map[string]bool) ([]*frontend.Predicate, error) {
-		var out []*frontend.Predicate
-		for _, text := range texts {
-			pred, err := spec.Predicate(text)
-			if err != nil {
-				return nil, fmt.Errorf("spec %s: %w", spec.ID, err)
-			}
-			maps.Copy(refs, pred.Symbols)
-			out = append(out, pred)
-		}
-		return out, nil
-	}
-	var err error
-	selected.pre, err = parse(spec.Preconditions, selected.symbols)
-	if err != nil {
-		return specSelection{}, err
-	}
-	posts := spec.Postconditions
-	if spec.Outcome == "panics" {
-		posts = append(slices.Clip(posts), "post_panicked")
-	}
-	selected.post, err = parse(posts, selected.postSymbols)
-	if err != nil {
-		return specSelection{}, err
-	}
-	maps.Copy(selected.symbols, selected.postSymbols)
-	selected.reserved = selected.symbols
-	if len(spec.Contracts) == 0 {
-		return selected, nil
-	}
-	selected.reserved = maps.Clone(selected.symbols)
-	for _, name := range slices.Sorted(maps.Keys(spec.Contracts)) {
-		f := s.resolveContract(name)
-		if f == nil {
-			return specSelection{}, fmt.Errorf("spec %s: unknown contract function %q", spec.ID, name)
-		}
-		s.contracts[name] = f
-		selected.contracts[f], err = parse(spec.Contracts[name], selected.reserved)
-		if err != nil {
-			return specSelection{}, err
-		}
-	}
-	return selected, nil
-}
 
 type declSlot struct {
 	local ir.LocalID
@@ -73,8 +23,8 @@ type declSlot struct {
 
 type specBuilder struct {
 	irBuilder
-	specSelection
-	spec    *frontend.VerificationSpec
+	callclosure.SpecSelection
+	spec    *spec.Case
 	decls   map[string]declSlot
 	returns map[string]bool
 	binds   []ir.Bind
@@ -88,30 +38,30 @@ func (sb *specBuilder) specOrigin(field string) ir.Origin {
 
 const defaultLoopFuel = 34
 
-// harnessSpec expects a proof with safety checks for a Go or generated harness.
+// harnessSpec expects a proof with safety checks for a Go proof or generated scan entry.
 func harnessSpec(id string, harness ir.FuncID) ir.Spec {
-	return ir.Spec{ID: id, Harness: harness, Expect: "unsat", CheckSafety: true, LoopFuel: defaultLoopFuel}
+	return ir.Spec{ID: id, Harness: harness, Expect: ir.ExpectUnsat, CheckSafety: true, LoopFuel: defaultLoopFuel}
 }
 
-func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string, selected specSelection) error {
-	if len(spec.Postconditions) == 0 && spec.Outcome != "panics" {
-		return fmt.Errorf("spec %s: postconditions must not be empty", spec.ID)
+func (l *lowerer) lowerSpec(c *spec.Case, suiteDefs []string, selected callclosure.SpecSelection) error {
+	if len(c.Postconditions) == 0 && c.Outcome != spec.OutcomePanics {
+		return fmt.Errorf("spec %s: postconditions must not be empty", c.ID)
 	}
 
-	checkSafety := spec.CheckSafety == nil || *spec.CheckSafety
-	loopFuel := spec.MaxLoopUnroll
+	checkSafety := c.CheckSafety == nil || *c.CheckSafety
+	loopFuel := c.MaxLoopUnroll
 	if loopFuel < 0 {
-		return fmt.Errorf("spec %s: negative max_loop_unroll %d", spec.ID, loopFuel)
+		return fmt.Errorf("spec %s: negative max_loop_unroll %d", c.ID, loopFuel)
 	}
 	if loopFuel == 0 {
-		loopFuel = defaultLoopFuel // must match the max_loop_unroll default in frontend.VerificationSpec
+		loopFuel = defaultLoopFuel // must match the max_loop_unroll default in spec.Case
 	}
 
 	sb := &specBuilder{
-		irBuilder:     l.newIRBuilder(spec.ID, nil),
-		specSelection: selected,
-		spec:          spec,
-		decls:         make(map[string]declSlot, len(spec.Decls)),
+		irBuilder:     l.newIRBuilder(c.ID, nil),
+		SpecSelection: selected,
+		spec:          c,
+		decls:         make(map[string]declSlot, len(c.Decls)),
 		returns:       make(map[string]bool),
 		binds:         []ir.Bind{}, // serialize as [] rather than null
 	}
@@ -119,14 +69,14 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 	if err := sb.initDecls(); err != nil {
 		return err
 	}
-	sb.lowerConds("preconditions", selected.pre, slices.Clip(sb.binds),
+	sb.lowerConds("preconditions", selected.Pre, slices.Clip(sb.binds),
 		func(o ir.Origin, c ir.Operand) ir.Stmt { return ir.Assume{Origin: o, Cond: c} })
 
-	for i := range spec.Steps {
-		if err := sb.lowerStep(i, &spec.Steps[i]); err != nil {
+	for i := range c.Steps {
+		if err := sb.lowerStep(i, &c.Steps[i]); err != nil {
 			return err
 		}
-		if label := spec.Steps[i].Snapshot; label != "" {
+		if label := c.Steps[i].Snapshot; label != "" {
 			if err := sb.snapshot(label); err != nil {
 				return err
 			}
@@ -136,7 +86,7 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 		return err
 	}
 
-	if selected.postSymbols["post_panicked"] {
+	if selected.PostSymbols["post_panicked"] {
 		ty := l.types.boolType()
 		dst := sb.allocValue(ty)
 		sb.emit(ir.Eval{Origin: sb.specOrigin("outcome"), Op: ir.OpPanicked, Dst: dst, Type: ty, Args: []ir.Operand{}})
@@ -145,29 +95,40 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 	names := make(map[string]bool, len(sb.binds))
 	for _, b := range sb.binds {
 		if names[b.Name] {
-			return fmt.Errorf("spec %s: duplicate snapshot symbol %q", spec.ID, b.Name)
+			return fmt.Errorf("spec %s: duplicate snapshot symbol %q", c.ID, b.Name)
 		}
 		names[b.Name] = true
 	}
-	sb.lowerConds("postconditions", selected.post, sb.binds,
+	sb.lowerConds("postconditions", selected.Post, sb.binds,
 		func(o ir.Origin, c ir.Operand) ir.Stmt { return ir.Assert{Origin: o, Cond: c} })
 
 	harnessID := ir.FuncID(len(l.prog.Funcs))
 	l.prog.Funcs = append(l.prog.Funcs, sb.fn)
+	l.prog.Specs = append(l.prog.Specs, l.buildIRSpec(c, suiteDefs, selected, harnessID, checkSafety, loopFuel))
+	return nil
+}
 
+func (l *lowerer) buildIRSpec(
+	c *spec.Case,
+	suiteDefs []string,
+	selected callclosure.SpecSelection,
+	harnessID ir.FuncID,
+	checkSafety bool,
+	loopFuel int,
+) ir.Spec {
 	var defs []ir.RawDef
 	for i, text := range suiteDefs {
-		defs = append(defs, ir.RawDef{Text: text, Spec: ir.SpecPath{Spec: spec.ID, Field: fmt.Sprintf("suite.smt_defs[%d]", i)}})
+		defs = append(defs, ir.RawDef{Text: text, Spec: ir.SpecPath{Spec: c.ID, Field: fmt.Sprintf("suite.smt_defs[%d]", i)}})
 	}
-	for i, text := range spec.SMTDefs {
-		defs = append(defs, ir.RawDef{Text: text, Spec: ir.SpecPath{Spec: spec.ID, Field: fmt.Sprintf("smt_defs[%d]", i)}})
+	for i, text := range c.SMTDefs {
+		defs = append(defs, ir.RawDef{Text: text, Spec: ir.SpecPath{Spec: c.ID, Field: fmt.Sprintf("smt_defs[%d]", i)}})
 	}
-	contracts := make(map[ir.ContractID][]ir.Predicate, len(selected.contracts))
-	for f, predicates := range selected.contracts {
-		id := *l.sel.contractIDs[f]
+	contracts := make(map[ir.ContractID][]ir.Predicate, len(selected.Contracts))
+	for f, predicates := range selected.Contracts {
+		id := *l.sel.ContractID(f)
 		contracts[id] = make([]ir.Predicate, len(predicates))
 		for i, p := range predicates {
-			text, lits := rewriteLiterals(p, sb.reserved)
+			text, lits := rewriteLiterals(p, selected.Reserved)
 			contracts[id][i] = ir.Predicate{
 				Text:     text,
 				Symbols:  slices.Sorted(maps.Keys(p.Symbols)),
@@ -175,22 +136,21 @@ func (l *lowerer) lowerSpec(spec *frontend.VerificationSpec, suiteDefs []string,
 			}
 		}
 	}
-	l.prog.Specs = append(l.prog.Specs, ir.Spec{
-		OpaqueFunction: spec.OpaqueFunction,
-		Opaque:         spec.Opaque,
+	return ir.Spec{
+		OpaqueFunction: c.OpaqueFunction,
+		Opaque:         c.Opaque,
 		Contracts:      contracts,
-		RecursionDepth: spec.RecursionDepth,
-		AllowPanic:     spec.Outcome == "panics" || spec.Outcome == "any",
+		RecursionDepth: c.RecursionDepth,
+		AllowPanic:     c.Outcome == spec.OutcomePanics || c.Outcome == spec.OutcomeAny,
 		SMTDefs:        defs,
-		ID:             spec.ID,
-		Description:    spec.Description,
+		ID:             c.ID,
+		Description:    c.Description,
 		Harness:        harnessID,
-		Expect:         spec.Expect,
+		Expect:         c.Expect,
 		CheckSafety:    checkSafety,
-		SkipInit:       spec.SkipInit,
+		SkipInit:       c.SkipInit,
 		LoopFuel:       loopFuel,
-	})
-	return nil
+	}
 }
 
 func (sb *specBuilder) initDecl(field, name string, tyID ir.TypeID) ir.Value {
@@ -216,10 +176,7 @@ func (sb *specBuilder) initDecl(field, name string, tyID ir.TypeID) ir.Value {
 	return value
 }
 
-func (sb *specBuilder) lowerStep(i int, step *frontend.CallStep) error {
-	if err := validateSupportedStep(sb.spec.ID, i, step); err != nil {
-		return err
-	}
+func (sb *specBuilder) lowerStep(i int, step *spec.Step) error {
 	if step.SetField != "" {
 		field := fmt.Sprintf("steps[%d].set_field", i)
 		p, err := sb.fieldPath(field, step.SetField, true)
@@ -233,7 +190,7 @@ func (sb *specBuilder) lowerStep(i int, step *frontend.CallStep) error {
 		sb.emit(ir.Assign{Origin: sb.specOrigin(field), Dst: p.place, Src: v})
 		return nil
 	}
-	calleeID, ok := sb.l.funcIDs[sb.stepCallees[i]]
+	calleeID, ok := sb.l.funcIDs[sb.StepCallees[i]]
 	if !ok {
 		return fmt.Errorf("spec %s steps[%d]: unknown function %q", sb.spec.ID, i, step.Call)
 	}
@@ -394,7 +351,7 @@ func (sb *specBuilder) initDecls() error {
 		if d.Name == "_" {
 			return fmt.Errorf("spec %s decls[%d].name: '_' is not a valid decl name", sb.spec.ID, i)
 		}
-		ty, err := sb.l.types.lower(sb.declTypes[i])
+		ty, err := sb.l.types.lower(sb.DeclTypes[i])
 		if err != nil {
 			return fmt.Errorf("spec %s decls[%d]: %w", sb.spec.ID, i, err)
 		}
@@ -414,7 +371,7 @@ func (sb *specBuilder) snapshot(label string) error {
 		field := fmt.Sprintf("decls[%d]", i)
 		name := label + "_" + d.Name
 		slot := sb.decls[d.Name]
-		if _, ptr := sb.l.types.pointerElem(slot.ty); label == "post" && !ptr && (sb.returns[d.Name] || !sb.postSymbols[name]) {
+		if _, ptr := sb.l.types.pointerElem(slot.ty); label == "post" && !ptr && (sb.returns[d.Name] || !sb.PostSymbols[name]) {
 			continue
 		}
 		val := sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local})
@@ -423,7 +380,7 @@ func (sb *specBuilder) snapshot(label string) error {
 	return sb.bindObserved(label)
 }
 
-func rewriteLiterals(p *frontend.Predicate, reserved map[string]bool) (string, []ir.LiteralBind) {
+func rewriteLiterals(p *spec.Predicate, reserved map[string]bool) (string, []ir.LiteralBind) {
 	if len(p.Literals) == 0 {
 		return p.Text, nil
 	}
@@ -449,7 +406,7 @@ func rewriteLiterals(p *frontend.Predicate, reserved map[string]bool) (string, [
 	return text.String(), lits
 }
 
-func (sb *specBuilder) lowerConds(kind string, conds []*frontend.Predicate, binds []ir.Bind, wrap func(ir.Origin, ir.Operand) ir.Stmt) {
+func (sb *specBuilder) lowerConds(kind string, conds []*spec.Predicate, binds []ir.Bind, wrap func(ir.Origin, ir.Operand) ir.Stmt) {
 	boolTy := sb.l.types.boolType()
 	for j, p := range conds {
 		field := fmt.Sprintf("%s[%d]", kind, j)
@@ -458,7 +415,7 @@ func (sb *specBuilder) lowerConds(kind string, conds []*frontend.Predicate, bind
 		for i := range local {
 			local[i].Referenced = p.Symbols[local[i].Name]
 		}
-		text, lits := rewriteLiterals(p, sb.reserved)
+		text, lits := rewriteLiterals(p, sb.Reserved)
 		for _, lit := range lits {
 			val := ir.Const{Type: sb.l.types.stringType(), StringHex: lit.StringHex}
 			local = append(local, ir.Bind{Name: lit.Name, Role: ir.BindLiteral, Referenced: true, Val: val})
@@ -468,7 +425,7 @@ func (sb *specBuilder) lowerConds(kind string, conds []*frontend.Predicate, bind
 }
 
 func (sb *specBuilder) bindValue(role ir.BindRole, field, name string, ty ir.TypeID, v ir.Value) {
-	if _, aggregate := sb.l.types.base(ty).(ir.StructType); aggregate && !sb.symbols[name] {
+	if _, aggregate := sb.l.types.base(ty).(ir.StructType); aggregate && !sb.Symbols[name] {
 		return
 	}
 	elem, ok := sb.l.types.pointerElem(ty)
@@ -481,7 +438,7 @@ func (sb *specBuilder) bindValue(role ir.BindRole, field, name string, ty ir.Typ
 		sb.binds = append(sb.binds, ir.Bind{Role: role, Name: name, Val: v})
 		return
 	}
-	if sb.symbols[name] {
+	if sb.Symbols[name] {
 		sb.binds = append(sb.binds, ir.Bind{Role: role, Name: name, Val: v})
 	}
 	elems := sb.loadAt(sb.specOrigin(field), elem, ir.Deref{Ptr: v})
@@ -492,17 +449,48 @@ func (sb *specBuilder) bindValue(role ir.BindRole, field, name string, ty ir.Typ
 	)
 }
 
-func validateSupportedStep(specID string, idx int, st *frontend.CallStep) error {
-	switch {
-	case st.SetField != "" && st.FieldValue == "":
-		return fmt.Errorf("spec %s steps[%d]: set_field requires field_value", specID, idx)
-	case st.FieldValue != "" && st.SetField == "":
-		return fmt.Errorf("spec %s steps[%d]: field_value requires set_field", specID, idx)
-	case st.SetField != "" && (st.Call != "" || st.Receiver != "" || len(st.Args)+len(st.Returns) > 0):
-		return fmt.Errorf("spec %s steps[%d]: set_field cannot include call operands", specID, idx)
-	case st.Call == "" && st.SetField == "":
-		return fmt.Errorf("spec %s steps[%d]: missing call target", specID, idx)
-	default:
-		return nil
+type specPlace struct {
+	place ir.Place
+	ty    ir.TypeID
+	name  string
+}
+
+func (sb *specBuilder) fieldPath(field, path string, writing bool) (specPlace, error) {
+	resolved := sb.Paths[path]
+	slot := sb.decls[resolved.Root]
+	p := specPlace{ir.Local{Local: slot.local}, slot.ty, resolved.Root}
+	t := resolved.RootType
+	for _, step := range resolved.Steps {
+		if ptr, ok := t.Underlying().(*types.Pointer); ok {
+			v := sb.loadAt(sb.specOrigin(field), p.ty, p.place)
+			if writing {
+				sb.trapAt(sb.specOrigin(field), ir.TrapNilDeref, ir.OpEq, v, ir.Const{Type: p.ty})
+			}
+			p.place = ir.Deref{Ptr: v}
+			t = ptr.Elem()
+		}
+		var err error
+		p, t, err = sb.advanceFieldPath(p, t, step)
+		if err != nil {
+			return p, err
+		}
+		p.ty, err = sb.l.types.lower(t)
+		if err != nil {
+			return p, err
+		}
 	}
+	return p, nil
+}
+
+func (sb *specBuilder) advanceFieldPath(p specPlace, t types.Type, step callclosure.PathStep) (specPlace, types.Type, error) {
+	if !step.Field {
+		p.place = ir.Index{Base: p.place, Index: ir.Const{Type: sb.l.types.int64Type(), Int: big.NewInt(step.Index)}}
+		p.name += fmt.Sprintf(".%d", step.Index)
+		return p, t.Underlying().(*types.Array).Elem(), nil
+	}
+	i := int(step.Index)
+	p.name += "." + frontend.FieldStruct(t).Field(i).Name()
+	var err error
+	p.place, t, err = sb.selectionPath(nil, p.place, t, []int{i})
+	return p, t, err
 }

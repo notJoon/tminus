@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"slices"
 
+	"github.com/notJoon/tminus/internal/callclosure"
 	"github.com/notJoon/tminus/internal/ir"
 )
 
@@ -99,7 +100,7 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 			}
 			return fb.shortCircuit(e, lhs, e.Op == token.LOR, func() (ir.Operand, error) { return fb.evalExpr(e.Y) })
 		}
-		op := binaryOps[e.Op]
+		op := callclosure.BinaryOp(e.Op)
 		if op == "" {
 			return nil, fmt.Errorf("%s: unsupported binary operator %s", fb.l.pos(e), e.Op)
 		}
@@ -223,17 +224,24 @@ func (fb *funcBuilder) lowerMake(c *ast.CallExpr) ([]ir.Operand, error) {
 	}
 	idxTy := fb.l.types.int64Type()
 	if lenConst && capConst {
-		ptrTy, arrTy, err := fb.l.types.backingArray(goTy, capacity)
-		if err != nil {
-			return nil, err
-		}
-		arrPtr := fb.allocValue(ptrTy)
-		fb.emit(ir.New{Origin: fb.at(c), Dst: arrPtr, Type: arrTy})
-		lo := ir.Const{Type: idxTy, Int: big.NewInt(0)}
-		hi := ir.Const{Type: idxTy, Int: big.NewInt(length)}
-		return []ir.Operand{fb.emitEval(c, ir.OpSlice, sliceTy, ir.Value{ID: arrPtr}, lo, hi)}, nil
+		return fb.lowerConstMake(c, goTy, sliceTy, idxTy, length, capacity)
 	}
-	// Dynamic length/capacity make([]T, len [, cap]): emit builtin "make".
+	return fb.lowerDynamicMake(c, sliceTy, idxTy)
+}
+
+func (fb *funcBuilder) lowerConstMake(c *ast.CallExpr, goTy types.Type, sliceTy, idxTy ir.TypeID, length, capacity int64) ([]ir.Operand, error) {
+	ptrTy, arrTy, err := fb.l.types.backingArray(goTy, capacity)
+	if err != nil {
+		return nil, err
+	}
+	arrPtr := fb.allocValue(ptrTy)
+	fb.emit(ir.New{Origin: fb.at(c), Dst: arrPtr, Type: arrTy})
+	lo := ir.Const{Type: idxTy, Int: big.NewInt(0)}
+	hi := ir.Const{Type: idxTy, Int: big.NewInt(length)}
+	return []ir.Operand{fb.emitEval(c, ir.OpSlice, sliceTy, ir.Value{ID: arrPtr}, lo, hi)}, nil
+}
+
+func (fb *funcBuilder) lowerDynamicMake(c *ast.CallExpr, sliceTy, idxTy ir.TypeID) ([]ir.Operand, error) {
 	makeArgs, err := fb.orderedOperands(c.Args[1:])
 	if err != nil {
 		return nil, err
@@ -348,6 +356,73 @@ func (fb *funcBuilder) exprList(es []ast.Expr) ([]ir.Operand, error) {
 	return fb.orderedOperands(es)
 }
 
+// Each independent scalar read can observe any boundary between sibling calls.
+func (fb *funcBuilder) orderedOperands(es []ast.Expr) ([]ir.Operand, error) {
+	vals := make([]ir.Operand, len(es))
+	var calls []int
+	slots := make(map[int]ir.Local)
+	if len(es) > 1 {
+		calls = make([]int, len(es))
+		reads := make([]bool, len(es))
+		total := 0
+		for i, e := range es {
+			fx := fb.order.Effects(e)
+			calls[i], reads[i] = fx.Calls, fx.Read
+			total += fx.Calls
+		}
+		for i, e := range es {
+			if !reads[i] || total == calls[i] {
+				continue
+			}
+			if !fb.order.RepeatableRead(e) {
+				return nil, fmt.Errorf("%s: unsupported evaluation order across calls", fb.l.pos(e))
+			}
+			if slices.ContainsFunc(calls, func(n int) bool { return n > 1 }) {
+				return nil, fmt.Errorf("%s: unsupported evaluation order across nested calls", fb.l.pos(e))
+			}
+			v, err := fb.evalExpr(e)
+			if err != nil {
+				return nil, err
+			}
+			slot := fb.tempLocal(fb.operandType(v))
+			slots[i] = slot
+			fb.emit(ir.Assign{Origin: fb.at(e), Dst: slot, Src: v})
+		}
+	}
+	for i, e := range es {
+		if _, ok := slots[i]; ok {
+			continue
+		}
+		v, err := fb.evalExpr(e)
+		if err != nil {
+			return nil, err
+		}
+		vals[i] = v
+		if len(slots) == 0 || calls[i] == 0 {
+			continue
+		}
+		for j, read := range es {
+			slot, ok := slots[j]
+			if !ok {
+				continue
+			}
+			v, err := fb.evalExpr(read)
+			if err != nil {
+				return nil, err
+			}
+			dst := fb.allocValue(fb.l.types.boolType())
+			fb.emit(ir.Choose{Origin: fb.at(read), Dst: dst})
+			fb.emitIf(read, ir.Value{ID: dst}, ir.Block{ir.Assign{Origin: fb.at(read), Dst: slot, Src: v}}, nil)
+		}
+	}
+	for i, e := range es {
+		if slot, ok := slots[i]; ok {
+			vals[i] = fb.load(e, fb.fn.Locals[slot.Local].Type, slot)
+		}
+	}
+	return vals, nil
+}
+
 // Go converts an untyped constant shift count to uint.
 func (fb *funcBuilder) untypedShiftCount(op ir.Op, e ast.Expr) (ir.Operand, bool) {
 	if (op != ir.OpShl && op != ir.OpShr) || e == nil {
@@ -368,7 +443,7 @@ func (fb *funcBuilder) untypedShiftCount(op ir.Op, e ast.Expr) (ir.Operand, bool
 func (fb *funcBuilder) binary(e ast.Node, op ir.Op, tyID ir.TypeID, lhs, rhs ir.Operand) ir.Operand {
 	if op == ir.OpShl || op == ir.OpShr {
 		ty := fb.operandType(rhs)
-		if _, constant := rhs.(ir.Const); !constant && fb.l.types.base(ty).(ir.IntType).Signed {
+		if _, isConst := rhs.(ir.Const); !isConst && fb.l.types.base(ty).(ir.IntType).Signed {
 			fb.trap(e, ir.TrapNegativeShift, ir.OpLt, rhs, ir.Const{Type: ty, Int: big.NewInt(0)})
 		}
 	}
@@ -472,47 +547,53 @@ func (fb *funcBuilder) arraySlice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, e
 	}
 	base := fb.l.pkg.Info.TypeOf(e.X)
 	if _, isSlice := base.Underlying().(*types.Slice); isSlice {
-		exprs := []ast.Expr{e.X}
-		if e.Low != nil {
-			exprs = append(exprs, e.Low)
-		}
-		if e.High != nil {
-			exprs = append(exprs, e.High)
-		}
-		args, err := fb.orderedOperands(exprs)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := fb.requireSlice(e.X, args[0]); err != nil {
-			return nil, err
-		}
-		idxTy := fb.l.types.int64Type()
-		boolTy := fb.l.types.boolType()
-		for i := 1; i < len(args); i++ {
-			if fb.operandType(args[i]) != idxTy {
-				args[i] = fb.emitEval(exprs[i], ir.OpConvert, idxTy, args[i])
-			}
-		}
-		sl := args[0]
-		zero := ir.Const{Type: idxTy, Int: big.NewInt(0)}
-		var lo ir.Operand = zero
-		if e.Low != nil {
-			lo = args[1]
-		}
-		var hi ir.Operand
-		if e.High == nil {
-			hi = fb.emitEval(e, ir.OpLen, idxTy, sl)
-		} else {
-			hi = args[len(args)-1]
-		}
-		fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: fb.emitEval(e, ir.OpLt, boolTy, lo, zero)})
-		fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: fb.emitEval(e, ir.OpLt, boolTy, hi, lo)})
-		if e.High != nil {
-			capacity := fb.emitEval(e, ir.OpCap, idxTy, sl)
-			fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: fb.emitEval(e, ir.OpGt, boolTy, hi, capacity)})
-		}
-		return fb.emitEval(e, ir.OpSlice, ty, sl, lo, hi), nil
+		return fb.reslice(e, ty)
 	}
+	return fb.sliceArray(e, base, ty)
+}
+
+func (fb *funcBuilder) reslice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, error) {
+	exprs := []ast.Expr{e.X}
+	if e.Low != nil {
+		exprs = append(exprs, e.Low)
+	}
+	if e.High != nil {
+		exprs = append(exprs, e.High)
+	}
+	args, err := fb.orderedOperands(exprs)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := fb.requireSlice(e.X, args[0]); err != nil {
+		return nil, err
+	}
+	idxTy := fb.l.types.int64Type()
+	boolTy := fb.l.types.boolType()
+	for i := 1; i < len(args); i++ {
+		if fb.operandType(args[i]) != idxTy {
+			args[i] = fb.emitEval(exprs[i], ir.OpConvert, idxTy, args[i])
+		}
+	}
+	sl := args[0]
+	zero := ir.Const{Type: idxTy, Int: big.NewInt(0)}
+	var lo ir.Operand = zero
+	if e.Low != nil {
+		lo = args[1]
+	}
+	hi := args[len(args)-1]
+	if e.High == nil {
+		hi = fb.emitEval(e, ir.OpLen, idxTy, sl)
+	}
+	fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: fb.emitEval(e, ir.OpLt, boolTy, lo, zero)})
+	fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: fb.emitEval(e, ir.OpLt, boolTy, hi, lo)})
+	if e.High != nil {
+		capacity := fb.emitEval(e, ir.OpCap, idxTy, sl)
+		fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: fb.emitEval(e, ir.OpGt, boolTy, hi, capacity)})
+	}
+	return fb.emitEval(e, ir.OpSlice, ty, sl, lo, hi), nil
+}
+
+func (fb *funcBuilder) sliceArray(e *ast.SliceExpr, base types.Type, ty ir.TypeID) (ir.Operand, error) {
 	ptr, indirect := base.Underlying().(*types.Pointer)
 	if indirect {
 		base = ptr.Elem()
@@ -523,27 +604,20 @@ func (fb *funcBuilder) arraySlice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, e
 	}
 	bounds := [2]constant.Value{constant.MakeInt64(0), constant.MakeInt64(array.Len())}
 	for i, expr := range []ast.Expr{e.Low, e.High} {
-		if expr != nil {
-			v := fb.l.pkg.Info.Types[expr].Value
-			if v == nil {
-				return nil, fmt.Errorf("%s: nonconstant slice bound", fb.l.pos(expr))
-			}
-			bounds[i] = v
+		if expr == nil {
+			continue
 		}
+		v := fb.l.pkg.Info.Types[expr].Value
+		if v == nil {
+			return nil, fmt.Errorf("%s: nonconstant slice bound", fb.l.pos(expr))
+		}
+		bounds[i] = v
 	}
 	ptrTy, err := fb.l.types.lower(types.NewPointer(base))
 	if err != nil {
 		return nil, err
 	}
-	var addr ir.Operand
-	if indirect {
-		addr, err = fb.evalExpr(e.X)
-		if err == nil {
-			fb.nilTrap(e, addr)
-		}
-	} else {
-		addr, err = fb.address(e.X, ptrTy)
-	}
+	addr, err := fb.arraySliceAddr(e, ptrTy, indirect)
 	if err != nil {
 		return nil, err
 	}
@@ -558,6 +632,18 @@ func (fb *funcBuilder) arraySlice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, e
 		return nil, err
 	}
 	return fb.emitEval(e, ir.OpSlice, ty, addr, lo, hi), nil
+}
+
+func (fb *funcBuilder) arraySliceAddr(e *ast.SliceExpr, ptrTy ir.TypeID, indirect bool) (ir.Operand, error) {
+	if !indirect {
+		return fb.address(e.X, ptrTy)
+	}
+	addr, err := fb.evalExpr(e.X)
+	if err != nil {
+		return nil, err
+	}
+	fb.nilTrap(e, addr)
+	return addr, nil
 }
 
 func (fb *funcBuilder) fieldPlace(e *ast.SelectorExpr) (ir.Place, error) {
@@ -630,7 +716,7 @@ func (b *irBuilder) placeTraps(n ast.Node, place loweredPlace) {
 		boolTy := b.l.types.boolType()
 		b.placeTraps(n, loweredPlace{Place: dst.Base})
 		var cond ir.Operand = ir.Const{Type: boolTy}
-		if _, constant := dst.Index.(ir.Const); !constant {
+		if _, isConst := dst.Index.(ir.Const); !isConst {
 			// A negative Go index converts to a uint64 above any array length.
 			u64 := b.l.types.uint64Type()
 			idx := b.emitEval(n, ir.OpConvert, u64, dst.Index)

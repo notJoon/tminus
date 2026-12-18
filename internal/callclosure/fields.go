@@ -1,0 +1,110 @@
+// Package callclosure computes the immutable reachability, generic
+// specialization, struct field projection, constant-table, opaque-error, and
+// interface-world facts required before IR emission.
+package callclosure
+
+import (
+	"fmt"
+	"go/types"
+
+	"github.com/notJoon/tminus/internal/frontend"
+)
+
+// IdenticalKey looks up target in m using types.Identical equality.
+func IdenticalKey[T interface {
+	comparable
+	types.Type
+}, V any](m map[T]V, target T) (T, bool) {
+	if _, ok := m[target]; ok {
+		return target, true
+	}
+	for k := range m {
+		if types.Identical(k, target) {
+			return k, true
+		}
+	}
+	return target, false
+}
+
+// IsScalar reports whether t's underlying type is a modeled integer, boolean, or string.
+func IsScalar(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&(types.IsInteger|types.IsBoolean|types.IsString) != 0
+}
+
+// FieldUses maps each Go struct type (up to types.Identical) to its source-to-projected field indexes.
+type FieldUses map[*types.Struct][]int
+
+// Projection returns the source-to-projected field index slice for st, allocating one if needed.
+func (u FieldUses) Projection(st *types.Struct) []int {
+	if key, ok := IdenticalKey(u, st); ok {
+		p := u[key]
+		u[st] = p
+		return p
+	}
+	p := make([]int, st.NumFields())
+	for i := range p {
+		p[i] = -1
+	}
+	u[st] = p
+	return p
+}
+
+// finish assigns dense projected indexes to all marked fields.
+func (u FieldUses) finish() {
+	for _, p := range u {
+		next := 0
+		for i, v := range p {
+			if v >= 0 {
+				p[i] = next
+				next++
+			}
+		}
+	}
+}
+
+// mark records every field along path starting from t as used.
+func (u FieldUses) mark(t types.Type, path []int) types.Type {
+	for _, i := range path {
+		st := frontend.FieldStruct(t)
+		u.Projection(st)[i] = 0
+		t = st.Field(i).Type()
+	}
+	return t
+}
+
+// functionInput marks all fields reachable through a symbolic function input,
+// rejecting recursive layouts and unmodeled types. An omitted field could
+// otherwise make two different inputs look equal to the solver.
+func (u FieldUses) functionInput(t types.Type, path map[types.Type]bool) error {
+	if path[t] {
+		return fmt.Errorf("recursive reachable type %s has no finite input layout", t)
+	}
+	path[t] = true
+	defer delete(path, t)
+	switch v := t.Underlying().(type) {
+	case *types.Pointer:
+		return u.functionInput(v.Elem(), path)
+	case *types.Struct:
+		for i := range v.NumFields() {
+			if err := u.functionInput(u.mark(t, []int{i}), path); err != nil {
+				return fmt.Errorf("field %s: %w", v.Field(i).Name(), err)
+			}
+		}
+	case *types.Array:
+		return u.functionInput(v.Elem(), path)
+	case *types.Basic:
+	default:
+		return fmt.Errorf("cannot snapshot reachable %s", t)
+	}
+	return nil
+}
+
+// whole recursively marks every field of t if t's underlying type is a struct.
+func (u FieldUses) whole(t types.Type) {
+	if st, ok := t.Underlying().(*types.Struct); ok {
+		for i := range st.NumFields() {
+			u.whole(u.mark(st, []int{i}))
+		}
+	}
+}

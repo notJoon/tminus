@@ -14,110 +14,102 @@ import (
 	"go/types"
 	"slices"
 
+	"github.com/notJoon/tminus/internal/callclosure"
+	"github.com/notJoon/tminus/internal/evalorder"
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
+	"github.com/notJoon/tminus/internal/spec"
 )
 
-// Lower translates a type-checked Go package and suite spec into an unchecked ir.Program.
-func Lower(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (*ir.Program, error) {
+// Suite translates a type-checked Go package and verification suite into an unchecked ir.Program.
+func Suite(pkg *frontend.Package, suite *spec.Suite) (*ir.Program, error) {
 	if pkg == nil {
-		return nil, errors.New("nil TypedPackage")
+		return nil, errors.New("nil Package")
 	}
 	if suite == nil {
-		return nil, errors.New("nil SuiteSpec")
+		return nil, errors.New("nil Suite")
 	}
-	suite, err := suite.Validated()
+	suite, err := suite.Validate()
 	if err != nil {
 		return nil, err
 	}
-	selection, err := Select(pkg, suite)
+	sel, err := callclosure.Build(pkg, suite, nil, ModeFunction)
 	if err != nil {
 		return nil, err
 	}
-	return LowerSelected(pkg, suite, selection)
+	return lowerSelected(pkg, suite, sel)
 }
 
-// rootMode describes how a single declaration is lowered outside a suite.
-type rootMode int
+// FuncMode selects how Func lowers a single function declaration.
+type FuncMode = callclosure.Mode
 
 const (
-	rootNone          rootMode = iota
-	rootHarness                // the root body is a Go harness
-	rootScan                   // a generated harness calls the root with symbolic inputs
-	rootHarnessCallee          // a Go harness calls the root with arguments of its own
+	ModeFunction      = callclosure.ModeFunction      // lower a declaration without constraining inputs
+	ModeGoProof       = callclosure.ModeGoProof       // lower a VerifyXxx Go proof function
+	ModeScan          = callclosure.ModeScan          // generate a symbolic safety-scan entry
+	ModeGoProofCallee = callclosure.ModeGoProofCallee // check a production function under Go proof call rules
 )
 
-// lowerRoot selects one declaration and its dependencies, isolating it from siblings.
-func lowerRoot(pkg *frontend.TypedPackage, f *types.Func, mode rootMode) (*ir.Program, error) {
-	suite := frontend.SuiteSpec{Specs: []frontend.VerificationSpec{{ID: LocalFuncName(f)}}}
-	sel, err := selectRoots(pkg, &suite, f, mode)
+// Func lowers a single declaration and its dependencies according to mode,
+// isolating it from unsupported siblings in the same package.
+func Func(pkg *frontend.Package, f *types.Func, mode FuncMode) (*ir.Program, error) {
+	if pkg == nil {
+		return nil, errors.New("nil Package")
+	}
+	if f == nil {
+		return nil, errors.New("nil Func")
+	}
+	switch mode {
+	case ModeGoProof, ModeScan:
+		if err := checkInputs(pkg.Fset, f); err != nil {
+			return nil, err
+		}
+	case ModeFunction, ModeGoProofCallee:
+	default:
+		return nil, fmt.Errorf("invalid FuncMode %d", mode)
+	}
+	suite := spec.Suite{Specs: []spec.Case{{ID: frontend.FuncName(f)}}}
+	sel, err := callclosure.Build(pkg, &suite, f, mode)
 	if err != nil {
 		return nil, err
 	}
-	return LowerSelected(pkg, &frontend.SuiteSpec{}, sel)
+	return lowerSelected(pkg, &spec.Suite{}, sel)
 }
 
-// LowerSelected translates the declarations selected for a validated suite.
-func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, selection Selection) (*ir.Program, error) {
+func lowerSelected(pkg *frontend.Package, suite *spec.Suite, sel callclosure.Closure) (*ir.Program, error) {
 	l := &lowerer{
-		sel: selection,
+		sel: sel,
 		pkg: pkg,
 		prog: ir.Program{
 			Version:         ir.Version,
-			ContractTargets: selection.contractTargets,
+			ContractTargets: sel.ContractTargets(),
 			Funcs:           []ir.Func{{Name: "global_init"}},
 		},
-		types:       newTypeTable(pkg, selection),
+		types:       newTypeTable(pkg, sel),
 		fileIDs:     make(map[*token.File]ir.FileID, len(pkg.Files)),
 		funcIDs:     make(map[*types.Func]ir.FuncID),
 		dispatchIDs: make(map[dispatchKey]ir.FuncID),
 	}
 
-	for _, af := range pkg.Files {
-		tf := pkg.Fset.File(af.Pos())
-		if tf == nil {
-			return nil, errors.New("AST file missing from token.FileSet")
-		}
-		fid := ir.FileID(len(l.prog.Files))
-		l.prog.Files = append(l.prog.Files, ir.File{Path: tf.Name()})
-		l.fileIDs[tf] = fid
+	if err := l.registerFiles(); err != nil {
+		return nil, err
 	}
-
-	for _, obj := range selection.Decls {
-		if f, ok := obj.(*types.Func); ok {
-			l.funcIDs[f] = ir.FuncID(len(l.funcIDs) + 1)
-		}
-	}
-	for _, obj := range selection.Decls {
-		switch d := obj.(type) {
-		case *types.Func:
-			if ctx := selection.contexts[obj]; ctx != nil {
-				l.pkg = ctx
-			}
-			if err := l.lowerFuncDecl(selection.nodes[obj].(*ast.FuncDecl), selection.bodies[obj]); err != nil {
-				return nil, err
-			}
-			l.pkg = pkg
-		case *types.TypeName:
-			if _, err := l.types.lower(d.Type()); err != nil {
-				return nil, fmt.Errorf("%s: type %s: %w", l.posOf(d.Pos()), d.Name(), err)
-			}
-		case *types.Var:
-			return nil, fmt.Errorf("%s: package variable %s is not supported yet", l.posOf(d.Pos()), d.Name())
-		}
+	if err := l.lowerDecls(); err != nil {
+		return nil, err
 	}
 
 	l.prog.Funcs = append(l.prog.Funcs, l.dispatchers...)
+	specs := sel.Specs()
 	for i := range suite.Specs {
-		if err := l.lowerSpec(&suite.Specs[i], suite.SMTDefs, selection.specs[i]); err != nil {
+		if err := l.lowerSpec(&suite.Specs[i], suite.SMTDefs, specs[i]); err != nil {
 			return nil, err
 		}
 	}
 	if err := l.types.finishInterfaces(); err != nil {
 		return nil, err
 	}
-	if f := selection.root; selection.rootMode == rootScan {
-		if err := l.addScanHarness(f, selection.nodes[f].(*ast.FuncDecl)); err != nil {
+	if f := sel.Root(); sel.RootMode() == ModeScan {
+		if err := l.addScanHarness(f, sel.Node(f).(*ast.FuncDecl)); err != nil {
 			return nil, err
 		}
 	}
@@ -126,14 +118,55 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 	return &l.prog, nil
 }
 
-func (l *lowerer) isHarnessRoot(f *types.Func) bool {
-	return l.sel.rootMode == rootHarness && f == l.sel.root
+func (l *lowerer) registerFiles() error {
+	for _, af := range l.pkg.Files {
+		tf := l.pkg.Fset.File(af.Pos())
+		if tf == nil {
+			return errors.New("AST file missing from token.FileSet")
+		}
+		fid := ir.FileID(len(l.prog.Files))
+		l.prog.Files = append(l.prog.Files, ir.File{Path: tf.Name()})
+		l.fileIDs[tf] = fid
+	}
+	return nil
 }
 
-// lowerer translates a read-only Selection into an ir.Program.
+func (l *lowerer) lowerDecls() error {
+	pkg, sel := l.pkg, l.sel
+	for _, obj := range sel.Decls {
+		if f, ok := obj.(*types.Func); ok {
+			l.funcIDs[f] = ir.FuncID(len(l.funcIDs) + 1)
+		}
+	}
+	for _, obj := range sel.Decls {
+		switch d := obj.(type) {
+		case *types.Func:
+			if ctx := sel.Context(obj); ctx != nil {
+				l.pkg = ctx
+			}
+			if err := l.lowerFuncDecl(sel.Node(obj).(*ast.FuncDecl), sel.HasBody(obj)); err != nil {
+				return err
+			}
+			l.pkg = pkg
+		case *types.TypeName:
+			if _, err := l.types.lower(d.Type()); err != nil {
+				return fmt.Errorf("%s: type %s: %w", l.posOf(d.Pos()), d.Name(), err)
+			}
+		case *types.Var:
+			return fmt.Errorf("%s: package variable %s is not supported yet", l.posOf(d.Pos()), d.Name())
+		}
+	}
+	return nil
+}
+
+func (l *lowerer) isGoProofRoot(f *types.Func) bool {
+	return l.sel.RootMode() == ModeGoProof && f == l.sel.Root()
+}
+
+// lowerer translates a read-only callclosure.Closure into an ir.Program.
 type lowerer struct {
-	sel         Selection
-	pkg         *frontend.TypedPackage
+	sel         callclosure.Closure
+	pkg         *frontend.Package
 	prog        ir.Program
 	types       typeTable
 	fileIDs     map[*token.File]ir.FileID
@@ -187,7 +220,7 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 	if !ok {
 		return fmt.Errorf("%s: func %s: missing type info", l.pos(decl), name)
 	}
-	name = callName(l.pkg, obj)
+	name = callclosure.CallName(l.pkg, obj)
 	sig := obj.Type().(*types.Signature)
 	if sig.Variadic() {
 		return fmt.Errorf("%s: func %s: variadic parameter requires packing arguments into a callee slice (#8)", l.pos(decl), name)
@@ -199,11 +232,48 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 		labels:      make(map[string]ir.LabelID),
 		resultTypes: sig.Results(),
 	}
-	fb.fn.Contract = l.sel.contractIDs[obj.Origin()]
+	fb.fn.Contract = l.sel.ContractID(obj.Origin())
 	if body {
-		fb.order = newEffectAnalyzer(l.pkg, &l.sel.worlds, decl.Body)
+		fb.order = evalorder.New(l.pkg, &l.types.worlds, decl.Body)
 	}
 
+	if err := l.lowerFuncParams(fb, decl, sig, name); err != nil {
+		return err
+	}
+	if err := l.lowerFuncResults(fb, decl, sig, name); err != nil {
+		return err
+	}
+
+	if !body {
+		l.prog.Funcs = append(l.prog.Funcs, fb.fn)
+		return nil
+	}
+	hash, err := l.hashFuncDecl(decl)
+	if err != nil {
+		return err
+	}
+	fb.fn.Hash = hash
+
+	if l.isGoProofRoot(obj) {
+		irSpec := harnessSpec(frontend.FuncName(obj), l.funcIDs[obj])
+		if err := fb.lowerGoProof(decl, &irSpec); err != nil {
+			return err
+		}
+		l.prog.Specs = append(l.prog.Specs, irSpec)
+		l.prog.Funcs = append(l.prog.Funcs, fb.fn)
+		return nil
+	}
+	for _, stmt := range decl.Body.List {
+		if err := fb.lowerStmt(stmt); err != nil {
+			return fmt.Errorf("func %s: %w", name, err)
+		}
+	}
+	fb.emitDefers(decl.Body)
+	l.prog.Funcs = append(l.prog.Funcs, fb.fn)
+	return nil
+}
+
+func (l *lowerer) lowerFuncParams(fb *funcBuilder, decl *ast.FuncDecl, sig *types.Signature, name string) error {
 	fields := decl.Type.Params.List
 	if recv := sig.Recv(); recv != nil {
 		base := recv.Type()
@@ -242,7 +312,10 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 			fb.fn.Params = append(fb.fn.Params, locID)
 		}
 	}
+	return nil
+}
 
+func (l *lowerer) lowerFuncResults(fb *funcBuilder, decl *ast.FuncDecl, sig *types.Signature, name string) error {
 	for i := range sig.Results().Len() {
 		r := sig.Results().At(i)
 		if r.Name() != "" {
@@ -258,33 +331,6 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 		}
 		fb.fn.Results = append(fb.fn.Results, tyID)
 	}
-
-	if !body {
-		l.prog.Funcs = append(l.prog.Funcs, fb.fn)
-		return nil
-	}
-	hash, err := l.hashFuncDecl(decl)
-	if err != nil {
-		return err
-	}
-	fb.fn.Hash = hash
-
-	if l.isHarnessRoot(obj) {
-		spec := harnessSpec(LocalFuncName(obj), l.funcIDs[obj])
-		if err := fb.lowerHarness(decl, &spec); err != nil {
-			return err
-		}
-		l.prog.Specs = append(l.prog.Specs, spec)
-		l.prog.Funcs = append(l.prog.Funcs, fb.fn)
-		return nil
-	}
-	for _, stmt := range decl.Body.List {
-		if err := fb.lowerStmt(stmt); err != nil {
-			return fmt.Errorf("func %s: %w", name, err)
-		}
-	}
-	fb.emitDefers(decl.Body)
-	l.prog.Funcs = append(l.prog.Funcs, fb.fn)
 	return nil
 }
 
@@ -418,7 +464,7 @@ func (b *irBuilder) operandType(v ir.Operand) ir.TypeID {
 type funcBuilder struct {
 	irBuilder
 	harness, claimed bool
-	order            *effectAnalyzer
+	order            *evalorder.Analyzer
 	locals           map[*types.Var]ir.LocalID
 	labels           map[string]ir.LabelID
 	results          []ir.LocalID

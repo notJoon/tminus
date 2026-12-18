@@ -84,10 +84,10 @@ type Spec struct {
 	Contracts      map[ContractID][]Predicate `json:"contracts,omitempty"`
 	RecursionDepth *int                       `json:"recursion_depth,omitempty"`
 	AllowPanic     bool                       `json:"allow_panic,omitempty"`
-	ID             string                     `json:"id"` // VerificationSpec.ID
+	ID             string                     `json:"id"` // spec.Case.ID
 	Description    string                     `json:"description"`
 	Harness        FuncID                     `json:"harness"`
-	Expect         string                     `json:"expect"` // checked by ValidExpect
+	Expect         Expect                     `json:"expect"` // checked by Expect.Valid
 	CheckSafety    bool                       `json:"check_safety"`
 	SkipInit       bool                       `json:"skip_init"`
 	LoopFuel       int                        `json:"loop_fuel"`
@@ -95,13 +95,28 @@ type Spec struct {
 	SMTDefs        []RawDef                   `json:"smt_defs"` // suite defs, then spec defs
 }
 
-// ValidExpect reports whether expect is an accepted spec expectation.
-func ValidExpect(expect string) bool {
-	switch expect {
-	case "sat", "unsat", "error", "vacuous":
+// Expect is the expected verification verdict for a spec.
+type Expect string
+
+const (
+	ExpectSat     Expect = "sat"
+	ExpectUnsat   Expect = "unsat"
+	ExpectError   Expect = "error"
+	ExpectVacuous Expect = "vacuous"
+)
+
+// Valid reports whether e is an accepted spec expectation.
+func (e Expect) Valid() bool {
+	switch e {
+	case ExpectSat, ExpectUnsat, ExpectError, ExpectVacuous:
 		return true
 	}
 	return false
+}
+
+// ValidExpect reports whether expect is an accepted spec expectation.
+func ValidExpect(expect string) bool {
+	return Expect(expect).Valid()
 }
 
 // RawDef is a raw SMT `define-fun` or `define-sort` from a spec.

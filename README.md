@@ -23,8 +23,13 @@ Add Cargo’s bin directory (normally `~/.cargo/bin`) to your PATH. Go imports u
 ## Usage
 
 ```text
-tminus [--only <ID>] [--timeout <SECS>] [--out <FILE.md>] [--json <FILE>] <PATH>...
+tminus [OPTIONS] <PATH>...               # verify JSON specs
+tminus test [OPTIONS] [PATTERN]...       # verify Go harnesses and JSON specs (default ./...)
+tminus scan [OPTIONS] <PACKAGE_DIR>      # check runtime safety of exported functions
 ```
+
+`scan` takes one package directory, not a `./...` pattern or a `.go` file.
+The options below apply to all three.
 
 * `PATH` accepts spec files or directories searched recursively for specs.
 * `--only <ID>` verifies one spec by ID.
@@ -32,6 +37,8 @@ tminus [--only <ID>] [--timeout <SECS>] [--out <FILE.md>] [--json <FILE>] <PATH>
 * `--out <FILE.md>` saves the Markdown printed to stdout.
 * `--json <FILE>` saves the JSON report, including an `ir_hash` for each lowered spec.
 * `--baseline <FILE>` compares matching spec IDs against a previous JSON report.
+* `--playback` replays sat Go-harness counterexamples natively with `go test`.
+* `--raw-model` prints raw solver values in counterexamples.
 
 ```sh
 tminus test ./testdata/structs --json before.json

@@ -7,18 +7,17 @@ import (
 	"go/types"
 	"maps"
 
+	"github.com/notJoon/tminus/internal/callclosure"
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 )
-
-var errorType = types.Universe.Lookup("error").Type()
 
 var amd64Sizes = types.SizesFor("gc", "amd64")
 
 // typeTable owns Go-to-IR type interning, struct field projections,
 // and interface implementor sets for one lowered suite.
 type typeTable struct {
-	pkg              *frontend.TypedPackage
+	pkg              *frontend.Package
 	list             []ir.Type
 	labels           map[ir.TypeID]string
 	goTypes          map[ir.TypeID]types.Type
@@ -28,29 +27,28 @@ type typeTable struct {
 	named            map[*types.Named]ir.TypeID
 	structs          map[*types.Struct]ir.TypeID
 	interfaces       map[types.Type]ir.TypeID
-	fields           fieldUses
-	methods          methodUses
-	worlds           worldCache
-	opaque           opaqueErrors
+	fields           callclosure.FieldUses
+	methods          callclosure.MethodUses
+	worlds           callclosure.WorldCache
+	opaque           callclosure.OpaqueErrors
 }
 
-func newTypeTable(pkg *frontend.TypedPackage, selection Selection) typeTable {
-	worlds := selection.worlds
-	worlds.inferred = maps.Clone(selection.worlds.inferred)
+func newTypeTable(pkg *frontend.Package, sel callclosure.Closure) typeTable {
+	worlds := sel.Worlds().Clone()
 	return typeTable{
 		pkg:              pkg,
 		labels:           map[ir.TypeID]string{},
 		goTypes:          map[ir.TypeID]types.Type{},
 		typeIDs:          map[ir.Type]ir.TypeID{},
 		basicIDs:         map[types.BasicKind]ir.TypeID{},
-		distinctBasicIDs: selection.usesInterfaces || len(selection.worlds.explicit) > 0,
+		distinctBasicIDs: sel.UsesInterfaces() || worlds.HasExplicit(),
 		named:            map[*types.Named]ir.TypeID{},
 		structs:          map[*types.Struct]ir.TypeID{},
 		interfaces:       map[types.Type]ir.TypeID{},
-		fields:           maps.Clone(selection.fields),
-		methods:          selection.methods,
+		fields:           maps.Clone(sel.Fields()),
+		methods:          sel.Methods(),
 		worlds:           worlds,
-		opaque:           selection.opaque,
+		opaque:           sel.Opaque(),
 	}
 }
 
@@ -89,7 +87,7 @@ func (tt *typeTable) addMethod(id ir.TypeID, fn ir.FuncID) bool {
 }
 
 func (tt *typeTable) fieldIndex(st *types.Struct, index int) int {
-	return tt.fields.projection(st)[index]
+	return tt.fields.Projection(st)[index]
 }
 
 func (tt *typeTable) intern(t ir.Type) ir.TypeID {
@@ -115,7 +113,7 @@ func (tt *typeTable) typeID(t types.Type) (ir.TypeID, error) {
 	switch t := t.(type) {
 	case *types.Named:
 		if _, cached := tt.named[t]; !cached && t.TypeArgs().Len() > 0 {
-			if other, ok := identicalKey(tt.named, t); ok {
+			if other, ok := callclosure.IdenticalKey(tt.named, t); ok {
 				t = other
 			}
 		}
@@ -134,22 +132,21 @@ func (tt *typeTable) typeID(t types.Type) (ir.TypeID, error) {
 			return 0, err
 		}
 		named := ir.NamedType{Name: t.Obj().Name(), Underlying: base}
-		id := tt.named[t]
-		if id < 0 {
-			id = ir.TypeID(len(tt.list))
-			tt.list = append(tt.list, named)
-			tt.named[t] = id
-		} else {
+		if id := tt.named[t]; id >= 0 {
 			tt.list[id] = named
+			return id, nil
 		}
+		id := ir.TypeID(len(tt.list))
+		tt.list = append(tt.list, named)
+		tt.named[t] = id
 		return id, nil
 	case *types.Interface:
 		return tt.lowerInterface(t, t)
 	case *types.Struct:
-		if other, ok := identicalKey(tt.structs, t); ok {
+		if other, ok := callclosure.IdenticalKey(tt.structs, t); ok {
 			return tt.structs[other], nil
 		}
-		projection := tt.fields.projection(t)
+		projection := tt.fields.Projection(t)
 		fields := []ir.Field{}
 		for i := range t.NumFields() {
 			if projection[i] < 0 {
@@ -242,21 +239,6 @@ func (tt *typeTable) namedBase(t *types.Named) (ir.TypeID, error) {
 		return 0, fmt.Errorf("unsupported named type %s", t)
 	}
 	return tt.intern(ir.ExternalType{Name: t.String()}), nil
-}
-
-func identicalKey[T interface {
-	types.Type
-	comparable
-}, V any](table map[T]V, t T) (T, bool) {
-	if _, ok := table[t]; ok {
-		return t, true
-	}
-	for other := range table {
-		if types.Identical(other, t) {
-			return other, true
-		}
-	}
-	return t, false
 }
 
 // backingArray lowers the pointer to a slice's backing array of n elements and the array itself.

@@ -1,4 +1,4 @@
-package lower
+package callclosure
 
 import (
 	"cmp"
@@ -13,6 +13,17 @@ import (
 
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
+	"github.com/notJoon/tminus/internal/spec"
+)
+
+// Mode selects how a single root declaration is included in a Closure.
+type Mode int
+
+const (
+	ModeFunction      Mode = iota // lower a declaration without constraining inputs
+	ModeGoProof                   // lower a VerifyXxx Go proof function
+	ModeScan                      // generate a symbolic safety-scan entry
+	ModeGoProofCallee             // check a production function under Go proof call rules
 )
 
 type syntaxVisitor func(ast.Node) ast.Visitor
@@ -24,43 +35,54 @@ func (v syntaxVisitor) Visit(node ast.Node) ast.Visitor {
 	return v(node)
 }
 
-type specSelection struct {
-	declTypes   []types.Type
-	stepCallees []*types.Func
-	pre, post   []*frontend.Predicate
-	contracts   map[*types.Func][]*frontend.Predicate
-	postSymbols map[string]bool
-	paths       map[string]resolvedPath
-	symbols     map[string]bool
-	reserved    map[string]bool // All predicate symbols, including contract-local binders.
-}
-
-// Selection owns the immutable reachability, specialization, constant-table,
-// and interface-world facts computed before IR emission.
-type Selection struct {
+// Closure owns the immutable reachability, specialization, constant-table,
+// opaque-error, and interface-world facts computed before IR emission.
+type Closure struct {
 	tables          map[types.Object]*ast.CompositeLit
-	opaque          opaqueErrors
+	opaque          OpaqueErrors
 	targets         map[types.Type]*types.Func
-	contexts        map[types.Object]*frontend.TypedPackage
+	contexts        map[types.Object]*frontend.Package
 	root            *types.Func
-	rootMode        rootMode
+	rootMode        Mode
 	contractIDs     map[*types.Func]*ir.ContractID
 	contractTargets []string
-	methods         methodUses
-	worlds          worldCache
+	methods         MethodUses
+	worlds          WorldCache
 	usesInterfaces  bool
-	specs           []specSelection
-	fields          fieldUses
+	specs           []SpecSelection
+	fields          FieldUses
 	bodies          map[types.Object]bool
 	Decls           []types.Object
 	InitOrder       []*types.Initializer
 	nodes           map[types.Object]ast.Node
 }
 
+// Read-only accessors for IR emission.
+func (c *Closure) ContractTargets() []string                  { return c.contractTargets }
+func (c *Closure) ContractID(f *types.Func) *ir.ContractID    { return c.contractIDs[f] }
+func (c *Closure) Node(obj types.Object) ast.Node             { return c.nodes[obj] }
+func (c *Closure) Context(obj types.Object) *frontend.Package { return c.contexts[obj] }
+func (c *Closure) HasBody(obj types.Object) bool              { return c.bodies[obj] }
+func (c *Closure) Target(inst types.Type) *types.Func         { return c.targets[inst] }
+func (c *Closure) Table(obj types.Object) *ast.CompositeLit   { return c.tables[obj] }
+func (c *Closure) Root() *types.Func                          { return c.root }
+func (c *Closure) RootMode() Mode                             { return c.rootMode }
+func (c *Closure) Specs() []SpecSelection                     { return c.specs }
+func (c *Closure) Worlds() *WorldCache                        { return &c.worlds }
+func (c *Closure) Fields() FieldUses                          { return c.fields }
+func (c *Closure) Methods() MethodUses                        { return c.methods }
+func (c *Closure) Opaque() OpaqueErrors                       { return c.opaque }
+func (c *Closure) UsesInterfaces() bool                       { return c.usesInterfaces }
+
+// WithRoot returns an otherwise empty Closure with root and mode set (for unit/proof tests).
+func WithRoot(root *types.Func, mode Mode) Closure {
+	return Closure{root: root, rootMode: mode}
+}
+
 type selector struct {
 	instances    map[*types.Func][]specialization
-	pkg          *frontend.TypedPackage
-	sel          Selection
+	pkg          *frontend.Package
+	sel          Closure
 	initFuncs    []types.Object
 	initializers map[types.Object]*types.Initializer
 	all          map[types.Object]bool
@@ -69,29 +91,41 @@ type selector struct {
 	expand       []func() (bool, error)
 }
 
-// Select follows each spec's dependencies before merging its declarations into the suite.
-func Select(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec) (Selection, error) {
-	return selectRoots(pkg, suite, nil, rootNone)
-}
-
-func selectRoots(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, root *types.Func, mode rootMode) (Selection, error) {
+// Build computes the closure rooted at root (when non-nil) and/or suite,
+// following each spec's dependencies before merging its declarations.
+func Build(pkg *frontend.Package, suite *spec.Suite, root *types.Func, mode Mode) (Closure, error) {
 	explicit, explicitNames, err := configuredWorld(pkg, suite)
 	if err != nil {
-		return Selection{}, err
+		return Closure{}, err
 	}
-	s := &selector{
+	s := newSelector(pkg, root, mode, explicit)
+	s.indexPackage()
+
+	for i := range suite.Specs {
+		if err := s.selectSpec(&suite.Specs[i], explicitNames); err != nil {
+			return Closure{}, err
+		}
+	}
+	if err := s.expandAll(); err != nil {
+		return Closure{}, err
+	}
+	return s.finalize(), nil
+}
+
+func newSelector(pkg *frontend.Package, root *types.Func, mode Mode, explicit map[types.Type][]types.Type) *selector {
+	return &selector{
 		instances: map[*types.Func][]specialization{},
 		pkg:       pkg,
-		sel: Selection{
+		sel: Closure{
 			tables:      map[types.Object]*ast.CompositeLit{},
 			targets:     map[types.Type]*types.Func{},
-			contexts:    map[types.Object]*frontend.TypedPackage{},
+			contexts:    map[types.Object]*frontend.Package{},
 			root:        root,
 			rootMode:    mode,
 			contractIDs: map[*types.Func]*ir.ContractID{},
-			methods:     methodUses{},
-			worlds:      worldCache{explicit: explicit, inferred: map[types.Type]inferredWorld{}},
-			fields:      fieldUses{},
+			methods:     MethodUses{},
+			worlds:      WorldCache{explicit: explicit, inferred: map[types.Type]inferredWorld{}},
+			fields:      FieldUses{},
 			bodies:      map[types.Object]bool{},
 			nodes:       map[types.Object]ast.Node{},
 		},
@@ -99,41 +133,39 @@ func selectRoots(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, root *ty
 		all:          map[types.Object]bool{},
 		contracts:    map[string]*types.Func{},
 	}
-	s.indexPackage()
+}
 
-	for i := range suite.Specs {
-		if err := s.selectSpec(&suite.Specs[i], explicitNames, root); err != nil {
-			return Selection{}, err
-		}
-	}
+func (s *selector) expandAll() error {
 	for {
 		changed := false
 		for _, step := range s.expand {
 			added, err := step()
 			if err != nil {
-				return Selection{}, err
+				return err
 			}
 			changed = changed || added
 		}
 		if !changed {
-			break
+			return nil
 		}
 	}
+}
 
+func (s *selector) finalize() Closure {
 	for obj := range s.all {
 		s.sel.Decls = append(s.sel.Decls, obj)
 	}
 	slices.SortFunc(s.sel.Decls, func(a, b types.Object) int {
-		return cmp.Or(cmp.Compare(a.Pos(), b.Pos()), strings.Compare(a.Name(), b.Name()))
+		return cmp.Or(cmp.Compare(a.Pos(), b.Pos()), cmp.Compare(a.Name(), b.Name()))
 	})
-	for _, init := range pkg.Info.InitOrder {
-		if s.all[init.Lhs[0]] {
+	for _, init := range s.pkg.Info.InitOrder {
+		if slices.ContainsFunc(init.Lhs, func(v *types.Var) bool { return s.all[v] }) {
 			s.sel.InitOrder = append(s.sel.InitOrder, init)
 		}
 	}
 	for st, projection := range s.sel.fields {
-		for i, v := range projection {
-			if v >= 0 {
+		for i, used := range projection {
+			if used >= 0 {
 				s.recordType(st.Field(i).Type())
 			}
 		}
@@ -144,7 +176,7 @@ func selectRoots(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, root *ty
 		id := ir.ContractID(i)
 		s.sel.contractIDs[s.contracts[name]] = &id
 	}
-	return s.sel, nil
+	return s.sel
 }
 
 func (s *selector) recordType(t types.Type) {
@@ -155,8 +187,8 @@ func (s *selector) recordType(t types.Type) {
 
 func (s *selector) indexPackage() {
 	info := s.pkg.Info
-	for _, file := range s.pkg.Files {
-		for _, decl := range file.Decls {
+	for _, f := range s.pkg.Files {
+		for _, decl := range f.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
 				obj := info.Defs[d.Name]
@@ -165,9 +197,10 @@ func (s *selector) indexPackage() {
 					s.initFuncs = append(s.initFuncs, obj)
 				}
 			case *ast.GenDecl:
+				// Implicitly repeated const specs inherit the previous value list.
 				var constValues []ast.Expr
-				for _, sp := range d.Specs {
-					switch sp := sp.(type) {
+				for _, spec := range d.Specs {
+					switch sp := spec.(type) {
 					case *ast.TypeSpec:
 						s.sel.nodes[info.Defs[sp.Name]] = sp
 					case *ast.ValueSpec:
@@ -180,6 +213,7 @@ func (s *selector) indexPackage() {
 								s.sel.nodes[info.Defs[name]] = constValues[i]
 							}
 						case token.VAR:
+							// Untyped vars get their RHS via InitOrder.
 							for _, name := range sp.Names {
 								s.sel.nodes[info.Defs[name]] = sp.Type
 							}
@@ -196,17 +230,17 @@ func (s *selector) indexPackage() {
 	}
 }
 
-func (s *selector) resolveOpaques(spec *frontend.VerificationSpec) (map[types.Object]bool, error) {
+func (s *selector) resolveOpaques(c *spec.Case) (map[types.Object]bool, error) {
 	opaque := map[types.Object]bool{}
 	for _, group := range []struct {
 		names    []string
 		field    string
 		snapshot bool
-	}{{spec.Opaque, "opaque", false}, {spec.OpaqueFunction, "opaque_function", true}} {
+	}{{c.Opaque, "opaque", false}, {c.OpaqueFunction, "opaque_function", true}} {
 		for i, name := range group.names {
 			f := resolveCall(s.pkg, name)
-			where := fmt.Sprintf("spec %s %s[%d]", spec.ID, group.field, i)
-			if f == nil || f.Pkg() != s.pkg.Pkg || name != LocalFuncName(f) || s.sel.nodes[f] == nil {
+			where := fmt.Sprintf("spec %s %s[%d]", c.ID, group.field, i)
+			if f == nil || f.Pkg() != s.pkg.Pkg || name != frontend.FuncName(f) || s.sel.nodes[f] == nil {
 				return nil, fmt.Errorf("%s: unknown opaque function %q", where, name)
 			}
 			if opaque[f] {
@@ -236,9 +270,9 @@ func (s *selector) resolveOpaques(spec *frontend.VerificationSpec) (map[types.Ob
 // suppress package init functions for a later spec that touches the same global.
 type specSelector struct {
 	*selector
-	pkg          *frontend.TypedPackage
-	spec         *frontend.VerificationSpec
-	selected     specSelection
+	pkg          *frontend.Package
+	spec         *spec.Case
+	selected     SpecSelection
 	opaque       map[types.Object]bool
 	marked       map[*types.Func]bool
 	seen         map[types.Object]bool
@@ -248,12 +282,12 @@ type specSelector struct {
 	err          error
 }
 
-func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*types.TypeName, root *types.Func) error {
-	selected, err := s.selectPredicates(spec)
+func (s *selector) selectSpec(c *spec.Case, explicitNames []*types.TypeName) error {
+	selected, err := s.selectPredicates(c)
 	if err != nil {
 		return err
 	}
-	opaque, err := s.resolveOpaques(spec)
+	opaque, err := s.resolveOpaques(c)
 	if err != nil {
 		return err
 	}
@@ -261,7 +295,7 @@ func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*
 	ss := &specSelector{
 		selector: s,
 		pkg:      s.pkg,
-		spec:     spec,
+		spec:     c,
 		selected: selected,
 		opaque:   opaque,
 		marked:   map[*types.Func]bool{},
@@ -269,9 +303,9 @@ func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*
 		calls:    map[*ast.SelectorExpr]*types.Selection{},
 	}
 
-	if root != nil {
-		if s.sel.rootMode == rootHarness {
-			for _, p := range scanParams(root) {
+	if root := s.sel.root; root != nil {
+		if s.sel.rootMode == ModeGoProof {
+			for _, p := range ScanParams(root) {
 				if err := s.sel.fields.functionInput(p.Type(), map[types.Type]bool{}); err != nil {
 					return err
 				}
@@ -282,74 +316,12 @@ func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*
 	for _, name := range explicitNames {
 		ss.visit(name)
 	}
-	decls := make(map[string]types.Type, len(spec.Decls))
-	ss.selected.declTypes = make([]types.Type, len(spec.Decls))
-	labels := []string{"pre", "post"}
-	for _, step := range spec.Steps {
-		if step.Snapshot != "" {
-			labels = append(labels, step.Snapshot)
-		}
+	decls, err := ss.selectDecls()
+	if err != nil {
+		return err
 	}
-	for i, d := range spec.Decls {
-		t, names, err := s.pkg.ResolveType(d.Type)
-		if err != nil {
-			return fmt.Errorf("spec %s decls[%d]: %w", spec.ID, i, err)
-		}
-		s.recordType(t)
-		decls[d.Name] = t
-		ss.selected.declTypes[i] = t
-		for _, label := range labels {
-			if ss.selected.symbols[label+"_"+d.Name] {
-				s.sel.fields.whole(t)
-			}
-		}
-		for _, name := range names {
-			ss.visit(name)
-		}
-	}
-
-	resolve := func(path, field string) error {
-		if _, ok := ss.selected.paths[path]; ok {
-			return nil
-		}
-		p, err := resolvePath(s.pkg, decls, s.sel.fields, path)
-		if err != nil {
-			return fmt.Errorf("spec %s %s: %w", spec.ID, field, err)
-		}
-		ss.selected.paths[path] = p
-		return nil
-	}
-	for i, p := range spec.Observe {
-		if err := resolve(p, fmt.Sprintf("observe[%d]", i)); err != nil {
-			return err
-		}
-	}
-	ss.selected.stepCallees = make([]*types.Func, len(spec.Steps))
-	for i, step := range spec.Steps {
-		if step.SetField != "" {
-			if err := validateSupportedStep(spec.ID, i, &step); err != nil {
-				return err
-			}
-			if err := resolve(step.SetField, fmt.Sprintf("steps[%d].set_field", i)); err != nil {
-				return err
-			}
-		}
-		if step.Call == "" {
-			continue
-		}
-		f := resolveCall(s.pkg, step.Call)
-		if f == nil || s.sel.nodes[f] == nil {
-			return fmt.Errorf("spec %s steps[%d]: unknown function %q", spec.ID, i, step.Call)
-		}
-		ss.selected.stepCallees[i] = f
-		sig := f.Type().(*types.Signature)
-		ss.markContract(f)
-		for j, name := range step.Returns {
-			if j < sig.Results().Len() && ss.selected.symbols["post_"+name] {
-				s.sel.fields.whole(sig.Results().At(j).Type())
-			}
-		}
-		ss.visit(f)
+	if err := ss.selectStepsAndPaths(decls); err != nil {
+		return err
 	}
 	if ss.err != nil {
 		return ss.err
@@ -362,8 +334,83 @@ func (s *selector) selectSpec(spec *frontend.VerificationSpec, explicitNames []*
 	return nil
 }
 
+func (ss *specSelector) selectDecls() (map[string]types.Type, error) {
+	c := ss.spec
+	decls := make(map[string]types.Type, len(c.Decls))
+	ss.selected.DeclTypes = make([]types.Type, len(c.Decls))
+	labels := []string{"pre", "post"}
+	for _, step := range c.Steps {
+		if step.Snapshot != "" {
+			labels = append(labels, step.Snapshot)
+		}
+	}
+	for i, d := range c.Decls {
+		t, names, err := ss.pkg.ResolveType(d.Type)
+		if err != nil {
+			return nil, fmt.Errorf("spec %s decls[%d]: %w", c.ID, i, err)
+		}
+		ss.recordType(t)
+		decls[d.Name] = t
+		ss.selected.DeclTypes[i] = t
+		for _, label := range labels {
+			if ss.selected.Symbols[label+"_"+d.Name] {
+				ss.sel.fields.whole(t)
+			}
+		}
+		for _, name := range names {
+			ss.visit(name)
+		}
+	}
+	return decls, nil
+}
+
+func (ss *specSelector) selectStepsAndPaths(decls map[string]types.Type) error {
+	c := ss.spec
+	resolve := func(path, field string) error {
+		if _, ok := ss.selected.Paths[path]; ok {
+			return nil
+		}
+		p, err := resolvePath(ss.pkg, decls, ss.sel.fields, path)
+		if err != nil {
+			return fmt.Errorf("spec %s %s: %w", c.ID, field, err)
+		}
+		ss.selected.Paths[path] = p
+		return nil
+	}
+	for i, p := range c.Observe {
+		if err := resolve(p, fmt.Sprintf("observe[%d]", i)); err != nil {
+			return err
+		}
+	}
+	ss.selected.StepCallees = make([]*types.Func, len(c.Steps))
+	for i, step := range c.Steps {
+		if step.SetField != "" {
+			if err := resolve(step.SetField, fmt.Sprintf("steps[%d].set_field", i)); err != nil {
+				return err
+			}
+		}
+		if step.Call == "" {
+			continue
+		}
+		f := resolveCall(ss.pkg, step.Call)
+		if f == nil || ss.sel.nodes[f] == nil {
+			return fmt.Errorf("spec %s steps[%d]: unknown function %q", c.ID, i, step.Call)
+		}
+		ss.selected.StepCallees[i] = f
+		sig := f.Type().(*types.Signature)
+		ss.markContract(f)
+		for j, name := range step.Returns {
+			if j < sig.Results().Len() && ss.selected.Symbols["post_"+name] {
+				ss.sel.fields.whole(sig.Results().At(j).Type())
+			}
+		}
+		ss.visit(f)
+	}
+	return nil
+}
+
 func (ss *specSelector) markContract(f *types.Func) {
-	if predicates := ss.selected.contracts[f.Origin()]; len(predicates) > 0 && !ss.marked[f] {
+	if predicates := ss.selected.Contracts[f.Origin()]; len(predicates) > 0 && !ss.marked[f] {
 		for _, p := range predicates {
 			markContractFields(ss.sel.fields, f, p.Symbols)
 		}
@@ -384,9 +431,10 @@ func (ss *specSelector) checkOps(n ast.Node) bool {
 }
 
 func (ss *specSelector) inspect(node ast.Node) {
-	if node != nil {
-		ast.Walk(syntaxVisitor(ss.visitLive), node)
+	if node == nil || ss.err != nil {
+		return
 	}
+	ast.Walk(syntaxVisitor(ss.visitLive), node)
 }
 
 // Folded operands contribute operators and constant dependencies, but
@@ -444,64 +492,84 @@ func (ss *specSelector) visitLive(n ast.Node) ast.Visitor {
 			return nil
 		}
 	case *ast.CallExpr:
-		if builtinName(info, n.Fun) == "panic" && len(n.Args) == 1 {
-			operands, err := panicOperands(ss.pkg, n.Args[0])
-			if err != nil {
-				ss.err = err
-				return nil
-			}
-			for _, operand := range operands {
-				ss.inspect(operand)
-			}
-			return nil
-		}
-		if t, ok := types.Unalias(info.TypeOf(n.Fun)).(*types.Named); ok && !info.Types[n.Fun].IsType() {
-			if _, ok := t.Underlying().(*types.Signature); ok {
-				ss.err = fmt.Errorf("%s: call through %s is unsupported: function values model equality only", ss.pkg.Fset.PositionFor(n.Pos(), false), t)
-				return nil
-			}
-		}
-		f, _ := calleeFunc(info, n.Fun)
-		ss.sel.opaque.observeCall(info, n, f)
-		if f != nil && len(ss.spec.Contracts) > 0 {
-			ss.markContract(f)
-		}
+		return ss.visitCall(n)
 	case *ast.Ident:
-		obj := info.Uses[n]
-		if f, ok := obj.(*types.Func); ok && ss.sel.nodes[f] != nil && f.Type().(*types.Signature).TypeParams().Len() > 0 {
-			if inst, ok := info.Instances[n]; ok {
-				concrete, err := ss.specialize(n.Pos(), f, inst)
-				if err != nil {
-					ss.err = err
-					return nil
-				}
-				obj = concrete
-				ss.sel.targets[inst.Type] = concrete
-			}
-		}
-		ss.visit(obj)
-		// Only a specialization reading the table needs its initializer's type facts.
-		if lit := ss.sel.tables[obj]; lit != nil && info.TypeOf(lit) == nil {
-			copyTableInfo(info, ss.selector.pkg.Info, lit)
-		}
+		ss.visitIdent(n)
 	case *ast.SelectorExpr:
-		if sel := info.Selections[n]; sel != nil {
-			if _, ok := sel.Recv().Underlying().(*types.Interface); ok && sel.Kind() == types.MethodVal {
-				ss.calls[n] = sel
-				ss.sel.methods.selectMethod(sel, n)
-			}
-			path := sel.Index()
-			if sel.Kind() != types.FieldVal {
-				path = path[:len(path)-1]
-			}
-			ss.sel.fields.mark(sel.Recv(), path)
-			ss.visit(sel.Obj())
-		}
+		ss.visitSelector(n)
 	}
 	return syntaxVisitor(ss.visitLive)
 }
 
+func (ss *specSelector) visitCall(n *ast.CallExpr) ast.Visitor {
+	info := ss.pkg.Info
+	if frontend.BuiltinName(info, n.Fun) == "panic" && len(n.Args) == 1 {
+		operands, err := PanicOperands(ss.pkg, n.Args[0])
+		if err != nil {
+			ss.err = err
+			return nil
+		}
+		for _, operand := range operands {
+			ss.inspect(operand)
+		}
+		return nil
+	}
+	if t, ok := types.Unalias(info.TypeOf(n.Fun)).(*types.Named); ok && !info.Types[n.Fun].IsType() {
+		if _, ok := t.Underlying().(*types.Signature); ok {
+			ss.err = fmt.Errorf("%s: call through %s is unsupported: function values model equality only", ss.pkg.Fset.PositionFor(n.Pos(), false), t)
+			return nil
+		}
+	}
+	f, _ := frontend.CalleeFunc(info, n.Fun)
+	ss.sel.opaque.observeCall(info, n, f)
+	if f != nil && len(ss.spec.Contracts) > 0 {
+		ss.markContract(f)
+	}
+	return syntaxVisitor(ss.visitLive)
+}
+
+func (ss *specSelector) visitIdent(n *ast.Ident) {
+	info := ss.pkg.Info
+	obj := info.Uses[n]
+	if f, ok := obj.(*types.Func); ok && ss.sel.nodes[f] != nil && f.Type().(*types.Signature).TypeParams().Len() > 0 {
+		if inst, ok := info.Instances[n]; ok {
+			concrete, err := ss.specialize(n.Pos(), f, inst)
+			if err != nil {
+				ss.err = err
+				return
+			}
+			obj = concrete
+			ss.sel.targets[inst.Type] = concrete
+		}
+	}
+	ss.visit(obj)
+	// Only a specialization reading the table needs its initializer's type facts.
+	if lit := ss.sel.tables[obj]; lit != nil && info.TypeOf(lit) == nil {
+		copyTableInfo(info, ss.selector.pkg.Info, lit)
+	}
+}
+
+func (ss *specSelector) visitSelector(n *ast.SelectorExpr) {
+	sel := ss.pkg.Info.Selections[n]
+	if sel == nil {
+		return
+	}
+	if _, ok := sel.Recv().Underlying().(*types.Interface); ok && sel.Kind() == types.MethodVal {
+		ss.calls[n] = sel
+		ss.sel.methods.selectMethod(sel, n)
+	}
+	path := sel.Index()
+	if sel.Kind() != types.FieldVal {
+		path = path[:len(path)-1]
+	}
+	ss.sel.fields.mark(sel.Recv(), path)
+	ss.visit(sel.Obj())
+}
+
 func (ss *specSelector) visit(obj types.Object) {
+	if ss.err != nil {
+		return
+	}
 	if f, ok := obj.(*types.Func); ok {
 		obj = f.Origin()
 	}
@@ -574,8 +642,8 @@ func (ss *specSelector) visit(obj types.Object) {
 func (ss *specSelector) expandCalls() (bool, error) {
 	count := len(ss.seen)
 	for _, sel := range ss.calls {
-		world, _ := ss.sel.worlds.implementors(sel.Recv())
-		if open, _ := worldPolicy(world); open {
+		world, _ := ss.sel.worlds.Lookup(sel.Recv())
+		if open, _ := WorldPolicy(world); open {
 			continue
 		}
 		for _, t := range world {
@@ -593,16 +661,21 @@ func (ss *specSelector) expandCalls() (bool, error) {
 	return len(ss.seen) > count, ss.err
 }
 
-func isString(t types.Type) bool {
-	if t == nil {
-		return false
+// ScanParams returns the receiver (if any) followed by all parameters of f.
+func ScanParams(f *types.Func) []*types.Var {
+	sig := f.Type().(*types.Signature)
+	params := []*types.Var{}
+	if r := sig.Recv(); r != nil {
+		params = append(params, r)
 	}
-	b, ok := t.Underlying().(*types.Basic)
-	return ok && b.Info()&types.IsString != 0
+	for v := range sig.Params().Variables() {
+		params = append(params, v)
+	}
+	return params
 }
 
 // resolveCall finds the package function "F" or method "T.M" named by a spec step.
-func resolveCall(pkg *frontend.TypedPackage, call string) *types.Func {
+func resolveCall(pkg *frontend.Package, call string) *types.Func {
 	name, method, qualified := strings.Cut(call, ".")
 	obj := pkg.Pkg.Scope().Lookup(name)
 	if qualified {
@@ -626,7 +699,7 @@ func (s *selector) resolveContract(name string) *types.Func {
 	if f := s.contracts[name]; f != nil {
 		return f
 	}
-	if f := resolveCall(s.pkg, name); f != nil && callName(s.pkg, f) == name {
+	if f := resolveCall(s.pkg, name); f != nil && CallName(s.pkg, f) == name {
 		return f
 	}
 	for _, imp := range s.pkg.Pkg.Imports() {
@@ -645,46 +718,30 @@ func (s *selector) resolveContract(name string) *types.Func {
 			}
 			recv := fn.Signature().Recv()
 			if fn.Pkg() != s.pkg.Pkg || recv != nil && types.IsInterface(recv.Type()) {
-				s.externs[callName(s.pkg, fn)] = fn.Origin()
+				s.externs[CallName(s.pkg, fn)] = fn.Origin()
 			}
 		}
 	}
 	return s.externs[name]
 }
 
-func callName(pkg *frontend.TypedPackage, f *types.Func) string {
+// CallName returns the local name for package-local functions or the full qualified name for imports.
+func CallName(pkg *frontend.Package, f *types.Func) string {
 	if f.Pkg() != nil && f.Pkg() != pkg.Pkg {
 		return f.FullName()
 	}
-	return LocalFuncName(f)
+	return frontend.FuncName(f)
 }
 
-// LocalFuncName returns the package-local function or receiver-qualified method name.
-func LocalFuncName(f *types.Func) string {
-	if r := f.Type().(*types.Signature).Recv(); r != nil {
-		t := r.Type()
-		if p, ok := t.(*types.Pointer); ok {
-			t = p.Elem()
-		}
-		return types.TypeString(t, func(*types.Package) string { return "" }) + "." + f.Name()
-	}
-	return f.Name()
-}
-
-func markContractFields(fields fieldUses, f *types.Func, names map[string]bool) {
+func markContractFields(fields FieldUses, f *types.Func, names map[string]bool) {
 	sig := f.Type().(*types.Signature)
 	mark := func(v *types.Var, name string) {
 		if names[name] {
 			fields.whole(v.Type())
 		}
 	}
-	offset := 0
-	if r := sig.Recv(); r != nil {
-		mark(r, "arg0")
-		offset++
-	}
-	for i := range sig.Params().Len() {
-		mark(sig.Params().At(i), fmt.Sprintf("arg%d", offset+i))
+	for i, v := range ScanParams(f) {
+		mark(v, fmt.Sprintf("arg%d", i))
 	}
 	for i := range sig.Results().Len() {
 		mark(sig.Results().At(i), fmt.Sprintf("result%d", i))
@@ -692,7 +749,7 @@ func markContractFields(fields fieldUses, f *types.Func, names map[string]bool) 
 }
 
 // Index globals referenced by each init, following calls to package functions.
-func initDependencies(pkg *frontend.TypedPackage, nodes map[types.Object]ast.Node, inits []types.Object, opaque map[types.Object]bool) map[types.Object][]types.Object {
+func initDependencies(pkg *frontend.Package, nodes map[types.Object]ast.Node, inits []types.Object, opaque map[types.Object]bool) map[types.Object][]types.Object {
 	byGlobal := map[types.Object][]types.Object{}
 	for _, init := range inits {
 		seen := map[types.Object]bool{}

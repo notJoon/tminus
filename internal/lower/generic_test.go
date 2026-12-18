@@ -8,9 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/notJoon/tminus/internal/callclosure"
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 	"github.com/notJoon/tminus/internal/ircheck"
+	"github.com/notJoon/tminus/internal/spec"
 )
 
 func TestTableInfoOnlyForReaders(t *testing.T) {
@@ -30,18 +32,25 @@ func Run(x int) int { return table[x] + read(x) + id(x) }`
 		t.Fatal(err)
 	}
 	root := pkg.Pkg.Scope().Lookup("Run").(*types.Func)
-	sel, err := selectRoots(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{{ID: "Run"}}}, root, rootNone)
+	sel, err := callclosure.Build(pkg, &spec.Suite{Specs: []spec.Case{{ID: "Run"}}}, root, ModeFunction)
 	if err != nil {
 		t.Fatal(err)
 	}
-	lit := sel.tables[pkg.Pkg.Scope().Lookup("table")]
-	if lit == nil || len(sel.contexts) != 2 {
-		t.Fatal("expected one table and two specializations")
+	lit := sel.Table(pkg.Pkg.Scope().Lookup("table"))
+	if lit == nil {
+		t.Fatal("expected one constant table")
 	}
-	for fn, ctx := range sel.contexts {
-		if got := ctx.Info.TypeOf(lit) != nil; got != (fn.Name() == "read[int]") {
-			t.Errorf("%s has table info = %t", fn.Name(), got)
+	specializations := 0
+	for _, obj := range sel.Decls {
+		if ctx := sel.Context(obj); ctx != nil {
+			specializations++
+			if got := ctx.Info.TypeOf(lit) != nil; got != (obj.Name() == "read[int]") {
+				t.Errorf("%s has table info = %t", obj.Name(), got)
+			}
 		}
+	}
+	if specializations != 2 {
+		t.Fatalf("expected two specializations, got %d", specializations)
 	}
 }
 
@@ -72,11 +81,11 @@ func Run() int { return first() + second() }
 	run := pkg.Pkg.Scope().Lookup("Run").(*types.Func)
 	var baseline []byte
 	for range 8 {
-		prog, err := LowerFunction(pkg, run)
+		prog, err := Func(pkg, run, ModeFunction)
 		if err != nil {
 			t.Fatal(err)
 		}
-		checked, err := ircheck.Check(prog)
+		checked, err := ircheck.Validate(prog)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -116,11 +125,11 @@ func CallErrorMethod() string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prog, err := LowerFunction(pkg, pkg.Pkg.Scope().Lookup("MakeErr").(*types.Func))
+	prog, err := Func(pkg, pkg.Pkg.Scope().Lookup("MakeErr").(*types.Func), ModeFunction)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ircheck.Check(prog); err != nil {
+	if _, err := ircheck.Validate(prog); err != nil {
 		t.Fatal(err)
 	}
 	var foundOpenError bool
@@ -137,7 +146,7 @@ func CallErrorMethod() string {
 	}
 
 	callErr := pkg.Pkg.Scope().Lookup("CallErrorMethod").(*types.Func)
-	if _, err := LowerFunction(pkg, callErr); err == nil || !strings.Contains(err.Error(), "sample.go:11:") || !strings.Contains(err.Error(), "opaque errors do not model Error") {
+	if _, err := Func(pkg, callErr, ModeFunction); err == nil || !strings.Contains(err.Error(), "sample.go:11:") || !strings.Contains(err.Error(), "opaque errors do not model Error") {
 		t.Fatalf("expected positioned opaque Error() rejection, got %v", err)
 	}
 }
@@ -197,8 +206,36 @@ func LocalInterfaceUpdateOrder(x int) int {
 		{"LocalInterfaceUpdateOrder", "unsupported compound assignment evaluation order"},
 	} {
 		fn := pkg.Pkg.Scope().Lookup(tc.fn).(*types.Func)
-		if _, err := LowerFunction(pkg, fn); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if _, err := Func(pkg, fn, ModeFunction); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("%s: expected %q, got %v", tc.fn, tc.want, err)
 		}
+	}
+}
+
+func TestImplicitConstInheritsValue(t *testing.T) {
+	dir := t.TempDir()
+	const src = `package sample
+const (
+	A = iota + 1
+	B
+)
+func Run() int { return B }`
+	for name, body := range map[string]string{"go.mod": "module sample\n", "sample.go": src} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pkg, err := frontend.Load(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := pkg.Pkg.Scope().Lookup("Run").(*types.Func)
+	sel, err := callclosure.Build(pkg, &spec.Suite{Specs: []spec.Case{{ID: "Run"}}}, root, ModeFunction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := sel.Node(pkg.Pkg.Scope().Lookup("A")), sel.Node(pkg.Pkg.Scope().Lookup("B"))
+	if a == nil || b != a {
+		t.Fatalf("B node = %v, want A's value %v", b, a)
 	}
 }
