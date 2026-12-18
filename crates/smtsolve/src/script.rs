@@ -1,19 +1,92 @@
-//! Top-level command scanner for SMT-LIB2 text. Terms are skipped, not parsed.
+//! Parsing and validation of top-level SMT-LIB2 commands.
 
 use std::fmt;
 
-use crate::ScriptError;
+/// Rejection reason when validating or splitting an SMT-LIB2 script.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ScriptError {
+    #[error("missing top-level (check-sat)")]
+    MissingCheckSat,
+    #[error("multiple top-level (check-sat) commands")]
+    MultipleCheckSat,
+    #[error("(check-sat) must be the final top-level command")]
+    TrailingCommands,
+    #[error("(check-sat) takes no arguments")]
+    MalformedCheckSat,
+    #[error("forbidden top-level command: {0}")]
+    ForbiddenCommand(String),
+    #[error("invalid SMT-LIB2 syntax: {0}")]
+    Syntax(&'static str),
+}
 
-pub(crate) struct TopCommand<'a> {
-    pub start: usize,
-    pub end: usize,
-    pub head: Head<'a>,
+/// A CLI script split into its optional leading `set-logic` and the body before `(check-sat)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CliScript<'a> {
+    pub logic: Option<&'a str>,
+    pub body: &'a str,
+}
+
+impl<'a> CliScript<'a> {
+    /// Splits a CLI script ending in a single `(check-sat)`. `set-logic` may only come first.
+    pub fn parse(script: &'a str) -> Result<Self, ScriptError> {
+        let mut logic = None;
+        let mut body_start = 0;
+        let mut check_sat = None;
+
+        for (index, cmd) in Scanner::new(script).enumerate() {
+            let cmd = cmd?;
+            if check_sat.is_some() {
+                return Err(if cmd.head == Head::CheckSat {
+                    ScriptError::MultipleCheckSat
+                } else {
+                    ScriptError::TrailingCommands
+                });
+            }
+
+            match cmd.head {
+                Head::SetLogic if index == 0 => {
+                    logic = Some(cmd.args);
+                    body_start = cmd.end;
+                }
+                Head::CheckSat if cmd.args.is_empty() => check_sat = Some(cmd.start),
+                Head::CheckSat => return Err(ScriptError::MalformedCheckSat),
+                Head::Body(_) => {}
+                head @ (Head::SetLogic | Head::Other(_)) => {
+                    return Err(ScriptError::ForbiddenCommand(head.to_string()));
+                }
+            }
+        }
+
+        let end = check_sat.ok_or(ScriptError::MissingCheckSat)?;
+        Ok(Self {
+            logic,
+            body: &script[body_start..end],
+        })
+    }
+}
+
+/// Splits a CLI script using [`CliScript::parse`].
+pub fn split_cli_script(script: &str) -> Result<CliScript<'_>, ScriptError> {
+    CliScript::parse(script)
+}
+
+pub(super) fn validate_body(body: &str) -> Result<(), ScriptError> {
+    Scanner::new(body).try_for_each(|cmd| match cmd?.head {
+        Head::Body(_) => Ok(()),
+        head => Err(ScriptError::ForbiddenCommand(head.to_string())),
+    })
+}
+
+struct TopCommand<'a> {
+    start: usize,
+    end: usize,
+    head: Head<'a>,
     /// Trimmed text between the head and the closing parenthesis.
-    pub args: &'a str,
+    args: &'a str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Head<'a> {
+enum Head<'a> {
     SetLogic,
     CheckSat,
     /// Declarations, definitions, assert and set-info. Z3 silently ignores or resets on others.
@@ -45,13 +118,13 @@ impl fmt::Display for Head<'_> {
 }
 
 /// Yields each top-level command in order. Stops after the first error.
-pub(crate) struct Scanner<'a> {
+struct Scanner<'a> {
     text: &'a str,
     pos: usize,
 }
 
 impl<'a> Scanner<'a> {
-    pub(crate) fn new(text: &'a str) -> Self {
+    fn new(text: &'a str) -> Self {
         Self { text, pos: 0 }
     }
 
@@ -182,4 +255,80 @@ fn is_delimiter(b: u8) -> bool {
         b,
         b' ' | b'\t' | b'\r' | b'\n' | b'(' | b')' | b';' | b'"' | b'|'
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_strips_single_final_check_sat() {
+        let script = "(set-logic ALL)\n(declare-const x Int)\n(assert (> x 0))\n(check-sat)\n";
+        assert_eq!(
+            CliScript::parse(script),
+            Ok(CliScript {
+                logic: Some("ALL"),
+                body: "\n(declare-const x Int)\n(assert (> x 0))\n",
+            })
+        );
+        assert_eq!(
+            split_cli_script("(declare-const x Int)\n(set-logic ALL)\n(check-sat)\n"),
+            Err(ScriptError::ForbiddenCommand("set-logic".into()))
+        );
+    }
+
+    #[test]
+    fn split_rejects_missing_multiple_and_non_final_check_sat() {
+        assert_eq!(
+            split_cli_script("(declare-const x Int)\n(assert (> x 0))\n"),
+            Err(ScriptError::MissingCheckSat)
+        );
+        assert_eq!(
+            split_cli_script("(declare-const x Int)\n(check-sat)\n(check-sat)\n"),
+            Err(ScriptError::MultipleCheckSat)
+        );
+        assert_eq!(
+            split_cli_script("(declare-const x Int)\n(check-sat)\n(assert (> x 0))\n"),
+            Err(ScriptError::TrailingCommands)
+        );
+        assert_eq!(
+            split_cli_script("(declare-const b Bool)\n(check-sat b)\n"),
+            Err(ScriptError::MalformedCheckSat)
+        );
+    }
+
+    #[test]
+    fn split_ignores_check_sat_in_comments_strings_and_quoted_symbols() {
+        let only_decoy = concat!(
+            "; (check-sat)\n",
+            "(declare-const |(check-sat)| String)\n",
+            "(assert (= |(check-sat)| \"(check-sat) \"\"(check-sat)\"\"\"))\n",
+        );
+        assert_eq!(
+            split_cli_script(only_decoy),
+            Err(ScriptError::MissingCheckSat)
+        );
+
+        let with_final = format!("{only_decoy}(check-sat)\n");
+        let split = split_cli_script(&with_final).unwrap();
+        assert_eq!(split.body, only_decoy);
+    }
+
+    #[test]
+    fn split_rejects_output_and_control_commands() {
+        for cmd in [
+            "(get-model)",
+            "(check-sat-assuming (true))",
+            "(|get-model|)",
+        ] {
+            let script = format!("(declare-const x Int)\n{cmd}\n(check-sat)\n");
+            assert!(
+                matches!(
+                    split_cli_script(&script),
+                    Err(ScriptError::ForbiddenCommand(_))
+                ),
+                "expected {cmd} to be rejected"
+            );
+        }
+    }
 }

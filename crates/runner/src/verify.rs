@@ -1,9 +1,10 @@
 //! Per-spec verification pipeline: index IR in an isolated subprocess, run VC
 //! generation and SMT solving under a wall-clock budget, and project results.
+use crate::output::error_row;
 use crate::playback::{Replay, run_playback};
 use runner::report::{BuildError, ReportedAssumption, ReportedObligation, SpecResult};
-use runner::{SolverOutcome, Verdict, run_safety_scan, run_with_model};
 use smtenc::{EncoderConfig, encode};
+use smtsolve::{SolverOutcome, Verdict, run_safety_scan, run_with_model};
 use std::env;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -29,20 +30,50 @@ pub struct WorkerOptions {
     pub raw_model: bool,
 }
 
+/// Metadata available before a spec has been verified.
+#[derive(serde::Deserialize, serde::Serialize)]
+pub struct IndexedSpec {
+    pub id: String,
+    expect: String,
+    check_safety: bool,
+    ir_hash: Option<String>,
+}
+
+impl IndexedSpec {
+    fn new(spec: &Spec, ir_hash: Option<String>) -> Self {
+        Self {
+            id: spec.id.clone(),
+            expect: expect_label(spec.expect).into(),
+            check_safety: spec.check_safety,
+            ir_hash,
+        }
+    }
+
+    fn into_row(self) -> SpecResult {
+        SpecResult {
+            id: self.id,
+            expect: self.expect,
+            check_safety: self.check_safety,
+            ir_hash: self.ir_hash,
+            ..Default::default()
+        }
+    }
+}
+
 /// Wire framing shared exclusively between `read_ir` and `ProgramInput::load`.
 /// Appending a trailing JSON index newline-delimited after raw IR bytes avoids
 /// base64/JSON-escaping multi-megabyte lowered programs over IPC.
 mod indexed_ir {
     use super::*;
 
-    pub fn write(mut out: impl Write, raw: &[u8], specs: &[SpecResult]) -> io::Result<()> {
+    pub fn write(mut out: impl Write, raw: &[u8], specs: &[IndexedSpec]) -> io::Result<()> {
         out.write_all(raw)?;
         out.write_all(b"\n")?;
         serde_json::to_writer(out, specs)?;
         Ok(())
     }
 
-    pub fn read(mut framed: Vec<u8>) -> io::Result<(Vec<u8>, Vec<SpecResult>)> {
+    pub fn read(mut framed: Vec<u8>) -> io::Result<(Vec<u8>, Vec<IndexedSpec>)> {
         let split = framed
             .iter()
             .rposition(|&byte| byte == b'\n')
@@ -68,7 +99,7 @@ impl ProgramInput<'_> {
 
     /// Reads and indexes the program in a child so a blocked read or slow parse
     /// still honours the timeout.
-    pub fn load(&self, hash: bool, timeout: Duration) -> io::Result<(Vec<u8>, Vec<SpecResult>)> {
+    pub fn load(&self, hash: bool, timeout: Duration) -> io::Result<(Vec<u8>, Vec<IndexedSpec>)> {
         let mut cmd = Command::new(env::current_exe()?);
         cmd.arg("read-ir");
         if hash {
@@ -86,33 +117,7 @@ impl ProgramInput<'_> {
     }
 }
 
-/// Constructs a placeholder row for an input or target that failed before a spec
-/// expectation could be loaded (`expect` stays empty so Markdown omits `ms`).
-pub fn unrun_row(id: impl Into<String>) -> SpecResult {
-    SpecResult {
-        id: id.into(),
-        ..Default::default()
-    }
-}
-
-/// Projects a stage failure or timeout onto an existing `SpecResult` header.
-pub fn error_row(base: SpecResult, stage: &str, err: &io::Error) -> SpecResult {
-    SpecResult {
-        verdict: if err.kind() == io::ErrorKind::TimedOut {
-            "timeout"
-        } else {
-            "error"
-        }
-        .into(),
-        error: Some(BuildError {
-            stage: stage.into(),
-            message: err.to_string(),
-        }),
-        ..base
-    }
-}
-
-fn spec_index(raw: &[u8], hash: bool) -> io::Result<Vec<SpecResult>> {
+fn spec_index(raw: &[u8], hash: bool) -> io::Result<Vec<IndexedSpec>> {
     let program = vcgen::parse_program(raw).map_err(io::Error::other)?;
     if program.specs.is_empty() {
         return Err(io::Error::other("program contains no specs"));
@@ -129,10 +134,7 @@ fn spec_index(raw: &[u8], hash: bool) -> io::Result<Vec<SpecResult>> {
                 .as_ref()
                 .map(|ir| crate::drift::ir_hash(ir, index).map_err(io::Error::other))
                 .transpose()?;
-            Ok(SpecResult {
-                ir_hash,
-                ..base_result(spec)
-            })
+            Ok(IndexedSpec::new(spec, ir_hash))
         })
         .collect()
 }
@@ -193,7 +195,7 @@ impl VerificationMode<'_> {
         &self,
         raw: &[u8],
         index: usize,
-        base: SpecResult,
+        base: IndexedSpec,
         timeout: Duration,
         raw_model: bool,
     ) -> SpecResult {
@@ -249,24 +251,15 @@ impl VerificationMode<'_> {
             }
             Err(err) => SpecResult {
                 elapsed_ms: start.elapsed().as_millis(),
-                ..error_row(base, "verify", &err)
+                ..error_row(base.into_row(), "verify", &err)
             },
         }
     }
 }
 
-fn base_result(spec: &Spec) -> SpecResult {
-    SpecResult {
-        id: spec.id.clone(),
-        expect: expect_label(spec.expect).into(),
-        check_safety: spec.check_safety,
-        ..Default::default()
-    }
-}
-
 fn verify(program: &Program, spec: &Spec, timeout: Duration, opts: WorkerOptions) -> WorkerResult {
     let start = Instant::now();
-    let base = base_result(spec);
+    let base = IndexedSpec::new(spec, None).into_row();
     let vc = match generate(program, spec) {
         Ok(vc) => vc,
         Err(e) => {
@@ -481,21 +474,21 @@ mod tests {
 
     #[test]
     fn lowered_parse_timeouts_keep_distinct_baseline_ids() {
-        let rows = ["First", "Second"].map(|id| {
+        let mut report = crate::output::Report::default();
+        for id in ["First", "Second"] {
             let input = ProgramInput::Lowered {
                 id: id.into(),
                 raw: b"invalid".to_vec(),
             };
             let err = input.load(false, Duration::ZERO).err().unwrap();
-            let row = error_row(unrun_row(input.id()), "input", &err);
-            assert_eq!(row.verdict, "timeout");
-            row
-        });
+            report.push_unrun(input.id(), "input", &err, None);
+        }
         let path = env::temp_dir().join(format!("tminus-parse-{}.json", std::process::id()));
-        std::fs::write(&path, serde_json::to_vec(&rows).unwrap()).unwrap();
+        std::fs::write(&path, report.to_json()).unwrap();
         let baseline = runner::report::indexed(&path, |row: &SpecResult| &row.id);
         std::fs::remove_file(path).unwrap();
         let baseline = baseline.unwrap();
-        assert!(baseline.contains_key("First") && baseline.contains_key("Second"));
+        assert_eq!(baseline["First"].verdict, "timeout");
+        assert_eq!(baseline["Second"].verdict, "timeout");
     }
 }

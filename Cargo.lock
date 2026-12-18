@@ -283,9 +283,8 @@ dependencies = [
  "serde_json",
  "sha2",
  "smtenc",
- "thiserror",
+ "smtsolve",
  "vcgen",
- "z3",
 ]
 
 [[package]]
@@ -348,6 +347,16 @@ version = "0.1.0"
 dependencies = [
  "indexmap",
  "num-bigint",
+ "thiserror",
+ "vcgen",
+ "z3",
+]
+
+[[package]]
+name = "smtsolve"
+version = "0.1.0"
+dependencies = [
+ "smtenc",
  "thiserror",
  "vcgen",
  "z3",

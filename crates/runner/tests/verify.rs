@@ -8,6 +8,48 @@ const EXCHANGE_GOLDEN: &str =
     include_str!("../../../testdata/exchange/exchange.program.golden.json");
 
 #[test]
+fn only_reports_a_missing_spec_after_a_complete_search() {
+    let bin = env!("CARGO_BIN_EXE_tminus");
+    let absent = Path::new(env!("CARGO_MANIFEST_DIR")).join("does-not-exist");
+    let missing_lower = Command::new(bin)
+        .env("TMINUS_LOWER", &absent)
+        .args(["--only", "X", "test", "."])
+        .output()
+        .unwrap();
+    assert_eq!(missing_lower.status.code(), Some(2));
+    let diagnostic = String::from_utf8(missing_lower.stdout).unwrap();
+    assert!(diagnostic.contains("TMINUS_LOWER="), "{diagnostic}");
+    assert!(!diagnostic.contains("no spec matched"), "{diagnostic}");
+
+    let missing_ir = Command::new(bin)
+        .args(["--only", "X"])
+        .arg(absent.with_extension("json"))
+        .output()
+        .unwrap();
+    assert_eq!(missing_ir.status.code(), Some(1));
+    assert!(
+        !String::from_utf8(missing_ir.stdout)
+            .unwrap()
+            .contains("no spec matched")
+    );
+
+    let no_match = Command::new(bin)
+        .args(["--only", "X"])
+        .arg(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../testdata/quotient/quotient.program.golden.json"),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(no_match.status.code(), Some(1));
+    assert!(
+        String::from_utf8(no_match.stdout)
+            .unwrap()
+            .contains("no spec matched X")
+    );
+}
+
+#[test]
 fn tminus_cli_outputs_and_rejections() {
     let bin = env!("CARGO_BIN_EXE_tminus");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
