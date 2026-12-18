@@ -147,7 +147,7 @@ func (fb *funcBuilder) sliceLiteral(e *ast.CompositeLit, sliceTy, elemTy ir.Type
 	}
 	n := int64(len(values))
 	arrTy := fb.l.types.intern(ir.ArrayType{Len: n, Elem: elemTy})
-	ptrTy := fb.l.types.intern(ir.PointerType{Elem: arrTy})
+	ptrTy := fb.l.types.backingArrayPtr(arrTy, fb.l.pkg.Info.TypeOf(e), n)
 	arrPtr := fb.allocValue(ptrTy)
 	fb.emit(ir.New{Origin: fb.at(e), Dst: arrPtr, Type: arrTy})
 	idxTy := fb.l.types.int64Type()
@@ -219,7 +219,7 @@ func (fb *funcBuilder) lowerMake(c *ast.CallExpr) ([]ir.Operand, error) {
 	idxTy := fb.l.types.int64Type()
 	if lenConst && capConst {
 		arrTy := fb.l.types.intern(ir.ArrayType{Len: capacity, Elem: slice.Elem})
-		ptrTy := fb.l.types.intern(ir.PointerType{Elem: arrTy})
+		ptrTy := fb.l.types.backingArrayPtr(arrTy, fb.l.pkg.Info.TypeOf(c), capacity)
 		arrPtr := fb.allocValue(ptrTy)
 		fb.emit(ir.New{Origin: fb.at(c), Dst: arrPtr, Type: arrTy})
 		lo := ir.Const{Type: idxTy, Int: big.NewInt(0)}

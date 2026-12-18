@@ -489,7 +489,11 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 		if !sameType(fc.prog, dstTy, s.Type) {
 			return fmt.Errorf("eval result type %d does not match Dst type %d", s.Type, dstTy)
 		}
-		return fc.checkEvalOp(s.Op, argTys, dstTy)
+		err = fc.checkEvalOp(s, argTys, dstTy)
+		if err != nil && s.Span != nil {
+			return fmt.Errorf("%s:%d:%d: %w", fc.prog.Files[s.Span.File].Path, s.Span.Line, s.Span.Col, err)
+		}
+		return err
 	case ir.Call:
 		if id := s.Callee.Contract; id != nil {
 			if (s.Callee.Kind != ir.CalleeExtern && s.Callee.Kind != ir.CalleeIface) || !inRange(*id, len(fc.prog.ContractTargets)) || fc.prog.ContractTargets[*id] != s.Callee.Name {
@@ -593,8 +597,14 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 			if b.Name == "" {
 				return fmt.Errorf("raw bind[%d]: empty name", i)
 			}
-			if _, err := fc.operandType(b.Val); err != nil {
+			ty, err := fc.operandType(b.Val)
+			if err != nil {
 				return err
+			}
+			if ptr, ok := fc.underlying(ty).(ir.PointerType); ok && ptr.ZeroSize && b.Referenced {
+				if _, nilPtr := b.Val.(ir.Const); !nilPtr {
+					return fmt.Errorf("raw binding %s: cannot observe pointers to zero-size type", b.Name)
+				}
 			}
 		}
 		_, err := fc.defineValue(s.Dst)

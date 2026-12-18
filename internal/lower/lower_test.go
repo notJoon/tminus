@@ -261,7 +261,11 @@ func TestUnsupportedOperationsHavePosition(t *testing.T) {
 			pkg, err := frontend.Load(dir, nil)
 			if err == nil {
 				spec := frontend.VerificationSpec{ID: "reject", Decls: []frontend.DeclSpec{{Name: "x", Type: "int"}}, Steps: []frontend.CallStep{{Call: "F", Args: []string{"x"}, Returns: []string{"r"}}}, Postconditions: []string{"true"}}
-				_, err = lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+				var prog *ir.Program
+				prog, err = lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+				if err == nil {
+					_, err = ircheck.Check(prog)
+				}
 			}
 			if err == nil || !strings.Contains(err.Error(), line) || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v", err)

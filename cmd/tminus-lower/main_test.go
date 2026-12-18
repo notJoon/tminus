@@ -116,7 +116,15 @@ func (tagged) Marker() {}
 func (tagged) Unwrap() error { return nil }
 func VerifySample(){ var v marked = tagged{}; _, ok := v.(interface{Unwrap() error}); proof.Assert(ok && errors.New("x") != nil) }`, "")
 	check(`import "errors"
-func VerifySample(){ var v any = errors.New("x"); _, ok := v.(interface{Unwrap() error}); proof.Assert(!ok) }`, "opaque errors do not model Unwrap")
+type Local int
+func VerifySample(){ var v any = Local(1); _ = errors.New("x"); _, ok := v.(interface{Unwrap() error}); proof.Assert(!ok) }`, "")
+	check(`import "fmt"
+type Local int
+func VerifySample(){ var v any = Local(1); _ = fmt.Errorf("%w", fmt.Errorf("inner")); _, ok := v.(interface{Unwrap() error}); proof.Assert(!ok) }`, "opaque errors do not model Unwrap")
+	check(`import "fmt"
+func VerifySample(){ var v any = fmt.Errorf("literal %%w"); _, ok := v.(interface{Unwrap() error}); proof.Assert(!ok) }`, "")
+	check(`import "fmt"
+func VerifySample(format string){ var v any = fmt.Errorf(format, fmt.Errorf("inner")); _, ok := v.(interface{Unwrap() error}); proof.Assert(!ok) }`, "opaque errors do not model Unwrap")
 	for _, result := range []string{"error", "[]error"} {
 		check(`import "fmt"
 func VerifySample(){ err := fmt.Errorf("wrapped: %w", fmt.Errorf("inner")); _, ok := err.(interface{Unwrap() `+result+`}); proof.Assert(ok) }`, "opaque errors do not model Unwrap")

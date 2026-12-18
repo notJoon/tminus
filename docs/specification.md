@@ -192,7 +192,7 @@ Adding an empty string preserves the other operand. Queries with symbolic concat
 
 **Slices.** Slices with scalar elements support symbolic lengths and capacities. A two-index reslice checks an explicit upper bound against capacity and defaults to the current length when omitted. In a predicate, `(select post_s 0)` reads the first element of the captured window. A named return captures the elements when the call returns. An observed field captures them at the corresponding snapshot. Indices outside the window yield the element type’s zero value. The predicate binding represents contents only, so nil and empty slices have the same binding.
 
-**Pointers.** A pointer binds to an integer object ID. Zero denotes nil, and equal nonzero IDs denote aliases. Each top-level pointer declaration allocates a distinct non-nil object with a symbolic pointee. Passing the same declaration twice passes the same pointer. Assignments can establish aliases later.
+**Pointers.** A pointer binds to an integer object ID. Zero denotes nil, and equal nonzero IDs denote aliases. For zero-size pointees, Go code can compare a pointer with nil. Raw SMT predicates cannot bind its object ID because distinct allocations may compare equal. Each top-level pointer declaration allocates a distinct non-nil object with a symbolic pointee. Passing the same declaration twice passes the same pointer. Assignments can establish aliases later.
 
 **Structs.** Scalar and array fields start symbolic, and pointer fields start nil. Whole-struct snapshots compare by value as integer arrays in field declaration and array-index order. Boolean leaves encode as 0 or 1. Structs with string fields require individual field observation.
 

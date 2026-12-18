@@ -75,6 +75,7 @@ func LowerSelected(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, select
 		targets:     selection.targets,
 		tables:      selection.tables,
 		opaqueError: selection.opaqueError,
+		mayWrap:     selection.mayWrap,
 		dispatchIDs: make(map[dispatchKey]ir.FuncID),
 	}
 
@@ -144,6 +145,7 @@ type lowerer struct {
 	fileIDs     map[*token.File]ir.FileID
 	funcIDs     map[*types.Func]ir.FuncID
 	opaqueError *types.Named
+	mayWrap     bool
 	tables      map[types.Object]*ast.CompositeLit
 	targets     map[types.Type]*types.Func
 	contractIDs map[*types.Func]*ir.ContractID

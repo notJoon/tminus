@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"maps"
 	"strings"
 
 	"github.com/notJoon/tminus/internal/frontend"
@@ -60,15 +59,7 @@ outer:
 	}
 	ctx := *s.pkg
 	// The body is shared by every instantiation, so each needs its own Info.
-	// Copying the package entries keeps package-level nodes resolvable from it.
 	ctx.Info = frontend.NewTypeInfo()
-	maps.Copy(ctx.Info.Types, s.pkg.Info.Types)
-	maps.Copy(ctx.Info.Defs, s.pkg.Info.Defs)
-	maps.Copy(ctx.Info.Uses, s.pkg.Info.Uses)
-	maps.Copy(ctx.Info.Implicits, s.pkg.Info.Implicits)
-	maps.Copy(ctx.Info.Selections, s.pkg.Info.Selections)
-	maps.Copy(ctx.Info.Scopes, s.pkg.Info.Scopes)
-	maps.Copy(ctx.Info.Instances, s.pkg.Info.Instances)
 	sig := *decl.Type
 	sig.TypeParams = nil
 	lit := &ast.FuncLit{Type: &sig, Body: decl.Body}
@@ -84,4 +75,28 @@ outer:
 	s.sel.contexts[concrete] = &ctx
 	s.instances[f] = append(s.instances[f], specialization{args, concrete})
 	return concrete, nil
+}
+
+func copyTableInfo(dst, src *types.Info, lit *ast.CompositeLit) {
+	ast.Inspect(lit, func(n ast.Node) bool {
+		if expr, ok := n.(ast.Expr); ok {
+			copyEntry(dst.Types, src.Types, expr)
+		}
+		switch n := n.(type) {
+		case *ast.Ident:
+			copyEntry(dst.Defs, src.Defs, n)
+			copyEntry(dst.Uses, src.Uses, n)
+			copyEntry(dst.Instances, src.Instances, n)
+		case *ast.SelectorExpr:
+			copyEntry(dst.Selections, src.Selections, n)
+		}
+		copyEntry(dst.Implicits, src.Implicits, n)
+		return true
+	})
+}
+
+func copyEntry[K comparable, V any](dst, src map[K]V, key K) {
+	if value, ok := src[key]; ok {
+		dst[key] = value
+	}
 }

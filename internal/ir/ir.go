@@ -10,7 +10,7 @@
 package ir
 
 // Version is the JSON format version written to Program.Version.
-const Version = 4
+const Version = 5
 
 type (
 	ContractID int

@@ -185,7 +185,7 @@ func (tt *typeTable) typeID(t types.Type) (ir.TypeID, error) {
 		if err != nil {
 			return 0, err
 		}
-		return tt.intern(ir.PointerType{Elem: elem}), nil
+		return tt.intern(ir.PointerType{Elem: elem, ZeroSize: amd64Sizes.Sizeof(t.Elem()) == 0}), nil
 	case *types.Basic:
 		if t.Info()&types.IsString != 0 {
 			return tt.stringType(), nil
@@ -253,4 +253,11 @@ func identicalKey[T interface {
 		}
 	}
 	return t, false
+}
+
+// backingArrayPtr interns the pointer to a slice's backing array, sized like the Go array type
+// so zero-size detection agrees with typeID.
+func (tt *typeTable) backingArrayPtr(arrTy ir.TypeID, slice types.Type, n int64) ir.TypeID {
+	goArr := types.NewArray(slice.Underlying().(*types.Slice).Elem(), n)
+	return tt.intern(ir.PointerType{Elem: arrTy, ZeroSize: amd64Sizes.Sizeof(goArr) == 0})
 }

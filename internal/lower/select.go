@@ -39,6 +39,7 @@ type specSelection struct {
 type Selection struct {
 	tables          map[types.Object]*ast.CompositeLit
 	opaqueError     *types.Named
+	mayWrap         bool
 	targets         map[types.Type]*types.Func
 	contexts        map[types.Object]*frontend.TypedPackage
 	root            *types.Func
@@ -119,6 +120,11 @@ func selectRoots(pkg *frontend.TypedPackage, suite *frontend.SuiteSpec, root *ty
 		}
 	}
 
+	for _, ctx := range s.sel.contexts {
+		for _, lit := range s.sel.tables {
+			copyTableInfo(ctx.Info, pkg.Info, lit)
+		}
+	}
 	for obj := range s.all {
 		s.sel.Decls = append(s.sel.Decls, obj)
 	}
@@ -461,9 +467,15 @@ func (ss *specSelector) visitLive(n ast.Node) ast.Visitor {
 			}
 		}
 		f, _ := calleeFunc(info, n.Fun)
-		if errorConstructor(f) && ss.sel.opaqueError == nil {
-			ss.sel.opaqueError = opaqueErrorType()
-			ss.pendingTypes = append(ss.pendingTypes, ss.sel.opaqueError)
+		if errorConstructor(f) {
+			if ss.sel.opaqueError == nil {
+				ss.sel.opaqueError = opaqueErrorType()
+				ss.pendingTypes = append(ss.pendingTypes, ss.sel.opaqueError)
+			}
+			if f.Name() == "Errorf" {
+				format := info.Types[n.Args[0]].Value
+				ss.sel.mayWrap = ss.sel.mayWrap || format == nil || mayWrapFormat(constant.StringVal(format))
+			}
 		}
 		if f != nil && len(ss.spec.Contracts) > 0 {
 			ss.markContract(f)
@@ -712,4 +724,21 @@ func initDependencies(pkg *frontend.TypedPackage, nodes map[types.Object]ast.Nod
 		walk(init)
 	}
 	return byGlobal
+}
+
+func mayWrapFormat(format string) bool {
+	for {
+		_, tail, ok := strings.Cut(format, "%")
+		if !ok {
+			return false
+		}
+		tail = strings.TrimLeft(tail, "+-# 0.123456789*[]")
+		if strings.HasPrefix(tail, "w") {
+			return true
+		}
+		if tail == "" {
+			return false
+		}
+		format = tail[1:]
+	}
 }
