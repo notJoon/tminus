@@ -4,14 +4,14 @@ mod process;
 mod verify;
 
 use clap::Parser;
-use runner::report::{BuildError, IrDrift, ReportedObligation, SpecResult, indexed, md_cell};
+use runner::report::{IrDrift, ReportedObligation, SpecResult, indexed, md_cell};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 use std::{env, fs, io};
-use verify::{ProgramInput, VerificationMode};
+use verify::{ProgramInput, VerificationMode, error_row};
 
 #[derive(Parser)]
 #[command(
@@ -51,13 +51,15 @@ struct Cli {
 #[derive(clap::Subcommand)]
 enum CommandMode {
     #[command(hide = true)]
-    ReadIr { path: Option<PathBuf> },
+    ReadIr {
+        path: Option<PathBuf>,
+        #[arg(long)]
+        hash: bool,
+    },
     #[command(hide = true)]
     Worker {
         index: usize,
         millis: u64,
-        #[arg(long)]
-        hash: bool,
         #[arg(long)]
         scan: bool,
     },
@@ -93,13 +95,24 @@ impl LowerMode {
 
 /// Runs tminus-lower and returns its stdout, or its trimmed stderr on failure.
 fn lower(path: &Path, flag: &str, only: Option<&str>, timeout: Duration) -> io::Result<Vec<u8>> {
-    let output = lower_output(path, flag, only, timeout)?;
-    if !output.status.success() {
-        return Err(io::Error::other(
-            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        ));
+    process::check(lower_output(path, flag, only, timeout)?)
+}
+
+fn exit(result: io::Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
     }
-    Ok(output.stdout)
+}
+
+fn named(id: String) -> SpecResult {
+    SpecResult {
+        id,
+        ..Default::default()
+    }
 }
 
 fn lower_output(
@@ -172,32 +185,22 @@ struct Report {
 
 impl Report {
     fn input_error(&mut self, id: String, message: String) {
-        self.rows.push(SpecResult {
-            id,
-            verdict: "error".into(),
-            error: Some(BuildError {
-                stage: "input".into(),
-                message,
-            }),
-            ..Default::default()
-        });
+        self.rows
+            .push(error_row(named(id), "input", &io::Error::other(message)));
     }
 
     fn lower_failure(&mut self, path: &Path, failure: io::Error) {
         self.missing_lower |= failure.kind() == io::ErrorKind::NotFound;
-        if failure.kind() == io::ErrorKind::TimedOut {
-            self.rows.push(SpecResult {
-                id: path.display().to_string(),
-                verdict: "timeout".into(),
-                error: Some(BuildError {
-                    stage: "lower".into(),
-                    message: failure.to_string(),
-                }),
-                ..Default::default()
-            });
+        let stage = if failure.kind() == io::ErrorKind::TimedOut {
+            "lower"
         } else {
-            self.input_error(path.display().to_string(), failure.to_string());
-        }
+            "input"
+        };
+        self.rows.push(error_row(
+            named(path.display().to_string()),
+            stage,
+            &failure,
+        ));
     }
 
     fn discover_inputs(
@@ -262,6 +265,22 @@ impl Report {
     /// Lowers one input. Harness and scan modes emit one row per root, and a
     /// spec ID filter is applied by the lowerer in those modes.
     fn load_programs<'a>(
+        &mut self,
+        path: &'a Path,
+        mode: LowerMode,
+        only: Option<&str>,
+        timeout: Duration,
+    ) -> Vec<ProgramInput<'a>> {
+        match self.try_load_programs(path, mode, only, timeout) {
+            Ok(programs) => programs,
+            Err(message) => {
+                self.input_error(path.display().to_string(), message);
+                vec![]
+            }
+        }
+    }
+
+    fn try_load_programs<'a>(
         &mut self,
         path: &'a Path,
         mode: LowerMode,
@@ -338,25 +357,36 @@ impl Report {
                 }
                 "fail"
             };
-            let id = md_cell(&row.id);
-            if row.expect.is_empty() {
-                write!(md, "| {id} | | {} | fail |", row.verdict).unwrap();
-            } else {
-                write!(md, "| {id} | {} | {} | {result} |", row.expect, row.verdict).unwrap();
-            }
+            // Rows without an expectation never ran, so result and ms stay blank.
+            let ran = !row.expect.is_empty();
+            let mut cells = vec![
+                md_cell(&row.id),
+                row.expect.clone(),
+                row.verdict.clone(),
+                if ran { result } else { "fail" }.into(),
+            ];
             if scan {
-                if row.obligations.is_empty() && matches!(row.verdict.as_str(), "error" | "timeout")
-                {
-                    md.push_str(" - |");
+                let failed = matches!(row.verdict.as_str(), "error" | "timeout");
+                cells.push(if row.obligations.is_empty() && failed {
+                    "-".into()
                 } else {
-                    write!(md, " {} |", row.obligations.len()).unwrap();
+                    row.obligations.len().to_string()
+                });
+            }
+            cells.push(if ran {
+                row.elapsed_ms.to_string()
+            } else {
+                String::new()
+            });
+            md.push('|');
+            for cell in cells {
+                if cell.is_empty() {
+                    md.push_str(" |");
+                } else {
+                    write!(md, " {cell} |").unwrap();
                 }
             }
-            if row.expect.is_empty() {
-                md.push_str(" |\n");
-            } else {
-                writeln!(md, " {} |", row.elapsed_ms).unwrap();
-            }
+            md.push('\n');
         }
         for row in &self.rows {
             let mut details = Vec::new();
@@ -480,35 +510,21 @@ fn main() -> ExitCode {
     }
     let timeout = Duration::from_secs(cli.timeout);
     let inputs = match cli.command {
-        Some(CommandMode::ReadIr { path }) => {
-            return match verify::read_ir(path.as_deref()) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) => {
-                    eprintln!("{e}");
-                    ExitCode::FAILURE
-                }
-            };
+        Some(CommandMode::ReadIr { path, hash }) => {
+            return exit(verify::read_ir(path.as_deref(), hash));
         }
         Some(CommandMode::Worker {
             index,
             millis,
-            hash,
             scan,
         }) => {
-            return match verify::worker(
+            return exit(verify::worker(
                 index,
-                hash,
                 scan,
                 cli.playback,
                 cli.raw_model,
                 Duration::from_millis(millis),
-            ) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(e) => {
-                    eprintln!("{e}");
-                    ExitCode::FAILURE
-                }
-            };
+            ));
         }
         Some(CommandMode::Test { patterns }) => report.discover_inputs(patterns, timeout),
         Some(CommandMode::Scan { package }) => vec![(package, timeout)],
@@ -523,6 +539,7 @@ fn main() -> ExitCode {
         eprintln!("no input specs found");
         return ExitCode::from(2);
     }
+    let hash = cli.json.is_some() || cli.baseline.is_some();
     let mut ids = HashSet::new();
     for (path, timeout) in inputs {
         let mode = if scan {
@@ -533,20 +550,17 @@ fn main() -> ExitCode {
             LowerMode::Spec
         };
         let started = Instant::now();
-        let programs = match report.load_programs(&path, mode, cli.only.as_deref(), timeout) {
-            Ok(programs) => programs,
-            Err(message) => {
-                report.input_error(path.display().to_string(), message);
-                continue;
-            }
-        };
+        let programs = report.load_programs(&path, mode, cli.only.as_deref(), timeout);
         let budget = timeout.saturating_sub(started.elapsed());
         for input in programs {
             let parsing = Instant::now();
-            let (raw, specs) = match input.load(budget) {
+            let (raw, specs) = match input.load(hash, budget) {
                 Ok(program) => program,
                 Err(e) => {
-                    report.rows.push(input.failure(e, started.elapsed()));
+                    report.rows.push(SpecResult {
+                        elapsed_ms: started.elapsed().as_millis(),
+                        ..error_row(named(input.id()), "input", &e)
+                    });
                     continue;
                 }
             };
@@ -570,14 +584,7 @@ fn main() -> ExitCode {
                     );
                     continue;
                 }
-                let mut row = verification.verify(
-                    &raw,
-                    index,
-                    spec,
-                    remaining,
-                    cli.raw_model,
-                    cli.json.is_some() || cli.baseline.is_some(),
-                );
+                let mut row = verification.verify(&raw, index, spec, remaining, cli.raw_model);
                 if let Some(current) = &row.ir_hash
                     && let Some(previous) = baseline.get(&row.id)
                     && let Some(old) = &previous.ir_hash

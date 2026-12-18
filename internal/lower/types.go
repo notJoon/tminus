@@ -11,6 +11,8 @@ import (
 	"github.com/notJoon/tminus/internal/ir"
 )
 
+var errorType = types.Universe.Lookup("error").Type()
+
 var amd64Sizes = types.SizesFor("gc", "amd64")
 
 // typeTable owns Go-to-IR type interning, struct field projections,
@@ -255,9 +257,11 @@ func identicalKey[T interface {
 	return t, false
 }
 
-// backingArrayPtr interns the pointer to a slice's backing array, sized like the Go array type
-// so zero-size detection agrees with typeID.
-func (tt *typeTable) backingArrayPtr(arrTy ir.TypeID, slice types.Type, n int64) ir.TypeID {
-	goArr := types.NewArray(slice.Underlying().(*types.Slice).Elem(), n)
-	return tt.intern(ir.PointerType{Elem: arrTy, ZeroSize: amd64Sizes.Sizeof(goArr) == 0})
+// backingArray lowers the pointer to a slice's backing array of n elements and the array itself.
+func (tt *typeTable) backingArray(slice types.Type, n int64) (ptrTy, arrTy ir.TypeID, err error) {
+	arr := types.NewArray(slice.Underlying().(*types.Slice).Elem(), n)
+	if ptrTy, err = tt.lower(types.NewPointer(arr)); err != nil {
+		return 0, 0, err
+	}
+	return ptrTy, tt.base(ptrTy).(ir.PointerType).Elem, nil
 }

@@ -531,8 +531,13 @@ func (ss *specSelector) visit(obj types.Object) {
 		return
 	}
 	if v, ok := obj.(*types.Var); ok {
-		if table := ss.constantTable(v); table != nil {
+		// The decision is package-wide, so remember rejections across specs too.
+		table, decided := ss.sel.tables[v]
+		if !decided {
+			table = ss.constantTable(v)
 			ss.sel.tables[v] = table
+		}
+		if table != nil {
 			ss.inspect(table)
 			return
 		}

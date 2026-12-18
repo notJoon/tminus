@@ -4,11 +4,18 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Timeout error payload carrying the stdout captured before the kill.
-#[derive(Debug, thiserror::Error)]
-#[error("timed out")]
-pub struct Partial {
-    pub stdout: Vec<u8>,
+/// Returns stdout on success, or the trimmed stderr as the error.
+pub fn check(output: Output) -> io::Result<Vec<u8>> {
+    if !output.status.success() {
+        return Err(io::Error::other(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
+    }
+    Ok(output.stdout)
+}
+
+pub fn checked_output(cmd: &mut Command, input: &[u8], timeout: Duration) -> io::Result<Vec<u8>> {
+    check(output(cmd, input, timeout)?)
 }
 
 pub fn output(cmd: &mut Command, input: &[u8], timeout: Duration) -> io::Result<Output> {
@@ -52,8 +59,7 @@ pub fn output(cmd: &mut Command, input: &[u8], timeout: Duration) -> io::Result<
                     .status();
                 let _ = child.kill();
                 child.wait()?;
-                let stdout = out.join().unwrap().unwrap_or_default();
-                return Err(io::Error::new(io::ErrorKind::TimedOut, Partial { stdout }));
+                return Err(io::ErrorKind::TimedOut.into());
             }
             thread::sleep(remaining.min(Duration::from_millis(2)));
         };

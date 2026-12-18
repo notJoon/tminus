@@ -306,7 +306,6 @@ func observesUnwrap(t types.Type) bool {
 	if !ok {
 		return false
 	}
-	errType := types.Universe.Lookup("error").Type()
 	unwrap := false
 	for method := range iface.Methods() {
 		sig := method.Type().(*types.Signature)
@@ -320,7 +319,7 @@ func observesUnwrap(t types.Type) bool {
 				return false
 			}
 		case "Unwrap":
-			unwrap = types.Identical(result, errType) || types.Identical(result, types.NewSlice(errType))
+			unwrap = types.Identical(result, errorType) || types.Identical(result, types.NewSlice(errorType))
 		default:
 			return false
 		}
@@ -331,7 +330,7 @@ func observesUnwrap(t types.Type) bool {
 func (b *irBuilder) checkAssertion(n ast.Node, v ir.Operand, target ir.TypeID) error {
 	source := b.operandType(v)
 	sourceIface, ok := b.l.types.goType(source).Underlying().(*types.Interface)
-	if b.l.mayWrap && observesUnwrap(b.l.types.goType(target)) && ok && types.Implements(b.l.opaqueError, sourceIface) {
+	if b.l.mayWrap && ok && observesUnwrap(b.l.types.goType(target)) && types.Implements(b.l.opaqueError, sourceIface) {
 		return fmt.Errorf("%s: opaque errors do not model Unwrap", b.l.pos(n))
 	}
 	iface := b.l.types.base(source).(ir.InterfaceType)

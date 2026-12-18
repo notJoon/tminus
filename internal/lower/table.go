@@ -97,8 +97,8 @@ func (fb *funcBuilder) tableLookup(e *ast.IndexExpr, lit *ast.CompositeLit) ([]i
 		return nil, err
 	}
 	boolean := fb.l.types.boolType()
+	// Fresh locals already hold the zero value and false.
 	dst, found := fb.tempLocal(ty), fb.tempLocal(boolean)
-	fb.emit(ir.Assign{Origin: fb.at(e), Dst: dst, Src: fb.load(e, ty, fb.tempLocal(ty))}, ir.Assign{Origin: fb.at(e), Dst: found, Src: ir.Const{Type: boolean}})
 	for _, entry := range lit.Elts {
 		pair := entry.(*ast.KeyValueExpr)
 		k, err := fb.evalExpr(pair.Key)

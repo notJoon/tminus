@@ -52,17 +52,18 @@ func measureCoverage(dirs []string, out io.Writer) error {
 				}
 				f := pkg.Info.Defs[fd.Name].(*types.Func)
 				row.Functions++
-				if prog, err := lower.LowerHarnessCallee(harness, f); err == nil {
-					if _, err := ircheck.Check(prog); err == nil {
-						row.HarnessLowered++
-					}
-				}
 				prog, err := lower.LowerFunction(pkg, f)
 				if err == nil {
 					_, err = ircheck.Check(prog)
 				}
 				if err == nil {
 					row.Lowered++
+					// The harness callee mode only adds rejections, so skip it for failures.
+					if prog, err := lower.LowerHarnessCallee(harness, f); err == nil {
+						if _, err := ircheck.Check(prog); err == nil {
+							row.HarnessLowered++
+						}
+					}
 					continue
 				}
 				row.Rejected = append(row.Rejected, rejection{lower.LocalFuncName(f), pkg.Fset.PositionFor(fd.Pos(), false).String(), err.Error()})

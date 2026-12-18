@@ -67,7 +67,11 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 			if len(e.Elts) == 0 {
 				return fb.load(e, tyID, fb.tempLocal(tyID)), nil
 			}
-			ptr, err := fb.address(e, fb.l.types.intern(ir.PointerType{Elem: tyID}))
+			ptrTy, err := fb.l.types.lower(types.NewPointer(tv.Type))
+			if err != nil {
+				return nil, err
+			}
+			ptr, err := fb.address(e, ptrTy)
 			if err != nil {
 				return nil, err
 			}
@@ -146,8 +150,10 @@ func (fb *funcBuilder) sliceLiteral(e *ast.CompositeLit, sliceTy, elemTy ir.Type
 		return nil, err
 	}
 	n := int64(len(values))
-	arrTy := fb.l.types.intern(ir.ArrayType{Len: n, Elem: elemTy})
-	ptrTy := fb.l.types.backingArrayPtr(arrTy, fb.l.pkg.Info.TypeOf(e), n)
+	ptrTy, arrTy, err := fb.l.types.backingArray(fb.l.pkg.Info.TypeOf(e), n)
+	if err != nil {
+		return nil, err
+	}
 	arrPtr := fb.allocValue(ptrTy)
 	fb.emit(ir.New{Origin: fb.at(e), Dst: arrPtr, Type: arrTy})
 	idxTy := fb.l.types.int64Type()
@@ -187,8 +193,7 @@ func (fb *funcBuilder) lowerMake(c *ast.CallExpr) ([]ir.Operand, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
 	}
-	slice, ok := fb.l.types.base(sliceTy).(ir.SliceType)
-	if !ok {
+	if _, ok := fb.l.types.base(sliceTy).(ir.SliceType); !ok {
 		return nil, fmt.Errorf("%s: unsupported make type %s", fb.l.pos(c), goTy)
 	}
 	constNonNeg := func(e ast.Expr) (int64, bool, error) {
@@ -218,8 +223,10 @@ func (fb *funcBuilder) lowerMake(c *ast.CallExpr) ([]ir.Operand, error) {
 	}
 	idxTy := fb.l.types.int64Type()
 	if lenConst && capConst {
-		arrTy := fb.l.types.intern(ir.ArrayType{Len: capacity, Elem: slice.Elem})
-		ptrTy := fb.l.types.backingArrayPtr(arrTy, fb.l.pkg.Info.TypeOf(c), capacity)
+		ptrTy, arrTy, err := fb.l.types.backingArray(goTy, capacity)
+		if err != nil {
+			return nil, err
+		}
 		arrPtr := fb.allocValue(ptrTy)
 		fb.emit(ir.New{Origin: fb.at(c), Dst: arrPtr, Type: arrTy})
 		lo := ir.Const{Type: idxTy, Int: big.NewInt(0)}

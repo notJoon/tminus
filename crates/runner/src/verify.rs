@@ -1,6 +1,5 @@
 //! Run one spec, then project its typed obligations and solver outcome into the report.
 use crate::playback::{Replay, run_playback};
-use crate::process::Partial;
 use runner::report::{BuildError, ReportedAssumption, ReportedObligation, SpecResult};
 use runner::{SolverOutcome, Verdict, run_safety_scan, run_with_model};
 use smtenc::{EncoderConfig, encode};
@@ -19,57 +18,22 @@ pub enum ProgramInput<'a> {
     Lowered { id: String, raw: Vec<u8> },
 }
 
-fn spec_index(raw: &[u8]) -> io::Result<Vec<SpecResult>> {
-    let program = vcgen::parse_program(raw).map_err(io::Error::other)?;
-    if program.specs.is_empty() {
-        return Err(io::Error::other("program contains no specs"));
-    }
-    Ok(program.specs.iter().map(base_result).collect())
-}
-
-pub fn read_ir(path: Option<&Path>) -> io::Result<()> {
-    let raw = if let Some(path) = path {
-        std::fs::read(path)
-            .map_err(|e| io::Error::other(format!("read {}: {e}", path.display())))?
-    } else {
-        let mut raw = Vec::new();
-        io::stdin().read_to_end(&mut raw)?;
-        raw
-    };
-    let specs = spec_index(&raw)?;
-    // Send one snapshot plus a single-line index. The parent never reparses the input.
-    let mut out = io::stdout().lock();
-    out.write_all(&raw)?;
-    out.write_all(b"\n")?;
-    serde_json::to_writer(out, &specs)?;
-    Ok(())
-}
-
 impl ProgramInput<'_> {
-    pub fn failure(self, error: io::Error, elapsed: Duration) -> SpecResult {
-        SpecResult {
-            id: match self {
-                Self::Direct(path) => path.display().to_string(),
-                Self::Lowered { id, .. } => id,
-            },
-            verdict: if error.kind() == io::ErrorKind::TimedOut {
-                "timeout"
-            } else {
-                "error"
-            }
-            .into(),
-            elapsed_ms: elapsed.as_millis(),
-            error: Some(BuildError {
-                stage: "input".into(),
-                message: error.to_string(),
-            }),
-            ..Default::default()
+    pub fn id(&self) -> String {
+        match self {
+            Self::Direct(path) => path.display().to_string(),
+            Self::Lowered { id, .. } => id.clone(),
         }
     }
 
-    pub fn load(&self, timeout: Duration) -> io::Result<(Vec<u8>, Vec<SpecResult>)> {
+    /// Reads and indexes the program in a child so a blocked read or slow parse
+    /// still honours the timeout. The child echoes the bytes it read.
+    pub fn load(&self, hash: bool, timeout: Duration) -> io::Result<(Vec<u8>, Vec<SpecResult>)> {
         let mut cmd = Command::new(env::current_exe()?);
         cmd.arg("read-ir");
+        if hash {
+            cmd.arg("--hash");
+        }
         let input = match self {
             Self::Lowered { raw, .. } => raw.as_slice(),
             Self::Direct(path) => {
@@ -77,13 +41,7 @@ impl ProgramInput<'_> {
                 &[]
             }
         };
-        let output = crate::process::output(&mut cmd, input, timeout)?;
-        if !output.status.success() {
-            return Err(io::Error::other(
-                String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-            ));
-        }
-        let mut raw = output.stdout;
+        let mut raw = crate::process::checked_output(&mut cmd, input, timeout)?;
         let split = raw
             .iter()
             .rposition(|&byte| byte == b'\n')
@@ -94,25 +52,70 @@ impl ProgramInput<'_> {
     }
 }
 
+/// Builds the row every stage reports when `err` stopped it.
+pub fn error_row(base: SpecResult, stage: &str, err: &io::Error) -> SpecResult {
+    SpecResult {
+        verdict: if err.kind() == io::ErrorKind::TimedOut {
+            "timeout"
+        } else {
+            "error"
+        }
+        .into(),
+        error: Some(BuildError {
+            stage: stage.into(),
+            message: err.to_string(),
+        }),
+        ..base
+    }
+}
+
+fn spec_index(raw: &[u8], hash: bool) -> io::Result<Vec<SpecResult>> {
+    let program = vcgen::parse_program(raw).map_err(io::Error::other)?;
+    if program.specs.is_empty() {
+        return Err(io::Error::other("program contains no specs"));
+    }
+    let mut specs: Vec<_> = program.specs.iter().map(base_result).collect();
+    if hash {
+        let ir = serde_json::from_slice(raw)?;
+        for (index, spec) in specs.iter_mut().enumerate() {
+            spec.ir_hash = Some(crate::drift::ir_hash(&ir, index).map_err(io::Error::other)?);
+        }
+    }
+    Ok(specs)
+}
+
+pub fn read_ir(path: Option<&Path>, hash: bool) -> io::Result<()> {
+    let raw = if let Some(path) = path {
+        std::fs::read(path)
+            .map_err(|e| io::Error::other(format!("read {}: {e}", path.display())))?
+    } else {
+        let mut raw = Vec::new();
+        io::stdin().read_to_end(&mut raw)?;
+        raw
+    };
+    let specs = spec_index(&raw, hash)?;
+    let mut out = io::stdout().lock();
+    out.write_all(&raw)?;
+    out.write_all(b"\n")?;
+    serde_json::to_writer(out, &specs)?;
+    Ok(())
+}
+
 pub fn worker(
     index: usize,
-    hash: bool,
     scan: bool,
     playback: bool,
     raw_model: bool,
     timeout: Duration,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> io::Result<()> {
     let start = Instant::now();
     let mut raw = Vec::new();
     io::stdin().read_to_end(&mut raw)?;
-    let program = vcgen::parse_program(&raw)?;
-    let spec = program.specs.get(index).ok_or("invalid spec index")?;
-    let mut stdout = io::stdout().lock();
-    if hash {
-        let hash = crate::drift::ir_hash(&serde_json::from_slice(&raw)?, index)?;
-        writeln!(stdout, "{hash}")?;
-        stdout.flush()?;
-    }
+    let program = vcgen::parse_program(&raw).map_err(io::Error::other)?;
+    let spec = program
+        .specs
+        .get(index)
+        .ok_or_else(|| io::Error::other("invalid spec index"))?;
     let result = verify(
         &program,
         spec,
@@ -121,16 +124,8 @@ pub fn worker(
         scan,
         playback,
     );
-    serde_json::to_writer(stdout, &result)?;
+    serde_json::to_writer(io::stdout().lock(), &result)?;
     Ok(())
-}
-
-fn hash_line(stdout: &[u8]) -> Option<(&str, &[u8])> {
-    let split = stdout.iter().position(|&b| b == b'\n')?;
-    Some((
-        std::str::from_utf8(&stdout[..split]).ok()?,
-        &stdout[split + 1..],
-    ))
 }
 
 pub enum VerificationMode<'a> {
@@ -147,7 +142,6 @@ impl VerificationMode<'_> {
         base: SpecResult,
         timeout: Duration,
         raw_model: bool,
-        hash: bool,
     ) -> SpecResult {
         let start = Instant::now();
         let run = || -> io::Result<WorkerResult> {
@@ -161,31 +155,21 @@ impl VerificationMode<'_> {
             if matches!(self, Self::Playback(_)) {
                 cmd.arg("--playback");
             }
-            if hash {
-                cmd.arg("--hash");
-            }
             if raw_model {
                 cmd.arg("--raw-model");
             }
-            let output = crate::process::output(&mut cmd, raw, timeout)?;
-            if !output.status.success() {
-                return Err(io::Error::other(format!(
-                    "worker {}: {}",
-                    output.status,
-                    String::from_utf8_lossy(&output.stderr)
-                )));
-            }
-            if hash {
-                let (hash, json) = hash_line(&output.stdout)
-                    .ok_or_else(|| io::Error::other("missing worker IR hash"))?;
-                let (mut row, plan): WorkerResult = serde_json::from_slice(json)?;
-                row.ir_hash = Some(hash.to_owned());
-                return Ok((row, plan));
-            }
-            Ok(serde_json::from_slice(&output.stdout)?)
+            let stdout =
+                crate::process::checked_output(&mut cmd, raw, timeout).map_err(|e| {
+                    match e.kind() {
+                        io::ErrorKind::TimedOut => e,
+                        _ => io::Error::other(format!("worker: {e}")),
+                    }
+                })?;
+            Ok(serde_json::from_slice(&stdout)?)
         };
         match run() {
             Ok((mut row, plan)) => {
+                row.ir_hash = base.ir_hash;
                 if let (Self::Playback(dir), Some(plan)) = (self, plan) {
                     let result = run_playback(dir, plan, timeout.saturating_sub(start.elapsed()));
                     if result.status == "timeout" {
@@ -196,26 +180,8 @@ impl VerificationMode<'_> {
                 row
             }
             Err(err) => SpecResult {
-                ir_hash: if hash {
-                    err.get_ref()
-                        .and_then(|e| e.downcast_ref::<Partial>())
-                        .and_then(|p| hash_line(&p.stdout))
-                        .map(|(hash, _)| hash.to_owned())
-                } else {
-                    None
-                },
-                verdict: if err.kind() == io::ErrorKind::TimedOut {
-                    "timeout"
-                } else {
-                    "error"
-                }
-                .into(),
-                error: Some(BuildError {
-                    stage: "verify".into(),
-                    message: err.to_string(),
-                }),
                 elapsed_ms: start.elapsed().as_millis(),
-                ..base
+                ..error_row(base, "verify", &err)
             },
         }
     }
@@ -450,19 +416,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hash_survives_partial_utf8_in_body() {
-        assert_eq!(hash_line(b"hash\n\xc3"), Some(("hash", &b"\xc3"[..])));
-    }
-
-    #[test]
     fn lowered_parse_timeouts_keep_distinct_baseline_ids() {
         let rows = ["First", "Second"].map(|id| {
             let input = ProgramInput::Lowered {
                 id: id.into(),
                 raw: b"invalid".to_vec(),
             };
-            let err = input.load(Duration::ZERO).err().unwrap();
-            let row = input.failure(err, Duration::ZERO);
+            let err = input.load(false, Duration::ZERO).err().unwrap();
+            let base = SpecResult {
+                id: input.id(),
+                ..Default::default()
+            };
+            let row = error_row(base, "input", &err);
             assert_eq!(row.verdict, "timeout");
             row
         });

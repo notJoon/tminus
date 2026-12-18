@@ -85,7 +85,7 @@ func (fb *funcBuilder) lowerError(c *ast.CallExpr, f *types.Func) ([]ir.Operand,
 			if safeFormatArg(ty) || info.Types[arg].IsNil() {
 				continue
 			}
-			if types.Identical(ty, types.Universe.Lookup("error").Type()) {
+			if types.Identical(ty, errorType) {
 				world, _ := fb.l.types.worlds.implementors(ty)
 				// The inferred world includes both the named type and its pointer.
 				if len(world) == 2 && slices.Contains(world, types.Type(fb.l.opaqueError)) {
