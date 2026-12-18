@@ -1221,6 +1221,111 @@ func VerifyBreak() {
     }
 }
 
+struct TempDirGuard(std::path::PathBuf);
+
+impl TempDirGuard {
+    fn create(path: std::path::PathBuf) -> Self {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn invalid_bits_carry_results_are_arbitrary_within_bounds() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = TempDirGuard::create(root.join(format!("target/bits-range-{}", std::process::id())));
+    let max = u64::MAX;
+    let specs: Vec<_> = [("Add", max), ("Sub", 0)].into_iter().map(|(call, x)| {
+        serde_json::json!({
+            "decls": [{"name":"x","type":"uint64"},{"name":"y","type":"uint64"},{"name":"c","type":"uint64"}],
+            "steps": [{"call":call,"args":["x","y","c"],"returns":["word","flag"]}],
+            "cases": [
+                {"id":format!("{call}Range"),"check_safety":false,"preconditions":["(= pre_c 2)"],
+                 "postconditions":[format!("(and (<= 0 post_word {max}) (<= 0 post_flag 1))")],"expect":"unsat"},
+                {"id":format!("{call}Choice"),"check_safety":false,
+                 "preconditions":[format!("(= pre_x {x})"),format!("(= pre_y {max})"),"(= pre_c 2)"],
+                 "postconditions":["(not (and (= post_word 42) (= post_flag 0)))"],"expect":"sat"}
+            ]
+        })
+    }).collect();
+    let path = dir.0.join("range.spec.json");
+    fs::write(&path, serde_json::json!({
+        "package_dir":root.join("internal/semantics/callsbits"),"files":["calls.go"],"specs":specs
+    }).to_string()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tminus"))
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn invalid_bits_carry_playback_prefers_replayable_failures() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let guard =
+        TempDirGuard::create(root.join(format!("target/bits-carry-{}", std::process::id())));
+    let dir = &guard.0;
+    fs::write(dir.join("carry.go"), "package carry\n").unwrap();
+    fs::write(
+        dir.join("carry_tminus_test.go"),
+        r#"package carry
+import (
+    "math/bits"
+    "github.com/notJoon/tminus/tm"
+)
+func VerifyCarry(c uint64) {
+    tm.Expect("sat")
+    tm.Assume(c == 2)
+    bits.Add64(0, 0, c)
+    tm.Assert(true)
+}
+func VerifyCarryDiv(c, d uint64) {
+    tm.Expect("sat")
+    tm.Assume(c == 2 && d == 0)
+    bits.Add64(0, 0, c)
+    tm.Assert(1/d == 0)
+}
+func VerifyCarryAssert(c uint64) {
+    tm.Expect("sat")
+    tm.Assume(c == 2)
+    bits.Add64(0, 0, c)
+    tm.Assert(false)
+}
+"#,
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_tminus"))
+        .current_dir(&root)
+        .arg("test")
+        .arg(dir.strip_prefix(&root).unwrap())
+        .arg("--playback")
+        .output()
+        .unwrap();
+    let report = String::from_utf8(run.stdout).unwrap();
+    assert!(run.status.success(), "{report}");
+    for expected in [
+        "failed bits_carry at ",
+        "failed postcondition at ",
+        "failed div_zero at ",
+        "playback (reproduced): VerifyCarryDiv(2, 0) -> runtime error: integer divide by zero",
+        "playback (reproduced): VerifyCarryAssert(2)",
+        "playback (skipped): bits_carry violates a math/bits precondition; Go does not panic",
+    ] {
+        assert!(report.contains(expected), "missing {expected}\n{report}");
+    }
+}
+
 #[test]
 fn playback_preserves_files_and_replays_only_concrete_inputs() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

@@ -47,6 +47,8 @@ A `sat` verdict comes with a counterexample that identifies the failing check an
 
 A failed postcondition points to a claim in the spec. A failed safety check, such as `div_zero`, points to an operation in the Go code. Safety checks are enabled by default, even when the postcondition is `true`.
 
+`bits_carry` means the carry input to `bits.Add64` or the borrow input to `bits.Sub64` is neither 0 nor 1. Go leaves the results undefined and continues without panicking. tminus continues checking with an arbitrary uint64 word and an independent carry or borrow of 0 or 1. Playback prefers a replayable witness and skips this one when none is available.
+
 The `expect` field controls whether a verdict counts as a passing test. It does not change what the solver checks.
 
 ## How far does a verdict reach?

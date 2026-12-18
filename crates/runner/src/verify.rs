@@ -379,7 +379,13 @@ fn plan_playback(
     }
     let (id, model) = result
         .models
-        .first_key_value()
+        .iter()
+        .find(|(id, _)| {
+            vc.obligations
+                .get(id.0 as usize)
+                .is_some_and(|ob| Replay::skip_reason(ob.kind).is_none())
+        })
+        .or_else(|| result.models.first_key_value())
         .ok_or("no counterexample model available")?;
     let ob = vc
         .obligations

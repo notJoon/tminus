@@ -515,12 +515,14 @@ impl<'a> Executor<'a> {
         trap: TrapKind,
         condition: TermId,
     ) {
-        let panic = self.terms.and(active, condition);
-        frame.panicked = self.terms.or(frame.panicked, panic);
-        if trap == TrapKind::Panic {
-            self.explicit_panic = self.terms.or(self.explicit_panic, panic);
-            if self.spec.allow_panic {
-                return;
+        if trap.panics() {
+            let panic = self.terms.and(active, condition);
+            frame.panicked = self.terms.or(frame.panicked, panic);
+            if trap == TrapKind::Panic {
+                self.explicit_panic = self.terms.or(self.explicit_panic, panic);
+                if self.spec.allow_panic {
+                    return;
+                }
             }
         }
         let predicate = self.terms.not(condition);
