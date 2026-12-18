@@ -1034,7 +1034,7 @@ fn safety_scan_keeps_a_model_when_the_remaining_goal_is_unknown() {
     use smtenc::{EncoderConfig, ProbeId, SmtQuery, Witness};
     use tminus_ir::{ObligationId, ir::Expect};
 
-    let query = SmtQuery {
+    let mut query = SmtQuery {
         spec: "partial".into(),
         logic: "ALL".into(),
         body: "(declare-const x Real)(declare-const a Bool)(declare-const b Bool)
@@ -1045,6 +1045,7 @@ fn safety_scan_keeps_a_model_when_the_remaining_goal_is_unknown() {
         probes: vec!["a".into(), "b".into()],
         witnesses: (0..2)
             .map(|i| Witness {
+                unsupported: false,
                 obligation: ObligationId(i as u32),
                 holds: ProbeId(i),
                 values: vec![],
@@ -1069,6 +1070,17 @@ fn safety_scan_keeps_a_model_when_the_remaining_goal_is_unknown() {
             .unwrap()
             .contains("unchecked after unknown")
     );
+
+    query.witnesses[1].unsupported = true;
+    let outcome = runner::run_safety_scan(
+        &query,
+        Expect::Unsat,
+        std::time::Duration::from_secs(5),
+        None,
+    );
+    assert_eq!(outcome.verdict, runner::Verdict::Sat);
+    assert!(outcome.models.contains_key(&ObligationId(0)));
+    assert!(outcome.solver_note.is_none());
 }
 
 #[test]

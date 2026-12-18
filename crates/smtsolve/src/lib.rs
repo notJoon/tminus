@@ -17,6 +17,8 @@ pub use script::{CliScript, ScriptError, split_cli_script};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
     Sat,
+    /// A mandatory reachability check found a terminal unsupported operation.
+    Unsupported(Option<ObligationId>),
     Unsat,
     /// The premises themselves are unsatisfiable.
     Vacuous,
@@ -70,20 +72,12 @@ pub fn run_for_spec(
     scan: bool,
 ) -> SolverOutcome {
     let start = Instant::now();
-    let (verdict, models) = solve_goal(
-        query,
-        &query.goal,
-        query.witnesses.iter(),
-        timeout,
-        program,
-        source,
-    );
+    let remaining = || timeout.saturating_sub(start.elapsed());
+    let (verdict, models) = check_goals(query, timeout, remaining, |goal, witnesses, budget| {
+        solve_goal(query, goal, witnesses.into_iter(), budget, program, source)
+    });
     let verdict = if verdict == Verdict::Unsat && !query.assumptions.is_empty() {
-        match check_body(
-            query.logic(),
-            &query.body,
-            timeout.saturating_sub(start.elapsed()),
-        ) {
+        match check_body(query.logic(), &query.body, remaining()) {
             Verdict::Sat => Verdict::Unsat,
             Verdict::Unsat => Verdict::Vacuous,
             other => other,
@@ -112,6 +106,36 @@ pub fn run_for_spec(
         scan_remaining(query, timeout, program, start, outcome)
     } else {
         outcome
+    }
+}
+
+fn check_goals<'a>(
+    query: &'a SmtQuery,
+    timeout: Duration,
+    remaining: impl Fn() -> Duration,
+    mut solve: impl FnMut(&str, Vec<&'a Witness>, Duration) -> (Verdict, Result<Models, String>),
+) -> (Verdict, Result<Models, String>) {
+    if !query.witnesses.iter().any(|w| w.unsupported) {
+        return solve(&query.goal, query.witnesses.iter().collect(), timeout);
+    }
+    let (sites, ordinary): (Vec<_>, Vec<_>) = query.witnesses.iter().partition(|w| w.unsupported);
+    let reachability = violation_goal(sites.iter().copied(), &query.probes);
+    let (priority, models) = solve(&reachability, sites, remaining() / 2);
+    match priority {
+        Verdict::Sat => {
+            let site = models.as_ref().ok().and_then(|m| m.keys().next().copied());
+            return (Verdict::Unsupported(site), models);
+        }
+        Verdict::Unsat | Verdict::Unknown(_) | Verdict::Timeout => {}
+        _ => return (priority, models),
+    }
+
+    let goal = violation_goal(ordinary.iter().copied(), &query.probes);
+    let (verdict, models) = solve(&goal, ordinary, remaining());
+    if verdict == Verdict::Unsat {
+        (priority, models)
+    } else {
+        (verdict, models)
     }
 }
 
@@ -168,16 +192,13 @@ fn scan_remaining(
         let pending: Vec<&Witness> = query
             .witnesses
             .iter()
-            .filter(|w| !result.models.contains_key(&w.obligation))
+            .filter(|w| !w.unsupported && !result.models.contains_key(&w.obligation))
             .collect();
         let count = pending.len();
         if count == 0 {
             break None;
         }
         let remaining = timeout.saturating_sub(start.elapsed());
-        if remaining.is_zero() {
-            break Some((count, "timeout".to_owned()));
-        }
         let goal = violation_goal(pending.iter().copied(), &query.probes);
         let (verdict, models) = solve_goal(
             query,
@@ -199,7 +220,9 @@ fn scan_remaining(
             Verdict::Timeout => Some((count, "timeout".to_owned())),
             Verdict::Unknown(reason) => Some((count, format!("unknown ({reason})"))),
             Verdict::Error(reason) => Some((count, reason)),
-            Verdict::Vacuous => unreachable!("follow-up skips the premise recheck"),
+            Verdict::Vacuous | Verdict::Unsupported(_) => {
+                unreachable!("follow-up only solves the remaining goal")
+            }
         };
     };
     if let Some((remaining, reason)) = unchecked {
@@ -216,6 +239,104 @@ mod tests {
     use super::*;
 
     const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn site_query() -> SmtQuery {
+        SmtQuery {
+            spec: "reachability".into(),
+            logic: "ALL".into(),
+            body: "(declare-const site Bool)(assert (not site))(declare-const ordinary Bool)"
+                .into(),
+            goal: "(assert (not (and site ordinary)))".into(),
+            assumptions: vec![],
+            probes: vec!["site".into(), "ordinary".into()],
+            string_literals: vec![],
+            raws: vec![],
+            witnesses: (0..2)
+                .map(|i| Witness {
+                    unsupported: i == 0,
+                    obligation: ObligationId(i),
+                    holds: smtenc::ProbeId(i as usize),
+                    values: vec![],
+                })
+                .collect(),
+            config: EncoderConfig::default(),
+        }
+    }
+
+    #[test]
+    fn reachable_site_survives_model_error() {
+        let mut query = site_query();
+        query.witnesses[0].values.push(smtenc::WitnessValue {
+            name: "missing".into(),
+            probe: smtenc::ProbeId(2),
+            source: smtenc::WitnessSource::Binding(None),
+        });
+        let result = run(&query, Expect::Error, TEST_TIMEOUT);
+        assert_eq!(result.verdict, Verdict::Unsupported(None));
+        assert!(result.witness_error.unwrap().contains("unknown probe 2"));
+    }
+
+    #[test]
+    fn reachability_timeout_uses_ordinary_counterexample() {
+        check_priority(Verdict::Timeout, Verdict::Sat, Verdict::Sat);
+    }
+
+    #[test]
+    fn ordinary_unsat_preserves_reachability_timeout() {
+        check_priority(Verdict::Timeout, Verdict::Unsat, Verdict::Timeout);
+    }
+
+    #[test]
+    fn proven_sites_are_excluded_from_main_goal() {
+        check_priority(Verdict::Unsat, Verdict::Unsat, Verdict::Unsat);
+    }
+
+    fn check_priority(priority: Verdict, main: Verdict, expected: Verdict) {
+        let q = site_query();
+        let mut calls = vec![];
+        let (verdict, _) = check_goals(
+            &q,
+            TEST_TIMEOUT,
+            || TEST_TIMEOUT,
+            |goal, witnesses, budget| {
+                let result = if calls.is_empty() {
+                    priority.clone()
+                } else {
+                    main.clone()
+                };
+                calls.push((
+                    goal.trim().to_owned(),
+                    witnesses.iter().map(|w| w.obligation.0).collect::<Vec<_>>(),
+                    budget,
+                ));
+                (result, Ok(Models::new()))
+            },
+        );
+        assert_eq!(verdict, expected);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls[1],
+            ("(assert (not ordinary))".into(), vec![1], TEST_TIMEOUT)
+        );
+        assert_eq!(
+            calls[0],
+            ("(assert (not site))".into(), vec![0], TEST_TIMEOUT / 2)
+        );
+    }
+
+    #[test]
+    fn zero_budget_skips_main_and_premises_without_sites() {
+        let mut q = site_query();
+        q.witnesses.clear();
+        assert_eq!(
+            run(&q, Expect::Sat, Duration::ZERO).verdict,
+            Verdict::Timeout
+        );
+        assert_eq!(
+            check_body(None, "(assert true)", Duration::ZERO),
+            Verdict::Timeout
+        );
+    }
 
     #[test]
     fn rechecks_premises_for_unsat_candidates_with_assumptions() {
@@ -278,6 +399,7 @@ mod tests {
             probes: vec!["h".into()],
             witnesses: [0, 1]
                 .map(|i| smtenc::Witness {
+                    unsupported: false,
                     obligation: ObligationId(i),
                     holds: smtenc::ProbeId(i as usize),
                     values: vec![],

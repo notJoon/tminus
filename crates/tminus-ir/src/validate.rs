@@ -163,6 +163,34 @@ pub(crate) fn check(program: &Program) -> Result<(), IrError> {
                     Stmt::Loop {
                         head, body, post, ..
                     } => blocks.extend([head, body, post]),
+                    Stmt::Trap {
+                        origin,
+                        trap: TrapKind::Unsupported,
+                        cond,
+                        reason,
+                    } => {
+                        let literal_true = matches!(cond, Operand::Const { ty, bool: true, int: None, string_hex } if string_hex.is_empty() && matches!(program.underlying(*ty)?, Type::Bool));
+                        if !literal_true
+                            || reason.as_deref().unwrap_or("").is_empty()
+                            || !origin.span.is_some_and(|s| {
+                                program
+                                    .files
+                                    .get(s.file.index())
+                                    .is_some_and(|f| !f.path.is_empty())
+                                    && s.start <= s.end
+                                    && s.line > 0
+                                    && s.col > 0
+                            })
+                        {
+                            return invalid_ir!(
+                                "funcs[{i}] stmt {}: unsupported trap requires literal true, a reason and a source position",
+                                origin.stmt.0
+                            );
+                        }
+                    }
+                    Stmt::Trap {
+                        reason: Some(_), ..
+                    } => return invalid_ir!("only unsupported traps may have a reason"),
                     Stmt::Eval {
                         origin,
                         op: op @ (Op::TypeIs | Op::TypeAssert),
@@ -233,7 +261,7 @@ fn union_jumps<const N: usize>(sets: [HashSet<LabelId>; N]) -> HashSet<LabelId> 
 }
 
 /// Conservative static check for whether control can reach the end of `body`
-/// without returning or unconditionally panicking. Keep in sync with `ircheck`.
+/// without a return or terminal trap. Keep in sync with `ircheck`.
 pub fn falls_through(body: &[Stmt]) -> bool {
     let exit = eval_block_exit(body, HashSet::new());
     exit.live || !exit.jumps.is_empty()
@@ -263,6 +291,10 @@ fn eval_block_exit(block: &[Stmt], pending: HashSet<LabelId>) -> BlockExit {
         }
         Stmt::Return { .. }
         | Stmt::Continue { .. }
+        | Stmt::Trap {
+            trap: TrapKind::Unsupported,
+            ..
+        }
         | Stmt::Trap {
             trap: TrapKind::Panic,
             cond: Operand::Const { bool: true, .. },

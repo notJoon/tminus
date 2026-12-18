@@ -297,7 +297,7 @@ fn verify(
         names,
     ) {
         Ok(result) => {
-            let (verdict, error) = reported_verdict(&result);
+            let (verdict, error) = reported_verdict(&result, program, &vc);
             (verdict, error, Some(result))
         }
         Err(e) => (
@@ -405,7 +405,11 @@ fn plan_playback(
     Replay::prepare(program, spec, ob, model)
 }
 
-fn reported_verdict(result: &SolverOutcome) -> (String, Option<BuildError>) {
+fn reported_verdict(
+    result: &SolverOutcome,
+    program: &Program,
+    vc: &VerificationConditions,
+) -> (String, Option<BuildError>) {
     let verdict = verdict_label(&result.verdict);
     let error = |stage: &str, message: &str| {
         Some(BuildError {
@@ -414,6 +418,37 @@ fn reported_verdict(result: &SolverOutcome) -> (String, Option<BuildError>) {
         })
     };
     match (&result.verdict, &result.solver_note, &result.witness_error) {
+        (Verdict::Unsupported(site), _, extraction_error) => {
+            let describe = |id: ObligationId, suffix: &str| {
+                let ob = &vc.obligations[id.index()];
+                let mut message = ob.origin.location(&program.files);
+                message.push_str(suffix);
+                if let Some(reason) = &ob.reason {
+                    message.push_str(": ");
+                    message.push_str(reason);
+                }
+                message
+            };
+            let message = match site {
+                Some(id) => describe(*id, ": unsupported construct reached"),
+                None => {
+                    let sites = result
+                        .obligations
+                        .iter()
+                        .filter(|id| vc.obligations[id.index()].kind.is_unsupported())
+                        .map(|&id| describe(id, ""))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let err = extraction_error
+                        .as_deref()
+                        .unwrap_or("no failing site in model");
+                    format!(
+                        "unsupported construct reachable at one of: {sites} (witness extraction failed: {err})"
+                    )
+                }
+            };
+            (verdict, error("unsupported", &message))
+        }
         (Verdict::Error(message), ..) | (_, Some(message), _) => {
             (verdict, error("solver", message))
         }
@@ -487,7 +522,7 @@ fn verdict_label(v: &Verdict) -> String {
         Verdict::Vacuous => "vacuous".into(),
         Verdict::Timeout => "timeout".into(),
         Verdict::Unknown(r) => format!("unknown({r})"),
-        Verdict::Error(_) => "error".into(),
+        Verdict::Error(_) | Verdict::Unsupported(_) => "error".into(),
     }
 }
 
@@ -513,5 +548,164 @@ mod tests {
         let baseline = baseline.unwrap();
         assert_eq!(baseline["First"].verdict, "timeout");
         assert_eq!(baseline["Second"].verdict, "timeout");
+    }
+
+    fn quotient_wire() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../testdata/quotient/quotient.program.golden.json"
+        ))
+        .unwrap()
+    }
+
+    fn unsupported_site() -> serde_json::Value {
+        serde_json::json!({"kind":"trap","stmt":9,"trap":"unsupported","reason":"external call",
+            "span":{"file":0,"start":171,"end":177,"line":6,"col":9},
+            "cond":{"kind":"const","type":1,"bool":true}})
+    }
+
+    #[test]
+    fn unsupported_reachability_precedes_other_verdicts() {
+        use serde_json::json;
+        for (premise, claim, budget, expected) in [
+            ("(<= pre_d 3)", "false", 5, "error"),
+            ("(= pre_d 3)", "(= post_r 4)", 5, "unsat"),
+            ("(= pre_d 3)", "(= post_r 5)", 5, "sat"),
+            ("false", "false", 5, "vacuous"),
+            ("true", "false", 0, "timeout"),
+        ] {
+            let mut wire = quotient_wire();
+            // The first site (d == 8) is infeasible. The model must identify the second (d == 0).
+            wire["funcs"][1]["values"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(1));
+            let body = wire["funcs"][1]["body"].as_array_mut().unwrap();
+            let mut earlier = unsupported_site();
+            earlier["reason"] = json!("earlier site");
+            earlier["stmt"] = json!(10);
+            let mut eight = body[1].clone();
+            eight["dst"] = json!(3);
+            eight["stmt"] = json!(11);
+            eight["args"][1]["int"] = json!("8");
+            body[2] = json!({"kind":"if","stmt":2,"cond":{"kind":"value","id":1},"then":[unsupported_site()],"else":[]});
+            body.splice(2..2, [eight, json!({"kind":"if","stmt":12,"cond":{"kind":"value","id":3},"then":[earlier],"else":[]})]);
+            let harness = wire["funcs"][2]["body"].as_array_mut().unwrap();
+            harness[2]["text"] = json!(premise);
+            harness[6]["text"] = json!(claim);
+            harness.insert(0,json!({"kind":"call","stmt":8,"args":[],"dsts":[],"callee":{"kind":"extern","name":"abstract","func":0,"iface":0}}));
+            wire["specs"][0]["check_safety"] = json!(false);
+            wire["specs"][0]["expect"] = json!("error");
+            let p = tminus_ir::parse_program(&serde_json::to_vec(&wire).unwrap()).unwrap();
+            for query in [QueryKind::Check, QueryKind::Scan] {
+                let (row, playback) = verify(
+                    &p,
+                    &p.specs[0],
+                    0,
+                    Duration::from_secs(budget),
+                    WorkerOptions {
+                        query,
+                        plan_playback: true,
+                        raw_model: false,
+                    },
+                );
+                assert_eq!(
+                    row.verdict,
+                    expected,
+                    "{premise}, {claim}: {:?}",
+                    row.error.as_ref().map(|e| &e.message)
+                );
+                if expected == "error" {
+                    let err = row.error.as_ref().unwrap();
+                    assert_eq!(err.stage, "unsupported");
+                    assert_eq!(
+                        err.message,
+                        "testdata/quotient/quotient.go:6:9: unsupported construct reached: external call"
+                    );
+                    let ob = row.obligations.iter().find(|o| o.model.is_some()).unwrap();
+                    assert_eq!(
+                        (
+                            ob.kind.as_str(),
+                            ob.path.as_deref(),
+                            ob.line,
+                            ob.col,
+                            ob.included
+                        ),
+                        (
+                            "unsupported",
+                            Some("testdata/quotient/quotient.go"),
+                            Some(6),
+                            Some(9),
+                            true
+                        )
+                    );
+                    assert!(
+                        row.conditional && row.assumptions.iter().any(|a| a.target == "abstract")
+                    );
+                    assert!(playback.is_none());
+                    let mut report = crate::output::Report::default();
+                    report.push_verified(row, &Default::default());
+                    assert!(!report.all_passed());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unsupported_diagnostics_without_site_or_reason() {
+        use serde_json::json;
+        let mut wire = quotient_wire();
+        let mut other = unsupported_site();
+        other["stmt"] = json!(10);
+        other["span"]["line"] = json!(8);
+        other["reason"] = json!("second call");
+        wire["funcs"][1]["body"][2] = json!({"kind":"if","stmt":2,"cond":{"kind":"value","id":1},"then":[unsupported_site()],"else":[other]});
+        let p = tminus_ir::parse_program(&serde_json::to_vec(&wire).unwrap()).unwrap();
+        let mut vc = generate(&p, 0).unwrap();
+        vc.obligations[0].reason = None;
+        let mut q = encode(&vc, EncoderConfig::default()).unwrap();
+        let run = |q: &smtenc::SmtQuery| smtsolve::run(q, Expect::Error, Duration::from_secs(5));
+        let result = run(&q);
+        let id = *result.models.keys().next().unwrap();
+        vc.obligations[id.index()].reason = None;
+        let loc = vc.obligations[id.index()].origin.location(&p.files);
+        let message = reported_verdict(&result, &p, &vc).1.unwrap().message;
+        assert_eq!(message, format!("{loc}: unsupported construct reached"));
+
+        vc.obligations[1].reason = Some("second call".into());
+        let missing = smtenc::ProbeId(q.probes.len());
+        for w in &mut q.witnesses {
+            w.values.push(smtenc::WitnessValue {
+                name: "missing".into(),
+                probe: missing,
+                source: smtenc::WitnessSource::Binding(None),
+            });
+        }
+        let result = run(&q);
+        let err = reported_verdict(&result, &p, &vc).1.unwrap();
+        assert_eq!(err.stage, "unsupported");
+        assert_eq!(
+            err.message,
+            format!(
+                "unsupported construct reachable at one of: testdata/quotient/quotient.go:6:9, testdata/quotient/quotient.go:8:9: second call (witness extraction failed: {})",
+                result.witness_error.unwrap()
+            )
+        );
+    }
+
+    #[test]
+    fn unsupported_in_defer_stops_remaining_defers_and_caller() {
+        use serde_json::json;
+        let mut wire = quotient_wire();
+        let site = unsupported_site();
+        let mut panic = site.clone();
+        panic["trap"] = json!("no_panic");
+        panic.as_object_mut().unwrap().remove("reason");
+        wire["funcs"][1]["body"] = json!([panic, {"kind":"unwind","stmt":10,"body":[site]},
+            {"kind":"unwind","stmt":11,"body":[unsupported_site()]}]);
+        wire["specs"][0]["allow_panic"] = json!(true);
+        let p = tminus_ir::parse_program(&serde_json::to_vec(&wire).unwrap()).unwrap();
+        let vc = generate(&p, 0).unwrap();
+        assert_eq!(vc.obligations.len(), 1);
+        assert_eq!(vc.obligations[0].reason.as_deref(), Some("external call"));
     }
 }

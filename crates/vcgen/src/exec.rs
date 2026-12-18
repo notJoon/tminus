@@ -84,8 +84,8 @@ fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationCondi
         explicit_panic: FALSE,
     };
 
-    let (results, _, _) = exec.run_func(spec.harness, Vec::new(), TRUE, None)?;
-    if !results.is_empty() {
+    let harness = exec.run_func(spec.harness, Vec::new(), TRUE, None)?;
+    if !harness.results.is_empty() {
         return invalid_ir!("harness {} must not return values", spec.id);
     }
 
@@ -135,7 +135,7 @@ impl<'a> Executor<'a> {
         args: Vec<Val>,
         path: TermId,
         dispatch_site: Option<(FuncId, &StmtOrigin)>,
-    ) -> Result<(Vec<Val>, TermId, TermId), VcError> {
+    ) -> Result<Frame, VcError> {
         let func = self.program.func(func_id)?;
         if args.len() != func.params.len() {
             return invalid_ir!(
@@ -187,7 +187,7 @@ impl<'a> Executor<'a> {
                 frame.results.push(self.zero_val(ty)?);
             }
         }
-        Ok((frame.results, frame.panicked, frame.exhausted))
+        Ok(frame)
     }
 
     fn exec_block(
@@ -197,7 +197,7 @@ impl<'a> Executor<'a> {
         block: &'a [Stmt],
     ) -> Result<(), VcError> {
         for stmt in block {
-            if frame.returned == TRUE {
+            if frame.returned == TRUE || frame.unsupported == TRUE {
                 break;
             }
             self.exec_stmt(func, frame, stmt)?;
@@ -355,7 +355,18 @@ impl<'a> Executor<'a> {
                 Ok(())
             }
 
-            Stmt::Trap { origin, trap, cond } => {
+            Stmt::Trap {
+                origin,
+                trap: TrapKind::Unsupported,
+                reason,
+                ..
+            } => {
+                self.unsupported_site(frame, origin, active, reason.clone());
+                Ok(())
+            }
+            Stmt::Trap {
+                origin, trap, cond, ..
+            } => {
                 let cond = self.eval_bool(frame, cond, "Trap")?;
                 self.trap(frame, origin, active, *trap, cond);
                 Ok(())
@@ -369,12 +380,14 @@ impl<'a> Executor<'a> {
                 let predicate = self.eval_bool(frame, cond, "Assert")?;
                 let guard = if self.spec.allow_panic {
                     let guard = self.terms.or(active, self.explicit_panic);
-                    let within_fuel = self.terms.not(frame.exhausted);
-                    self.terms.and(guard, within_fuel)
+                    let stopped = self.terms.or(frame.exhausted, frame.unsupported);
+                    let live = self.terms.not(stopped);
+                    self.terms.and(guard, live)
                 } else {
                     active
                 };
                 let Some(index) = self.add_obligation(Obligation {
+                    reason: None,
                     kind: ObligationKind::Postcondition,
                     guard,
                     predicate,
@@ -472,6 +485,7 @@ impl<'a> Executor<'a> {
                     if iteration == fuel {
                         let predicate = self.terms.not(c);
                         self.add_obligation(Obligation {
+                            reason: None,
                             kind: ObligationKind::LoopExhaustion,
                             guard: live,
                             predicate,
@@ -518,6 +532,26 @@ impl<'a> Executor<'a> {
         Some(index)
     }
 
+    fn unsupported_site(
+        &mut self,
+        frame: &mut Frame,
+        origin: &StmtOrigin,
+        active: TermId,
+        reason: Option<String>,
+    ) {
+        self.add_obligation(Obligation {
+            kind: ObligationKind::Trap(TrapKind::Unsupported),
+            reason,
+            guard: active,
+            predicate: FALSE,
+            origin: Origin {
+                span: origin.span,
+                ..frame.to_origin(origin)
+            },
+        });
+        frame.unsupported = self.terms.or(frame.unsupported, active);
+    }
+
     pub(crate) fn trap(
         &mut self,
         frame: &mut Frame,
@@ -526,6 +560,10 @@ impl<'a> Executor<'a> {
         trap: TrapKind,
         condition: TermId,
     ) {
+        if ObligationKind::Trap(trap).is_unsupported() {
+            self.unsupported_site(frame, origin, active, None);
+            return;
+        }
         if trap.panics() {
             let panic = self.terms.and(active, condition);
             frame.panicked = self.terms.or(frame.panicked, panic);
@@ -538,6 +576,7 @@ impl<'a> Executor<'a> {
         }
         let predicate = self.terms.not(condition);
         self.add_obligation(Obligation {
+            reason: None,
             kind: ObligationKind::Trap(trap),
             guard: active,
             predicate,

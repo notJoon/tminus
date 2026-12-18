@@ -311,7 +311,7 @@ impl Func {
     }
 
     /// Returns `true` if control can statically reach the end of [`Func::body`]
-    /// without returning or unconditionally panicking.
+    /// without a return or terminal trap.
     pub fn falls_through(&self) -> bool {
         crate::validate::falls_through(&self.body)
     }
@@ -382,7 +382,7 @@ stmts! {
         #[serde(with = "ne")] body: Block,
         #[serde(with = "ne")] post: Block,
     },
-    Trap => "trap" { trap: TrapKind, cond: Operand },
+    Trap => "trap" { trap: TrapKind, cond: Operand, #[serde(default)] reason: Option<String> },
     Assume => "assume" { cond: Operand },
     Assert => "assert" { #[serde(default)] locals: Vec<LocalId>, cond: Operand },
     Choose => "choose" { input: Option<String>, dst: ValueId },
@@ -533,12 +533,13 @@ trap_kinds! {
     TypeAssert => "type_assert",
     MakeBounds => "make_bounds",
     Panic => "no_panic",
+    Unsupported => "unsupported",
 }
 
 impl TrapKind {
     /// Whether violating this check panics in Go.
     pub fn panics(self) -> bool {
-        !matches!(self, Self::BitsCarry)
+        !matches!(self, Self::BitsCarry | Self::Unsupported)
     }
 }
 

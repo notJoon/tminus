@@ -132,6 +132,7 @@ pub struct Assumption {
 /// a term stay separate obligations.
 #[derive(Debug)]
 pub struct Obligation {
+    pub reason: Option<String>,
     pub kind: ObligationKind,
     pub guard: TermId,
     pub predicate: TermId,
@@ -144,6 +145,12 @@ pub enum ObligationKind {
     Trap(TrapKind),
     LoopExhaustion,
     Postcondition,
+}
+
+impl ObligationKind {
+    pub fn is_unsupported(self) -> bool {
+        self == Self::Trap(TrapKind::Unsupported)
+    }
 }
 
 /// Function-scoped provenance of a generated VC item.

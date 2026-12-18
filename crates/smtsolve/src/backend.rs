@@ -22,6 +22,9 @@ pub(super) fn solve(
     source: Option<(&tminus_ir::VerificationConditions, smtenc::EncoderConfig)>,
     on_sat: impl FnOnce(&z3::Solver) + Send + Sync,
 ) -> Verdict {
+    if timeout.is_zero() {
+        return Verdict::Timeout;
+    }
     if let Err(err) = validate_body(body) {
         return Verdict::Error(err.to_string());
     }

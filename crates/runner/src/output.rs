@@ -476,6 +476,36 @@ mod tests {
     }
 
     #[test]
+    fn groups_unsupported_sites_by_reason() {
+        let mut report = super::Report::default();
+        for (line, name) in [(1, "A"), (2, "B"), (3, "C")] {
+            let msg = format!("example.go:{line}:2: unsupported construct reached: external call");
+            report.push_unrun(
+                name.into(),
+                "unsupported",
+                &std::io::Error::other(msg),
+                None,
+            );
+        }
+        let md = report.to_markdown(
+            Some(super::ScanSummary {
+                total: Some(3),
+                selected: None,
+            }),
+            5,
+        );
+        assert_eq!(
+            md.matches("unsupported construct reached: external call")
+                .count(),
+            1
+        );
+        assert!(
+            md.contains("also: B (example.go:2:2), C (example.go:3:2)"),
+            "{md}"
+        );
+    }
+
+    #[test]
     fn diagnostics_scan_summary() {
         let report = scan_errors();
         let md = report.to_markdown(

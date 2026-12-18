@@ -225,3 +225,31 @@ fn validates_type_test_membership() {
         }
     }
 }
+
+#[test]
+fn validates_terminal_unsupported_trap() {
+    use serde_json::{Value, json};
+    let mut wire: Value = serde_json::from_str(include_str!(
+        "../../../testdata/quotient/quotient.program.golden.json"
+    ))
+    .unwrap();
+    let trap = json!({"kind":"trap","stmt":0,"trap":"unsupported","reason":"external call",
+        "span":{"file":0,"start":0,"end":1,"line":1,"col":1},"cond":{"kind":"const","type":1,"bool":true}});
+    let body = &mut wire["funcs"][1]["body"];
+    *body = json!([trap]);
+    let parse = |wire: &Value| tminus_ir::parse_program(&serde_json::to_vec(wire).unwrap());
+    assert!(!parse(&wire).unwrap().funcs[1].falls_through());
+    for (field, invalid) in [
+        ("reason", Value::Null),
+        ("reason", json!("")),
+        ("span", Value::Null),
+        ("cond", json!({"kind":"const","type":0,"bool":true})),
+        ("cond", json!({"kind":"const","type":1,"bool":false})),
+        ("cond", json!({"kind":"value","id":1})),
+        ("trap", json!("no_panic")),
+    ] {
+        let mut bad = wire.clone();
+        bad["funcs"][1]["body"][0][field] = invalid;
+        assert!(parse(&bad).is_err(), "{field}");
+    }
+}

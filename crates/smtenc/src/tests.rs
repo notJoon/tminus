@@ -63,6 +63,7 @@ impl TestVc {
 
     fn post(&mut self, predicate: TermId) {
         self.vc.obligations.push(Obligation {
+            reason: None,
             kind: ObligationKind::Postcondition,
             guard: self.guard,
             predicate,
@@ -473,6 +474,7 @@ fn check_safety_false_excludes_trap_obligations_from_query() {
     ]
     .into_iter()
     .map(|(kind, predicate)| Obligation {
+        reason: None,
         kind,
         guard: t.guard,
         predicate,
