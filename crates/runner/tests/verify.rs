@@ -2076,3 +2076,24 @@ fn diagnostics_scan_list_failure() {
         "{md}"
     );
 }
+
+#[test]
+fn reachable_unmodeled_call_reports_unsupported() {
+    let dir = TempDirGuard::temporary("unsupported");
+    let report = dir.0.join("report.json");
+    let out = cli(&[
+        "test",
+        "testdata/unsupported/testdata/diagnostics",
+        "--json",
+        report.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["verdict"], "error");
+    assert_eq!(rows[0]["error"]["stage"], "unsupported");
+    assert_eq!(
+        rows[0]["error"]["message"],
+        "testdata/unsupported/testdata/diagnostics/reachable.go:9:9: unsupported construct reached: Go harness requires a modeled body for (*go/types.Func).Pkg"
+    );
+}
