@@ -99,10 +99,6 @@ func (fb *funcBuilder) tableLookup(e *ast.IndexExpr, lit *ast.CompositeLit) ([]i
 	boolean := fb.l.types.boolType()
 	dst, found := fb.tempLocal(ty), fb.tempLocal(boolean)
 	fb.emit(ir.Assign{Origin: fb.at(e), Dst: dst, Src: fb.load(e, ty, fb.tempLocal(ty))}, ir.Assign{Origin: fb.at(e), Dst: found, Src: ir.Const{Type: boolean}})
-	// A specialization's type information covers only the function literal.
-	caller := fb.l.pkg
-	fb.l.pkg = fb.l.types.pkg
-	defer func() { fb.l.pkg = caller }()
 	for _, entry := range lit.Elts {
 		pair := entry.(*ast.KeyValueExpr)
 		k, err := fb.evalExpr(pair.Key)

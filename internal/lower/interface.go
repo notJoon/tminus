@@ -250,6 +250,13 @@ func (b *irBuilder) equality(n ast.Node, op ir.Op, result ir.TypeID, a, bOp ir.O
 		return b.emitEval(n, op, result, a, ir.Const{Type: left}), nil
 	}
 	types := &b.l.types
+	for _, id := range []ir.TypeID{left, right} {
+		if ptr, ok := types.base(id).(ir.PointerType); ok {
+			if gt := types.goType(ptr.Elem); gt != nil && amd64Sizes.Sizeof(gt) == 0 {
+				return nil, fmt.Errorf("%s: unsupported comparison of pointers to zero-size type %s", b.l.pos(n), gt)
+			}
+		}
+	}
 	leftIface, leftIsInterface := types.base(left).(ir.InterfaceType)
 	rightIface, rightIsInterface := types.base(right).(ir.InterfaceType)
 	switch {
@@ -330,7 +337,8 @@ func observesUnwrap(t types.Type) bool {
 
 func (b *irBuilder) checkAssertion(n ast.Node, v ir.Operand, target ir.TypeID) error {
 	source := b.operandType(v)
-	if b.l.opaqueError != nil && observesUnwrap(b.l.types.goType(target)) {
+	sourceIface, ok := b.l.types.goType(source).Underlying().(*types.Interface)
+	if b.l.opaqueError != nil && observesUnwrap(b.l.types.goType(target)) && ok && types.Implements(b.l.opaqueError, sourceIface) {
 		return fmt.Errorf("%s: opaque errors do not model Unwrap", b.l.pos(n))
 	}
 	iface := b.l.types.base(source).(ir.InterfaceType)

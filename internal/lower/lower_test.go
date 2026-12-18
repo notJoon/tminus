@@ -226,6 +226,7 @@ func TestLowerRejectsUnsupportedSpecFeatures(t *testing.T) {
 
 func TestUnsupportedOperationsHavePosition(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
+		{"zero_size_pointer_eq", "var a, c struct{}; if &a == &c { x++ }", "unsupported comparison of pointers to zero-size type"},
 		{"string_less", `s:=""; _ = s < "x"`, "unsupported string <:"},
 		{"string_greater", `s:=""; _ = s > "x"`, "unsupported string >:"},
 		{"string_copy", `_ = copy([]byte{}, "x")`, "unsupported string copy:"},
@@ -446,6 +447,35 @@ func TestOpaqueFunctionInputErrors(t *testing.T) {
 		t.Fatalf("duplicate opaque: %v", err)
 	}
 
+}
+
+func TestGenericReadsConstantTable(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module fixture\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const src = `package fixture
+type Pair struct{ A, B int }
+var rows [1][2]int
+var tbl = map[int]Pair{1: {len(rows[0]), 7}}
+func get[T any](k int, _ T) int { return tbl[k].A }
+func Lookup(k int) int { return get(k, 0) }
+`
+	if err := os.WriteFile(filepath.Join(dir, "f.go"), []byte(src), 0600); err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := frontend.Load(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := frontend.VerificationSpec{ID: "lookup", Decls: []frontend.DeclSpec{{Name: "k", Type: "int"}}, Steps: []frontend.CallStep{{Call: "Lookup", Args: []string{"k"}, Returns: []string{"r"}}}, Postconditions: []string{"true"}}
+	draft, err := lower.Lower(pkg, &frontend.SuiteSpec{Specs: []frontend.VerificationSpec{spec}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ircheck.Check(draft); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestPanicArgumentEvaluation(t *testing.T) {

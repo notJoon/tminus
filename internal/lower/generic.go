@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"maps"
 	"strings"
 
 	"github.com/notJoon/tminus/internal/frontend"
@@ -58,7 +59,16 @@ outer:
 		scope.Insert(f.Pkg().Scope().Lookup(name))
 	}
 	ctx := *s.pkg
+	// The body is shared by every instantiation, so each needs its own Info.
+	// Copying the package entries keeps package-level nodes resolvable from it.
 	ctx.Info = frontend.NewTypeInfo()
+	maps.Copy(ctx.Info.Types, s.pkg.Info.Types)
+	maps.Copy(ctx.Info.Defs, s.pkg.Info.Defs)
+	maps.Copy(ctx.Info.Uses, s.pkg.Info.Uses)
+	maps.Copy(ctx.Info.Implicits, s.pkg.Info.Implicits)
+	maps.Copy(ctx.Info.Selections, s.pkg.Info.Selections)
+	maps.Copy(ctx.Info.Scopes, s.pkg.Info.Scopes)
+	maps.Copy(ctx.Info.Instances, s.pkg.Info.Instances)
 	sig := *decl.Type
 	sig.TypeParams = nil
 	lit := &ast.FuncLit{Type: &sig, Body: decl.Body}

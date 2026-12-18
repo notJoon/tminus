@@ -11,6 +11,8 @@ import (
 	"github.com/notJoon/tminus/internal/ir"
 )
 
+var amd64Sizes = types.SizesFor("gc", "amd64")
+
 // typeTable owns Go-to-IR type interning, struct field projections,
 // and interface implementor sets for one lowered suite.
 type typeTable struct {
@@ -192,7 +194,7 @@ func (tt *typeTable) typeID(t types.Type) (ir.TypeID, error) {
 			return tt.boolType(), nil
 		}
 		if t.Info()&types.IsInteger != 0 {
-			bits := int(types.SizesFor("gc", "amd64").Sizeof(t)) * 8
+			bits := int(amd64Sizes.Sizeof(t)) * 8
 			integer := ir.IntType{Bits: bits, Signed: t.Info()&types.IsUnsigned == 0}
 			// Go distinguishes these from machine words even on 64-bit targets.
 			if tt.distinctBasicIDs && (t.Kind() == types.Int64 || t.Kind() == types.Uint64 || t.Kind() == types.Uintptr) {
