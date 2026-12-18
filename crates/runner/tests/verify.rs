@@ -1345,19 +1345,39 @@ fn timeout_stops_vc_generation_and_continues_with_the_next_spec() {
     let dir = std::env::temp_dir();
     let input = dir.join(format!("tminus-slow-{}.json", std::process::id()));
     let report = input.with_extension("report.json");
+    let baseline = input.with_extension("baseline.json");
+    fs::write(&input, QUOTIENT_GOLDEN).unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_tminus"))
+        .arg("--json")
+        .arg(&baseline)
+        .arg(&input)
+        .output()
+        .unwrap()
+        .status;
+    assert!(status.success());
+    let before: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(&baseline).unwrap()).unwrap();
+    let previous_hash = before[0]["ir_hash"].as_str().unwrap();
     fs::write(&input, wire.to_string()).unwrap();
     let start = std::time::Instant::now();
     let output = Command::new(env!("CARGO_BIN_EXE_tminus"))
-        .args(["--timeout", "1", "--json"])
+        .args(["--timeout", "1", "--baseline"])
+        .arg(&baseline)
+        .arg("--json")
         .arg(&report)
         .arg(&input)
         .output()
         .unwrap();
     let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    fs::remove_file(baseline).unwrap();
     fs::remove_file(input).unwrap();
     fs::remove_file(report).unwrap();
     assert!(start.elapsed().as_secs() < 10);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(rows[0]["verdict"], "timeout", "{rows:?}");
+    let hash = rows[0]["ir_hash"].as_str().unwrap();
+    assert_eq!(hash.len(), 64);
+    assert_ne!(hash, previous_hash);
+    assert_eq!(rows[0]["ir_drift"]["previous_hash"], previous_hash);
     assert_eq!(rows[1]["verdict"], "sat");
 }

@@ -4,6 +4,13 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// Timeout error payload carrying the stdout captured before the kill.
+#[derive(Debug, thiserror::Error)]
+#[error("timed out")]
+pub struct Partial {
+    pub stdout: Vec<u8>,
+}
+
 pub fn output(cmd: &mut Command, input: &[u8], timeout: Duration) -> io::Result<Output> {
     if timeout.is_zero() {
         return Err(io::ErrorKind::TimedOut.into());
@@ -45,7 +52,8 @@ pub fn output(cmd: &mut Command, input: &[u8], timeout: Duration) -> io::Result<
                     .status();
                 let _ = child.kill();
                 child.wait()?;
-                return Err(io::ErrorKind::TimedOut.into());
+                let stdout = out.join().unwrap().unwrap_or_default();
+                return Err(io::Error::new(io::ErrorKind::TimedOut, Partial { stdout }));
             }
             thread::sleep(remaining.min(Duration::from_millis(2)));
         };

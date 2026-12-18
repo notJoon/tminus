@@ -1,5 +1,6 @@
 //! Run one spec, then project its typed obligations and solver outcome into the report.
 use crate::playback::{Replay, run_playback};
+use crate::process::Partial;
 use runner::report::{BuildError, ReportedAssumption, ReportedObligation, SpecResult};
 use runner::{SolverOutcome, Verdict, run_safety_scan, run_with_model};
 use smtenc::{EncoderConfig, encode};
@@ -84,15 +85,13 @@ pub fn worker(
     io::stdin().read_to_end(&mut raw)?;
     let program = vcgen::parse_program(&raw)?;
     let spec = program.specs.get(index).ok_or("invalid spec index")?;
-    let hash = if hash {
-        Some(crate::drift::ir_hash(
-            &serde_json::from_slice(&raw)?,
-            index,
-        )?)
-    } else {
-        None
-    };
-    let mut result = verify(
+    let mut stdout = io::stdout().lock();
+    if hash {
+        let hash = crate::drift::ir_hash(&serde_json::from_slice(&raw)?, index)?;
+        writeln!(stdout, "{hash}")?;
+        stdout.flush()?;
+    }
+    let result = verify(
         &program,
         spec,
         timeout.saturating_sub(start.elapsed()),
@@ -100,9 +99,12 @@ pub fn worker(
         scan,
         playback,
     );
-    result.0.ir_hash = hash;
-    serde_json::to_writer(io::stdout(), &result)?;
+    serde_json::to_writer(stdout, &result)?;
     Ok(())
+}
+
+fn hash_line(stdout: &[u8]) -> Option<(&str, &str)> {
+    std::str::from_utf8(stdout).ok()?.split_once('\n')
 }
 
 pub enum VerificationMode<'a> {
@@ -147,6 +149,13 @@ impl VerificationMode<'_> {
                     String::from_utf8_lossy(&output.stderr)
                 )));
             }
+            if hash {
+                let (hash, json) = hash_line(&output.stdout)
+                    .ok_or_else(|| io::Error::other("missing worker IR hash"))?;
+                let (mut row, plan): WorkerResult = serde_json::from_str(json)?;
+                row.ir_hash = Some(hash.to_owned());
+                return Ok((row, plan));
+            }
             Ok(serde_json::from_slice(&output.stdout)?)
         };
         match run() {
@@ -161,6 +170,14 @@ impl VerificationMode<'_> {
                 row
             }
             Err(err) => SpecResult {
+                ir_hash: if hash {
+                    err.get_ref()
+                        .and_then(|e| e.downcast_ref::<Partial>())
+                        .and_then(|p| hash_line(&p.stdout))
+                        .map(|(hash, _)| hash.to_owned())
+                } else {
+                    None
+                },
                 verdict: if err.kind() == io::ErrorKind::TimedOut {
                     "timeout"
                 } else {

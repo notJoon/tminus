@@ -232,6 +232,7 @@ fn allocate_locals(
     Ok(())
 }
 
+/// Pointer equality relies on object identity. The lowerer rejects comparisons of pointers to zero-size types.
 /// Heap table. Object IDs are 1-based (`index + 1`, with 0 denoting nil) and append-only.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Storage {
