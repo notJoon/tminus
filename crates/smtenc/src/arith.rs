@@ -1,16 +1,24 @@
 //! Fixed-width integer wrapping and algebraic bitwise encodings over SMT `Int`.
 
+use std::collections::{HashMap, HashSet};
+
 use num_bigint::{BigInt, Sign};
 use tminus_ir::term::{self, Term, TermId, TermOp, Ty};
 
 use crate::EncodeError;
 use crate::encode::{TermEncoder, invalid_vc};
 
+/// Memoization cache and usage tracking for direct `BitVec` term encoding.
+#[derive(Default)]
+pub(crate) struct BvCache {
+    memo: HashMap<(TermId, u16), String>,
+    used: HashSet<TermId>,
+}
+
 pub(crate) fn format_bigint(n: &BigInt) -> String {
-    if n.sign() == Sign::Minus {
-        format!("(- {})", n.magnitude())
-    } else {
-        n.to_string()
+    match n.sign() {
+        Sign::Minus => format!("(- {})", n.magnitude()),
+        _ => n.to_string(),
     }
 }
 
@@ -137,12 +145,12 @@ impl TermEncoder<'_> {
             return invalid_vc!("bit operation requires integer");
         };
         let bv = self.encode_bv(id, bits)?;
-        self.used_bv.insert(id);
+        self.bv.used.insert(id);
         bv_to_int(&bv, bits, signed)
     }
 
     fn contains_bit_op(&self, id: TermId, depth: usize) -> bool {
-        if self.used_bv.contains(&id) {
+        if self.bv.used.contains(&id) {
             return true;
         }
         if depth > 16 {
@@ -226,7 +234,7 @@ impl TermEncoder<'_> {
     /// staying inside bit-vectors across bitwise/shift/branch/arithmetic nodes
     /// and converting via `int2bv` only at non-BV leaves.
     pub(crate) fn encode_bv(&mut self, id: TermId, bits: u16) -> Result<String, EncodeError> {
-        if let Some(cached) = self.bv_memo.get(&(id, bits)) {
+        if let Some(cached) = self.bv.memo.get(&(id, bits)) {
             return Ok(cached.clone());
         }
         let term = self.term_at(id)?;
@@ -314,16 +322,16 @@ impl TermEncoder<'_> {
 
         let result = if !term.args.is_empty()
             && !matches!(term.op, TermOp::Int(_))
-            && self.use_count(id) > 1
+            && self.cache.is_shared(id)
         {
             let name = self.names.fresh(format!("$bv_{}_{bits}", id.0));
-            self.binding_defs
-                .push(format!("(define-fun {name} () (_ BitVec {bits}) {expr})"));
+            self.decls
+                .define_fun(&name, &format!("(_ BitVec {bits})"), &expr);
             name
         } else {
             expr
         };
-        self.bv_memo.insert((id, bits), result.clone());
+        self.bv.memo.insert((id, bits), result.clone());
         Ok(result)
     }
 
@@ -420,7 +428,7 @@ impl TermEncoder<'_> {
         let term = self.term_at(root)?;
         if depth >= 64
             || !matches!(term.ty, Ty::Int { bits: w, .. } if w == bits)
-            || (depth > 0 && self.use_count(root) > 1)
+            || (depth > 0 && self.cache.is_shared(root))
         {
             return Ok(None);
         }

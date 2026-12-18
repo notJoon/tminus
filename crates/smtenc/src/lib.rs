@@ -31,6 +31,7 @@
 //! ```
 
 mod arith;
+mod decls;
 mod encode;
 mod witness;
 
@@ -39,7 +40,8 @@ use std::fmt;
 use tminus_ir::ir::TypeId;
 use tminus_ir::{AssumptionId, ObligationId, RawId};
 
-pub use encode::{STRING_LEN, encode};
+pub use decls::STRING_LEN;
+pub use encode::encode;
 
 /// Configuration controlling how [`encode`] filters obligations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

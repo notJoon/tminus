@@ -247,12 +247,15 @@ pub(super) fn extract_witnesses(
             .ok_or_else(|| format!("spec {}: missing model declaration {name}", query.spec))
     };
     let boolean = |id: ProbeId| {
-        eval(id)?.as_bool().and_then(|b| b.as_bool()).ok_or_else(|| {
-            format!(
-                "spec {}: model did not determine an obligation or call guard",
-                query.spec
-            )
-        })
+        eval(id)?
+            .as_bool()
+            .and_then(|b| b.as_bool())
+            .ok_or_else(|| {
+                format!(
+                    "spec {}: model did not determine an obligation or call guard",
+                    query.spec
+                )
+            })
     };
     let mut printer = program.map(|p| Printer::new(p, model, query));
     for w in &query.witnesses {

@@ -7,7 +7,8 @@ use tminus_ir::ir::BindRole;
 use tminus_ir::term::{TermId, TermOp};
 use tminus_ir::{ContractWitness, ObligationId, WitnessScope};
 
-use crate::encode::{NameGen, RawBinding, TermEncoder, nary};
+use crate::decls::{NameGen, nary};
+use crate::encode::{RawBinding, TermEncoder};
 use crate::{EncodeError, ProbeId, Witness, WitnessSource, WitnessValue};
 
 /// Deduplicates `(expr, sort)` pairs into 0-based `$witness.N` [`ProbeId`] indices.
@@ -20,7 +21,7 @@ impl Probes {
     }
 
     fn term(&mut self, enc: &mut TermEncoder<'_>, id: TermId) -> Result<ProbeId, EncodeError> {
-        let sort = enc.sort_of(&enc.term_at(id)?.ty)?;
+        let sort = enc.decls.sort_of(&enc.term_at(id)?.ty)?;
         Ok(self.add(enc.encode_term(id)?, sort))
     }
 
