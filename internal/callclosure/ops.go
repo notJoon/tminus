@@ -32,15 +32,6 @@ func AssignOp(tok token.Token) ir.Op {
 	return binaryOps[tok-token.ADD_ASSIGN+token.ADD]
 }
 
-// IsString reports whether t's underlying type is a Go string.
-func IsString(t types.Type) bool {
-	if t == nil {
-		return false
-	}
-	b, ok := t.Underlying().(*types.Basic)
-	return ok && b.Info()&types.IsString != 0
-}
-
 // checkNodeOps rejects unsupported string operations even inside constant-folded expressions.
 func checkNodeOps(pkg *frontend.Package, node ast.Node) error {
 	info := pkg.Info
@@ -64,7 +55,7 @@ func checkNodeOps(pkg *frontend.Package, node ast.Node) error {
 		spelling, operands = callStringOperands(info, n)
 	}
 	for _, operand := range operands {
-		if IsString(info.TypeOf(operand)) && op != ir.OpEq && op != ir.OpNe && op != ir.OpAdd {
+		if frontend.IsString(info.TypeOf(operand)) && op != ir.OpEq && op != ir.OpNe && op != ir.OpAdd {
 			return fmt.Errorf("%s: unsupported string %s: only equality, length and concatenation are modeled", pkg.Fset.PositionFor(node.Pos(), false), spelling)
 		}
 	}
@@ -74,7 +65,7 @@ func checkNodeOps(pkg *frontend.Package, node ast.Node) error {
 func callStringOperands(info *types.Info, call *ast.CallExpr) (string, []ast.Expr) {
 	if info.Types[call.Fun].IsType() && len(call.Args) == 1 {
 		src, dst := info.TypeOf(call.Args[0]), info.TypeOf(call)
-		if info.Types[call].Value == nil && !types.IsInterface(dst) && IsString(src) != IsString(dst) {
+		if info.Types[call].Value == nil && !types.IsInterface(dst) && frontend.IsString(src) != frontend.IsString(dst) {
 			return "conversion", []ast.Expr{call, call.Args[0]}
 		}
 		return "", nil

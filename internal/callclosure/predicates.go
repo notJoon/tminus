@@ -11,64 +11,30 @@ import (
 
 // SpecSelection holds the resolved types, callees, predicates, and paths for one spec.Case.
 type SpecSelection struct {
+	spec.Conditions
 	DeclTypes   []types.Type
 	StepCallees []*types.Func
-	Pre, Post   []*spec.Predicate
 	Contracts   map[*types.Func][]*spec.Predicate
-	PostSymbols map[string]bool
 	Paths       map[string]ResolvedPath
-	Symbols     map[string]bool
-	Reserved    map[string]bool // All predicate symbols, including contract-local binders.
 }
 
 func (s *selector) selectPredicates(c *spec.Case) (SpecSelection, error) {
+	conditions, contracts, err := c.Conditions()
+	if err != nil {
+		return SpecSelection{}, err
+	}
 	selected := SpecSelection{
-		Paths:       map[string]ResolvedPath{},
-		Symbols:     map[string]bool{},
-		PostSymbols: map[string]bool{},
-		Contracts:   map[*types.Func][]*spec.Predicate{},
+		Conditions: conditions,
+		Paths:      map[string]ResolvedPath{},
+		Contracts:  map[*types.Func][]*spec.Predicate{},
 	}
-	parse := func(texts []string, refs map[string]bool) ([]*spec.Predicate, error) {
-		var out []*spec.Predicate
-		for _, text := range texts {
-			pred, err := c.Predicate(text)
-			if err != nil {
-				return nil, fmt.Errorf("spec %s: %w", c.ID, err)
-			}
-			maps.Copy(refs, pred.Symbols)
-			out = append(out, pred)
-		}
-		return out, nil
-	}
-	var err error
-	selected.Pre, err = parse(c.Preconditions, selected.Symbols)
-	if err != nil {
-		return SpecSelection{}, err
-	}
-	posts := c.Postconditions
-	if c.Outcome == spec.OutcomePanics {
-		posts = append(slices.Clip(posts), "post_panicked")
-	}
-	selected.Post, err = parse(posts, selected.PostSymbols)
-	if err != nil {
-		return SpecSelection{}, err
-	}
-	maps.Copy(selected.Symbols, selected.PostSymbols)
-	selected.Reserved = selected.Symbols
-	if len(c.Contracts) == 0 {
-		return selected, nil
-	}
-	selected.Reserved = maps.Clone(selected.Symbols)
-	for _, name := range slices.Sorted(maps.Keys(c.Contracts)) {
+	for _, name := range slices.Sorted(maps.Keys(contracts)) {
 		f := s.resolveContract(name)
 		if f == nil {
 			return SpecSelection{}, fmt.Errorf("spec %s: unknown contract function %q", c.ID, name)
 		}
 		s.contracts[name] = f
-		selected.Contracts[f], err = parse(c.Contracts[name], selected.Reserved)
-		if err != nil {
-			return SpecSelection{}, err
-		}
+		selected.Contracts[f] = contracts[name]
 	}
 	return selected, nil
 }

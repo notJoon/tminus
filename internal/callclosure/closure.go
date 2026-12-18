@@ -16,16 +16,6 @@ import (
 	"github.com/notJoon/tminus/internal/spec"
 )
 
-// Mode selects how a single root declaration is included in a Closure.
-type Mode int
-
-const (
-	ModeFunction      Mode = iota // lower a declaration without constraining inputs
-	ModeGoProof                   // lower a VerifyXxx Go proof function
-	ModeScan                      // generate a symbolic safety-scan entry
-	ModeGoProofCallee             // check a production function under Go proof call rules
-)
-
 type syntaxVisitor func(ast.Node) ast.Visitor
 
 func (v syntaxVisitor) Visit(node ast.Node) ast.Visitor {
@@ -42,8 +32,6 @@ type Closure struct {
 	opaque          OpaqueErrors
 	targets         map[types.Type]*types.Func
 	contexts        map[types.Object]*frontend.Package
-	root            *types.Func
-	rootMode        Mode
 	contractIDs     map[*types.Func]*ir.ContractID
 	contractTargets []string
 	methods         MethodUses
@@ -65,19 +53,12 @@ func (c *Closure) Context(obj types.Object) *frontend.Package { return c.context
 func (c *Closure) HasBody(obj types.Object) bool              { return c.bodies[obj] }
 func (c *Closure) Target(inst types.Type) *types.Func         { return c.targets[inst] }
 func (c *Closure) Table(obj types.Object) *ast.CompositeLit   { return c.tables[obj] }
-func (c *Closure) Root() *types.Func                          { return c.root }
-func (c *Closure) RootMode() Mode                             { return c.rootMode }
 func (c *Closure) Specs() []SpecSelection                     { return c.specs }
-func (c *Closure) Worlds() *WorldCache                        { return &c.worlds }
-func (c *Closure) Fields() FieldUses                          { return c.fields }
+func (c *Closure) Worlds() WorldCache                         { return c.worlds.clone() }
+func (c *Closure) Fields() FieldUses                          { return maps.Clone(c.fields) }
 func (c *Closure) Methods() MethodUses                        { return c.methods }
 func (c *Closure) Opaque() OpaqueErrors                       { return c.opaque }
 func (c *Closure) UsesInterfaces() bool                       { return c.usesInterfaces }
-
-// WithRoot returns an otherwise empty Closure with root and mode set (for unit/proof tests).
-func WithRoot(root *types.Func, mode Mode) Closure {
-	return Closure{root: root, rootMode: mode}
-}
 
 type selector struct {
 	instances    map[*types.Func][]specialization
@@ -91,18 +72,35 @@ type selector struct {
 	expand       []func() (bool, error)
 }
 
-// Build computes the closure rooted at root (when non-nil) and/or suite,
-// following each spec's dependencies before merging its declarations.
-func Build(pkg *frontend.Package, suite *spec.Suite, root *types.Func, mode Mode) (Closure, error) {
+// Build computes the closure of every spec in suite, following each spec's
+// dependencies before merging its declarations.
+func Build(pkg *frontend.Package, suite *spec.Suite) (Closure, error) {
+	return build(pkg, suite, nil, false)
+}
+
+// BuildFunc computes the closure of root alone. With goProofInputs, the
+// receiver and parameters of root are marked as symbolic Go proof inputs.
+func BuildFunc(pkg *frontend.Package, root *types.Func, goProofInputs bool) (Closure, error) {
+	return build(pkg, &spec.Suite{Specs: []spec.Case{{ID: frontend.FuncName(root)}}}, root, goProofInputs)
+}
+
+func build(pkg *frontend.Package, suite *spec.Suite, root *types.Func, goProofInputs bool) (Closure, error) {
 	explicit, explicitNames, err := configuredWorld(pkg, suite)
 	if err != nil {
 		return Closure{}, err
 	}
-	s := newSelector(pkg, root, mode, explicit)
+	s := newSelector(pkg, explicit)
 	s.indexPackage()
+	if goProofInputs {
+		for _, p := range frontend.RecvAndParams(root) {
+			if err := s.sel.fields.functionInput(p.Type(), map[types.Type]bool{}); err != nil {
+				return Closure{}, err
+			}
+		}
+	}
 
 	for i := range suite.Specs {
-		if err := s.selectSpec(&suite.Specs[i], explicitNames); err != nil {
+		if err := s.selectSpec(&suite.Specs[i], explicitNames, root); err != nil {
 			return Closure{}, err
 		}
 	}
@@ -112,7 +110,7 @@ func Build(pkg *frontend.Package, suite *spec.Suite, root *types.Func, mode Mode
 	return s.finalize(), nil
 }
 
-func newSelector(pkg *frontend.Package, root *types.Func, mode Mode, explicit map[types.Type][]types.Type) *selector {
+func newSelector(pkg *frontend.Package, explicit map[types.Type][]types.Type) *selector {
 	return &selector{
 		instances: map[*types.Func][]specialization{},
 		pkg:       pkg,
@@ -120,8 +118,6 @@ func newSelector(pkg *frontend.Package, root *types.Func, mode Mode, explicit ma
 			tables:      map[types.Object]*ast.CompositeLit{},
 			targets:     map[types.Type]*types.Func{},
 			contexts:    map[types.Object]*frontend.Package{},
-			root:        root,
-			rootMode:    mode,
 			contractIDs: map[*types.Func]*ir.ContractID{},
 			methods:     MethodUses{},
 			worlds:      WorldCache{explicit: explicit, inferred: map[types.Type]inferredWorld{}},
@@ -282,7 +278,7 @@ type specSelector struct {
 	err          error
 }
 
-func (s *selector) selectSpec(c *spec.Case, explicitNames []*types.TypeName) error {
+func (s *selector) selectSpec(c *spec.Case, explicitNames []*types.TypeName, root *types.Func) error {
 	selected, err := s.selectPredicates(c)
 	if err != nil {
 		return err
@@ -303,14 +299,7 @@ func (s *selector) selectSpec(c *spec.Case, explicitNames []*types.TypeName) err
 		calls:    map[*ast.SelectorExpr]*types.Selection{},
 	}
 
-	if root := s.sel.root; root != nil {
-		if s.sel.rootMode == ModeGoProof {
-			for _, p := range ScanParams(root) {
-				if err := s.sel.fields.functionInput(p.Type(), map[types.Type]bool{}); err != nil {
-					return err
-				}
-			}
-		}
+	if root != nil {
 		ss.visit(root)
 	}
 	for _, name := range explicitNames {
@@ -661,19 +650,6 @@ func (ss *specSelector) expandCalls() (bool, error) {
 	return len(ss.seen) > count, ss.err
 }
 
-// ScanParams returns the receiver (if any) followed by all parameters of f.
-func ScanParams(f *types.Func) []*types.Var {
-	sig := f.Type().(*types.Signature)
-	params := []*types.Var{}
-	if r := sig.Recv(); r != nil {
-		params = append(params, r)
-	}
-	for v := range sig.Params().Variables() {
-		params = append(params, v)
-	}
-	return params
-}
-
 // resolveCall finds the package function "F" or method "T.M" named by a spec step.
 func resolveCall(pkg *frontend.Package, call string) *types.Func {
 	name, method, qualified := strings.Cut(call, ".")
@@ -699,7 +675,7 @@ func (s *selector) resolveContract(name string) *types.Func {
 	if f := s.contracts[name]; f != nil {
 		return f
 	}
-	if f := resolveCall(s.pkg, name); f != nil && CallName(s.pkg, f) == name {
+	if f := resolveCall(s.pkg, name); f != nil && s.pkg.CallName(f) == name {
 		return f
 	}
 	for _, imp := range s.pkg.Pkg.Imports() {
@@ -718,19 +694,11 @@ func (s *selector) resolveContract(name string) *types.Func {
 			}
 			recv := fn.Signature().Recv()
 			if fn.Pkg() != s.pkg.Pkg || recv != nil && types.IsInterface(recv.Type()) {
-				s.externs[CallName(s.pkg, fn)] = fn.Origin()
+				s.externs[s.pkg.CallName(fn)] = fn.Origin()
 			}
 		}
 	}
 	return s.externs[name]
-}
-
-// CallName returns the local name for package-local functions or the full qualified name for imports.
-func CallName(pkg *frontend.Package, f *types.Func) string {
-	if f.Pkg() != nil && f.Pkg() != pkg.Pkg {
-		return f.FullName()
-	}
-	return frontend.FuncName(f)
 }
 
 func markContractFields(fields FieldUses, f *types.Func, names map[string]bool) {
@@ -740,7 +708,7 @@ func markContractFields(fields FieldUses, f *types.Func, names map[string]bool) 
 			fields.whole(v.Type())
 		}
 	}
-	for i, v := range ScanParams(f) {
+	for i, v := range frontend.RecvAndParams(f) {
 		mark(v, fmt.Sprintf("arg%d", i))
 	}
 	for i := range sig.Results().Len() {

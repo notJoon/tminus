@@ -12,7 +12,6 @@ import (
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 	"github.com/notJoon/tminus/internal/ircheck"
-	"github.com/notJoon/tminus/internal/spec"
 )
 
 func TestTableInfoOnlyForReaders(t *testing.T) {
@@ -32,7 +31,7 @@ func Run(x int) int { return table[x] + read(x) + id(x) }`
 		t.Fatal(err)
 	}
 	root := pkg.Pkg.Scope().Lookup("Run").(*types.Func)
-	sel, err := callclosure.Build(pkg, &spec.Suite{Specs: []spec.Case{{ID: "Run"}}}, root, ModeFunction)
+	sel, err := callclosure.BuildFunc(pkg, root, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,12 +229,40 @@ func Run() int { return B }`
 		t.Fatal(err)
 	}
 	root := pkg.Pkg.Scope().Lookup("Run").(*types.Func)
-	sel, err := callclosure.Build(pkg, &spec.Suite{Specs: []spec.Case{{ID: "Run"}}}, root, ModeFunction)
+	sel, err := callclosure.BuildFunc(pkg, root, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a, b := sel.Node(pkg.Pkg.Scope().Lookup("A")), sel.Node(pkg.Pkg.Scope().Lookup("B"))
 	if a == nil || b != a {
 		t.Fatalf("B node = %v, want A's value %v", b, a)
+	}
+}
+
+func TestOperandErrorOrder(t *testing.T) {
+	dir := t.TempDir()
+	const src = `package sample
+func First(p *int) (int, int, int) { return global, *p, read(&global) }
+func Second(p *int) (int, int, int) { return 0, *p, read(&global) }
+func read(p *int) int { return *p }
+var global int
+`
+	for name, body := range map[string]string{"go.mod": "module sample\n", "sample.go": src} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pkg, err := frontend.Load(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ fn, want string }{
+		{"First", "non-local variable global is not supported yet"},
+		{"Second", "unsupported evaluation order across calls"},
+	} {
+		fn := pkg.Pkg.Scope().Lookup(tc.fn).(*types.Func)
+		if _, err := Func(pkg, fn, ModeFunction); err == nil || !strings.HasSuffix(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", tc.fn, err, tc.want)
+		}
 	}
 }

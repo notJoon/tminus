@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"go/types"
 
-	"github.com/notJoon/tminus/internal/callclosure"
 	"github.com/notJoon/tminus/internal/evalorder"
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
@@ -15,7 +14,7 @@ import (
 func checkInputs(fset *token.FileSet, f *types.Func) error {
 	name := frontend.FuncName(f)
 	var pointee types.Type
-	for _, p := range callclosure.ScanParams(f) {
+	for _, p := range frontend.RecvAndParams(f) {
 		if p.Name() == "" || p.Name() == "_" {
 			continue
 		}
@@ -25,7 +24,7 @@ func checkInputs(fset *token.FileSet, f *types.Func) error {
 		}
 		if ptr, ok := p.Type().Underlying().(*types.Pointer); ok {
 			// Separate heap objects cannot represent overlapping fields or array windows.
-			if pointee != nil && (!callclosure.IsScalar(ptr.Elem()) || !types.Identical(pointee, ptr.Elem())) {
+			if pointee != nil && (!frontend.IsScalar(ptr.Elem()) || !types.Identical(pointee, ptr.Elem())) {
 				return fmt.Errorf("%s: %s: multiple symbolic pointers require the same scalar element type", pos, name)
 			}
 			pointee = ptr.Elem()
@@ -39,7 +38,7 @@ func (l *lowerer) addScanHarness(f *types.Func, decl *ast.FuncDecl) error {
 	target := l.funcIDs[f]
 	fn := &l.prog.Funcs[target]
 	b := funcBuilder{irBuilder: l.newIRBuilder("$scan."+name, fn.Span), locals: make(map[*types.Var]ir.LocalID), order: evalorder.New(l.pkg, &l.types.worlds, decl.Body)}
-	params := callclosure.ScanParams(f)
+	params := frontend.RecvAndParams(f)
 	var premises []ast.Expr
 	for _, stmt := range decl.Body.List {
 		kind, arg, err := b.harnessStatement(stmt)
@@ -116,8 +115,8 @@ func scanInput(t types.Type, pointer bool) bool {
 	case *types.Pointer:
 		return pointer && scanInput(u.Elem(), false)
 	case *types.Array:
-		return callclosure.IsScalar(u.Elem())
+		return frontend.IsScalar(u.Elem())
 	default:
-		return callclosure.IsScalar(t)
+		return frontend.IsScalar(t)
 	}
 }

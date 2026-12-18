@@ -94,7 +94,7 @@ func TestSelection(t *testing.T) {
 	}
 	spec := tmspec.Case{ID: "count", Steps: []tmspec.Step{{Call: "Count"}}, Decls: []tmspec.Decl{{Name: "w", Type: "*Word"}}, Postconditions: []string{"true"}}
 	suite := &tmspec.Suite{Specs: []tmspec.Case{spec}}
-	sel, err := callclosure.Build(pkg, suite, nil, lower.ModeFunction)
+	sel, err := callclosure.Build(pkg, suite)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,14 +109,14 @@ func TestSelection(t *testing.T) {
 		t.Fatalf("initializers %v", sel.InitOrder)
 	}
 	suite.Specs[0].SkipInit = true
-	sel, err = callclosure.Build(pkg, suite, nil, lower.ModeFunction)
+	sel, err = callclosure.Build(pkg, suite)
 	if err != nil || len(sel.Decls) != 4 || len(sel.InitOrder) != 2 {
 		t.Fatalf("skip_init: %v %v", sel, err)
 	}
 
 	constSel, err := callclosure.Build(pkg, &tmspec.Suite{Specs: []tmspec.Case{
 		{ID: "constant", Steps: []tmspec.Step{{Call: "Constant"}}},
-	}}, nil, lower.ModeFunction)
+	}})
 	if err != nil || len(constSel.Decls) != 2 || constSel.Decls[0].Name() != "Word" || constSel.Decls[1].Name() != "Constant" {
 		t.Fatalf("typed constant selection: %v %v", constSel.Decls, err)
 	}
@@ -419,7 +419,7 @@ func TestUnknownContractTarget(t *testing.T) {
 	}
 	for _, key := range []string{"Hiddden", "example.net/dep.Identity", "Reader.ReadValue"} {
 		spec := tmspec.Case{ID: "bad_contract", Contracts: map[string][]string{key: {"true"}}}
-		_, err := callclosure.Build(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}}, nil, lower.ModeFunction)
+		_, err := callclosure.Build(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 		if want := fmt.Sprintf("spec bad_contract: unknown contract function %q", key); err == nil || err.Error() != want {
 			t.Errorf("got %v, want %s", err, want)
 		}
@@ -442,13 +442,13 @@ func TestOpaqueFunctionInputErrors(t *testing.T) {
 		{"Record.Read", nil, "field Other"},
 	} {
 		spec := tmspec.Case{ID: "bad", Opaque: tc.opaque, OpaqueFunction: []string{tc.name}}
-		_, err := callclosure.Build(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}}, nil, lower.ModeFunction)
+		_, err := callclosure.Build(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 		if err == nil || !strings.Contains(err.Error(), "spec bad opaque_function[0]") || !strings.Contains(err.Error(), tc.reason) {
 			t.Errorf("%s: %v", tc.name, err)
 		}
 	}
 	spec := tmspec.Case{ID: "bad", Opaque: []string{"Hidden", "Hidden"}}
-	_, err = callclosure.Build(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}}, nil, lower.ModeFunction)
+	_, err = callclosure.Build(pkg, &tmspec.Suite{Specs: []tmspec.Case{spec}})
 	if err == nil || !strings.Contains(err.Error(), `spec bad opaque[1]: duplicate opaque target "Hidden"`) {
 		t.Fatalf("duplicate opaque: %v", err)
 	}

@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/notJoon/tminus/internal/callclosure"
+	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 )
 
@@ -17,7 +18,7 @@ type dispatchKey struct {
 }
 
 func (tt *typeTable) lowerInterface(t types.Type, iface *types.Interface) (ir.TypeID, error) {
-	if other, ok := callclosure.IdenticalKey(tt.interfaces, t); ok {
+	if other, ok := frontend.IdenticalKey(tt.interfaces, t); ok {
 		return tt.interfaces[other], nil
 	}
 	id := ir.TypeID(len(tt.list))
@@ -244,7 +245,7 @@ func (l *lowerer) dispatch(c *ast.CallExpr, sel *types.Selection) (ir.Callee, er
 	callee := ir.Callee{
 		Kind:   ir.CalleeIface,
 		Iface:  iface,
-		Name:   callclosure.CallName(l.pkg, sel.Obj().(*types.Func)),
+		Name:   l.pkg.CallName(sel.Obj().(*types.Func)),
 		Method: &index,
 	}
 	method, err := l.types.lowerMethod(sel.Obj().(*types.Func), index, c)

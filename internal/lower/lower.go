@@ -33,21 +33,21 @@ func Suite(pkg *frontend.Package, suite *spec.Suite) (*ir.Program, error) {
 	if err != nil {
 		return nil, err
 	}
-	sel, err := callclosure.Build(pkg, suite, nil, ModeFunction)
+	sel, err := callclosure.Build(pkg, suite)
 	if err != nil {
 		return nil, err
 	}
-	return lowerSelected(pkg, suite, sel)
+	return lowerSelected(pkg, suite, sel, nil, ModeFunction)
 }
 
 // FuncMode selects how Func lowers a single function declaration.
-type FuncMode = callclosure.Mode
+type FuncMode int
 
 const (
-	ModeFunction      = callclosure.ModeFunction      // lower a declaration without constraining inputs
-	ModeGoProof       = callclosure.ModeGoProof       // lower a VerifyXxx Go proof function
-	ModeScan          = callclosure.ModeScan          // generate a symbolic safety-scan entry
-	ModeGoProofCallee = callclosure.ModeGoProofCallee // check a production function under Go proof call rules
+	ModeFunction      FuncMode = iota // lower a declaration without constraining inputs
+	ModeGoProof                       // lower a VerifyXxx Go proof function
+	ModeScan                          // generate a symbolic safety-scan entry
+	ModeGoProofCallee                 // check a production function under Go proof call rules
 )
 
 // Func lowers a single declaration and its dependencies according to mode,
@@ -68,18 +68,19 @@ func Func(pkg *frontend.Package, f *types.Func, mode FuncMode) (*ir.Program, err
 	default:
 		return nil, fmt.Errorf("invalid FuncMode %d", mode)
 	}
-	suite := spec.Suite{Specs: []spec.Case{{ID: frontend.FuncName(f)}}}
-	sel, err := callclosure.Build(pkg, &suite, f, mode)
+	sel, err := callclosure.BuildFunc(pkg, f, mode == ModeGoProof)
 	if err != nil {
 		return nil, err
 	}
-	return lowerSelected(pkg, &spec.Suite{}, sel)
+	return lowerSelected(pkg, &spec.Suite{}, sel, f, mode)
 }
 
-func lowerSelected(pkg *frontend.Package, suite *spec.Suite, sel callclosure.Closure) (*ir.Program, error) {
+func lowerSelected(pkg *frontend.Package, suite *spec.Suite, sel callclosure.Closure, root *types.Func, mode FuncMode) (*ir.Program, error) {
 	l := &lowerer{
-		sel: sel,
-		pkg: pkg,
+		sel:  sel,
+		root: root,
+		mode: mode,
+		pkg:  pkg,
 		prog: ir.Program{
 			Version:         ir.Version,
 			ContractTargets: sel.ContractTargets(),
@@ -108,8 +109,8 @@ func lowerSelected(pkg *frontend.Package, suite *spec.Suite, sel callclosure.Clo
 	if err := l.types.finishInterfaces(); err != nil {
 		return nil, err
 	}
-	if f := sel.Root(); sel.RootMode() == ModeScan {
-		if err := l.addScanHarness(f, sel.Node(f).(*ast.FuncDecl)); err != nil {
+	if l.mode == ModeScan {
+		if err := l.addScanHarness(l.root, sel.Node(l.root).(*ast.FuncDecl)); err != nil {
 			return nil, err
 		}
 	}
@@ -160,11 +161,13 @@ func (l *lowerer) lowerDecls() error {
 }
 
 func (l *lowerer) isGoProofRoot(f *types.Func) bool {
-	return l.sel.RootMode() == ModeGoProof && f == l.sel.Root()
+	return l.mode == ModeGoProof && f == l.root
 }
 
 // lowerer translates a read-only callclosure.Closure into an ir.Program.
 type lowerer struct {
+	root        *types.Func
+	mode        FuncMode
 	sel         callclosure.Closure
 	pkg         *frontend.Package
 	prog        ir.Program
@@ -220,7 +223,7 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 	if !ok {
 		return fmt.Errorf("%s: func %s: missing type info", l.pos(decl), name)
 	}
-	name = callclosure.CallName(l.pkg, obj)
+	name = l.pkg.CallName(obj)
 	sig := obj.Type().(*types.Signature)
 	if sig.Variadic() {
 		return fmt.Errorf("%s: func %s: variadic parameter requires packing arguments into a callee slice (#8)", l.pos(decl), name)

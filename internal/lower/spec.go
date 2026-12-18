@@ -36,27 +36,12 @@ func (sb *specBuilder) specOrigin(field string) ir.Origin {
 	return o
 }
 
-const defaultLoopFuel = 34
-
 // harnessSpec expects a proof with safety checks for a Go proof or generated scan entry.
 func harnessSpec(id string, harness ir.FuncID) ir.Spec {
-	return ir.Spec{ID: id, Harness: harness, Expect: ir.ExpectUnsat, CheckSafety: true, LoopFuel: defaultLoopFuel}
+	return ir.Spec{ID: id, Harness: harness, Expect: ir.ExpectUnsat, CheckSafety: true, LoopFuel: spec.DefaultMaxLoopUnroll}
 }
 
 func (l *lowerer) lowerSpec(c *spec.Case, suiteDefs []string, selected callclosure.SpecSelection) error {
-	if len(c.Postconditions) == 0 && c.Outcome != spec.OutcomePanics {
-		return fmt.Errorf("spec %s: postconditions must not be empty", c.ID)
-	}
-
-	checkSafety := c.CheckSafety == nil || *c.CheckSafety
-	loopFuel := c.MaxLoopUnroll
-	if loopFuel < 0 {
-		return fmt.Errorf("spec %s: negative max_loop_unroll %d", c.ID, loopFuel)
-	}
-	if loopFuel == 0 {
-		loopFuel = defaultLoopFuel // must match the max_loop_unroll default in spec.Case
-	}
-
 	sb := &specBuilder{
 		irBuilder:     l.newIRBuilder(c.ID, nil),
 		SpecSelection: selected,
@@ -86,11 +71,11 @@ func (l *lowerer) lowerSpec(c *spec.Case, suiteDefs []string, selected callclosu
 		return err
 	}
 
-	if selected.PostSymbols["post_panicked"] {
+	if selected.PostSymbols[spec.PostPanicked] {
 		ty := l.types.boolType()
 		dst := sb.allocValue(ty)
 		sb.emit(ir.Eval{Origin: sb.specOrigin("outcome"), Op: ir.OpPanicked, Dst: dst, Type: ty, Args: []ir.Operand{}})
-		sb.binds = append(sb.binds, ir.Bind{Role: ir.BindPost, Name: "post_panicked", Val: ir.Value{ID: dst}})
+		sb.binds = append(sb.binds, ir.Bind{Role: ir.BindPost, Name: spec.PostPanicked, Val: ir.Value{ID: dst}})
 	}
 	names := make(map[string]bool, len(sb.binds))
 	for _, b := range sb.binds {
@@ -104,7 +89,7 @@ func (l *lowerer) lowerSpec(c *spec.Case, suiteDefs []string, selected callclosu
 
 	harnessID := ir.FuncID(len(l.prog.Funcs))
 	l.prog.Funcs = append(l.prog.Funcs, sb.fn)
-	l.prog.Specs = append(l.prog.Specs, l.buildIRSpec(c, suiteDefs, selected, harnessID, checkSafety, loopFuel))
+	l.prog.Specs = append(l.prog.Specs, l.buildIRSpec(c, suiteDefs, selected, harnessID))
 	return nil
 }
 
@@ -113,8 +98,6 @@ func (l *lowerer) buildIRSpec(
 	suiteDefs []string,
 	selected callclosure.SpecSelection,
 	harnessID ir.FuncID,
-	checkSafety bool,
-	loopFuel int,
 ) ir.Spec {
 	var defs []ir.RawDef
 	for i, text := range suiteDefs {
@@ -147,9 +130,9 @@ func (l *lowerer) buildIRSpec(
 		Description:    c.Description,
 		Harness:        harnessID,
 		Expect:         c.Expect,
-		CheckSafety:    checkSafety,
+		CheckSafety:    *c.CheckSafety,
 		SkipInit:       c.SkipInit,
-		LoopFuel:       loopFuel,
+		LoopFuel:       c.MaxLoopUnroll,
 	}
 }
 
@@ -348,9 +331,6 @@ func (sb *specBuilder) bindObserved(label string) error {
 
 func (sb *specBuilder) initDecls() error {
 	for i, d := range sb.spec.Decls {
-		if d.Name == "_" {
-			return fmt.Errorf("spec %s decls[%d].name: '_' is not a valid decl name", sb.spec.ID, i)
-		}
 		ty, err := sb.l.types.lower(sb.DeclTypes[i])
 		if err != nil {
 			return fmt.Errorf("spec %s decls[%d]: %w", sb.spec.ID, i, err)

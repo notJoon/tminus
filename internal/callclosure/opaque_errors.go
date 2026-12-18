@@ -129,14 +129,14 @@ func PanicOperands(pkg *frontend.Package, expr ast.Expr) ([]ast.Expr, error) {
 		expr = ast.Unparen(expr)
 		switch e := expr.(type) {
 		case *ast.BinaryExpr:
-			if e.Op == token.ADD && IsString(info.TypeOf(e)) {
+			if e.Op == token.ADD && frontend.IsString(info.TypeOf(e)) {
 				if err := collect(e.X); err != nil {
 					return err
 				}
 				return collect(e.Y)
 			}
 		case *ast.CallExpr:
-			if info.Types[e.Fun].IsType() && len(e.Args) == 1 && IsString(info.TypeOf(e)) {
+			if info.Types[e.Fun].IsType() && len(e.Args) == 1 && frontend.IsString(info.TypeOf(e)) {
 				return collect(e.Args[0])
 			}
 			f, _ := frontend.CalleeFunc(info, e.Fun)

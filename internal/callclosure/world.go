@@ -27,7 +27,7 @@ func configuredWorld(pkg *frontend.Package, suite *spec.Suite) (map[types.Type][
 		if !ok {
 			return nil, nil, fmt.Errorf("implementors: %s is not an interface", key)
 		}
-		if _, exists := IdenticalKey(worlds, t); exists {
+		if _, exists := frontend.IdenticalKey(worlds, t); exists {
 			return nil, nil, fmt.Errorf("duplicate implementors for %s", key)
 		}
 		worlds[t] = nil
@@ -62,9 +62,8 @@ type inferredWorld struct {
 	types   []types.Type
 }
 
-// Clone returns a copy with an independent inferred cache map so lowering can
-// query new interfaces without mutating the closure's cache.
-func (w WorldCache) Clone() WorldCache {
+// clone isolates lazy updates to the inferred world cache.
+func (w WorldCache) clone() WorldCache {
 	w.inferred = maps.Clone(w.inferred)
 	return w
 }
@@ -77,15 +76,16 @@ func (w WorldCache) HasExplicit() bool {
 // Lookup returns the candidate dynamic types of t and whether the suite listed them explicitly.
 func (w *WorldCache) Lookup(t types.Type) ([]types.Type, bool) {
 	t = types.Unalias(t)
-	if key, ok := IdenticalKey(w.explicit, t); ok {
+	if key, ok := frontend.IdenticalKey(w.explicit, t); ok {
 		return w.explicit[key], true
 	}
-	key, _ := IdenticalKey(w.inferred, t)
+	key, _ := frontend.IdenticalKey(w.inferred, t)
 	entry := w.inferred[key]
 	if entry.checked == len(w.candidates) {
 		return entry.types, false
 	}
 	iface := t.Underlying().(*types.Interface)
+	entry.types = slices.Clone(entry.types)
 	for _, candidate := range w.candidates[entry.checked:] {
 		for _, impl := range []types.Type{candidate, types.NewPointer(candidate)} {
 			if types.Implements(impl, iface) {
@@ -122,7 +122,7 @@ type MethodUses map[types.Type]map[int]*ast.SelectorExpr
 
 // Sites returns the call sites for methods invoked on interface type t.
 func (uses MethodUses) Sites(t types.Type) map[int]*ast.SelectorExpr {
-	if key, ok := IdenticalKey(uses, types.Unalias(t)); ok {
+	if key, ok := frontend.IdenticalKey(uses, types.Unalias(t)); ok {
 		return uses[key]
 	}
 	return nil

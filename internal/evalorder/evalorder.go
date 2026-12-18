@@ -18,10 +18,10 @@ type WorldLookup interface {
 	Implementors(iface types.Type) (impls []types.Type, open bool)
 }
 
-// Effects summarizes side-effectful calls and addressable memory reads in an expression.
-type Effects struct {
-	Calls int
-	Read  bool
+// effects summarizes side-effectful calls and addressable memory reads in an expression.
+type effects struct {
+	calls int
+	read  bool
 }
 
 // Analyzer owns intra-function evaluation-order interference checks:
@@ -31,7 +31,7 @@ type Analyzer struct {
 	pkg       *frontend.Package
 	worlds    WorldLookup
 	addressed map[types.Object]bool
-	cache     map[ast.Expr]Effects
+	cache     map[ast.Expr]effects
 }
 
 // New constructs an Analyzer for body, scanning address captures upfront.
@@ -40,7 +40,7 @@ func New(pkg *frontend.Package, worlds WorldLookup, body *ast.BlockStmt) *Analyz
 		pkg:       pkg,
 		worlds:    worlds,
 		addressed: make(map[types.Object]bool),
-		cache:     make(map[ast.Expr]Effects),
+		cache:     make(map[ast.Expr]effects),
 	}
 	a.scanAddressed(body)
 	return a
@@ -85,24 +85,24 @@ func (a *Analyzer) pos(n ast.Node) token.Position {
 	return a.pkg.Fset.PositionFor(n.Pos(), false)
 }
 
-// Effects returns the memoized call count and addressable-read flag for e.
-func (a *Analyzer) Effects(e ast.Expr) Effects {
+// effects returns the memoized call count and addressable-read flag for e.
+func (a *Analyzer) effects(e ast.Expr) effects {
 	if fx, ok := a.cache[e]; ok {
 		return fx
 	}
-	var fx Effects
+	var fx effects
 	info := a.pkg.Info
 	ast.Inspect(e, func(n ast.Node) bool {
 		if child, ok := n.(ast.Expr); ok && child != e {
-			sub := a.Effects(child)
-			fx.Calls += sub.Calls
-			fx.Read = fx.Read || sub.Read
+			sub := a.effects(child)
+			fx.calls += sub.calls
+			fx.read = fx.read || sub.read
 			return false
 		}
 		switch x := n.(type) {
 		case *ast.CallExpr:
 			if a.isStatefulCall(x) {
-				fx.Calls++
+				fx.calls++
 			}
 		case *ast.UnaryExpr:
 			if x.Op == token.AND {
@@ -111,13 +111,13 @@ func (a *Analyzer) Effects(e ast.Expr) Effects {
 				}
 			}
 		case *ast.Ident:
-			fx.Read = fx.Read || a.addressed[info.Uses[x]]
+			fx.read = fx.read || a.addressed[info.Uses[x]]
 		case *ast.StarExpr:
-			fx.Read = true
+			fx.read = true
 		case *ast.IndexExpr:
 			switch info.TypeOf(x.X).Underlying().(type) {
 			case *types.Pointer, *types.Slice:
-				fx.Read = true
+				fx.read = true
 			}
 		case *ast.SelectorExpr:
 			sel := info.Selections[x]
@@ -125,14 +125,14 @@ func (a *Analyzer) Effects(e ast.Expr) Effects {
 				return true
 			}
 			if sel.Kind() != types.MethodVal {
-				fx.Read = fx.Read || sel.Indirect()
+				fx.read = fx.read || sel.Indirect()
 				return true
 			}
 			addr, deref := frontend.RecvMode(info, x)
 			if _, local := ast.Unparen(x.X).(*ast.Ident); local && addr && !sel.Indirect() {
 				return false
 			}
-			fx.Read = fx.Read || deref || len(sel.Index()) > 1 && sel.Indirect()
+			fx.read = fx.read || deref || len(sel.Index()) > 1 && sel.Indirect()
 		}
 		return true
 	})
@@ -140,8 +140,8 @@ func (a *Analyzer) Effects(e ast.Expr) Effects {
 	return fx
 }
 
-// RepeatableRead reports whether e can be safely re-evaluated across sibling call boundaries.
-func (a *Analyzer) RepeatableRead(e ast.Expr) bool {
+// repeatableRead reports whether e can be safely re-evaluated across sibling call boundaries.
+func (a *Analyzer) repeatableRead(e ast.Expr) bool {
 	switch x := ast.Unparen(e).(type) {
 	case *ast.Ident:
 		return true
@@ -152,6 +152,48 @@ func (a *Analyzer) RepeatableRead(e ast.Expr) bool {
 	default:
 		return false
 	}
+}
+
+// OperandPlan describes the call boundary and snapshot decision at one operand.
+type OperandPlan struct {
+	Snapshot bool
+	HasCall  bool
+}
+
+// PlanOperands checks which independent reads can be sampled between sibling
+// calls. The plan is nil when no operand makes a stateful call. On error the
+// plan covers only the operands before the rejected one, so callers can
+// snapshot those first and keep their lowering errors ahead of this one.
+func (a *Analyzer) PlanOperands(es []ast.Expr) ([]OperandPlan, error) {
+	if len(es) < 2 {
+		return nil, nil
+	}
+	total := 0
+	nested := false
+	for _, e := range es {
+		fx := a.effects(e)
+		total += fx.calls
+		nested = nested || fx.calls > 1
+	}
+	if total == 0 {
+		return nil, nil
+	}
+	plan := make([]OperandPlan, len(es))
+	for i, e := range es {
+		fx := a.effects(e)
+		plan[i].HasCall = fx.calls > 0
+		if !fx.read || total == fx.calls {
+			continue
+		}
+		switch {
+		case !a.repeatableRead(e):
+			return plan[:i], fmt.Errorf("%s: unsupported evaluation order across calls", a.pos(e))
+		case nested:
+			return plan[:i], fmt.Errorf("%s: unsupported evaluation order across nested calls", a.pos(e))
+		}
+		plan[i].Snapshot = true
+	}
+	return plan, nil
 }
 
 // AddressedIn returns the earliest-declared address-taken variable in [start, end), if any.
@@ -167,7 +209,7 @@ func (a *Analyzer) AddressedIn(start, end token.Pos) types.Object {
 
 // CheckUpdate rejects compound assignments whose RHS calls may interfere with LHS reads.
 func (a *Analyzer) CheckUpdate(n ast.Node, lhs, rhs ast.Expr) error {
-	if rhs != nil && a.Effects(rhs).Calls > 0 && a.Effects(lhs).Read {
+	if rhs != nil && a.effects(rhs).calls > 0 && a.effects(lhs).read {
 		return fmt.Errorf("%s: unsupported compound assignment evaluation order", a.pos(n))
 	}
 	return nil
@@ -178,8 +220,8 @@ func (a *Analyzer) CheckReceiver(recvSel *ast.SelectorExpr, args []ast.Expr) err
 	recv := recvSel.X
 	sel := a.pkg.Info.Selections[recvSel]
 	addr, deref := frontend.RecvMode(a.pkg.Info, recvSel)
-	if (sel.Indirect() && len(sel.Index()) > 1 || !addr && (deref || a.Effects(recv).Read)) &&
-		slices.ContainsFunc(args, func(arg ast.Expr) bool { return a.Effects(arg).Calls > 0 }) {
+	if (sel.Indirect() && len(sel.Index()) > 1 || !addr && (deref || a.effects(recv).read)) &&
+		slices.ContainsFunc(args, func(arg ast.Expr) bool { return a.effects(arg).calls > 0 }) {
 		return fmt.Errorf("%s: unsupported receiver evaluation order", a.pos(recv))
 	}
 	return nil
@@ -213,7 +255,7 @@ func (a *Analyzer) CheckAssign(targets, rhs []ast.Expr) error {
 	left := len(operands)
 	operands = append(operands, rhs...)
 	for i, read := range operands {
-		if !a.Effects(read).Read {
+		if !a.effects(read).read {
 			continue
 		}
 		var local types.Object
@@ -282,7 +324,7 @@ func (a *Analyzer) typeCanReach(ty types.Type, local types.Object, seen map[type
 }
 
 func (a *Analyzer) callMayWrite(e ast.Expr, local types.Object) bool {
-	if a.Effects(e).Calls == 0 {
+	if a.effects(e).calls == 0 {
 		return false
 	}
 	found := false
