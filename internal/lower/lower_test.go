@@ -226,6 +226,33 @@ func TestLowerRejectsUnsupportedSpecFeatures(t *testing.T) {
 	}
 }
 
+func TestCalleeDiagnosticPath(t *testing.T) {
+	dir := t.TempDir()
+	const src = `package fixture
+func F() { middle() }
+func middle() { deep() }
+func deep() { s := "x"; _ = s[:] }
+func other(xs ...int) {}
+func G() { other(1) }
+`
+	for file, text := range map[string]string{"go.mod": "module fixture\n", "f.go": src} {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pkg, err := frontend.Load(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{"F": "F → middle → deep", "G": "G → other"} {
+		root := pkg.Pkg.Scope().Lookup(name).(*types.Func)
+		_, err := lower.Func(pkg, root, lower.ModeFunction)
+		if err == nil || !strings.HasSuffix(err.Error(), " (reached via "+path+")") || strings.Count(err.Error(), " (reached via ") != 1 {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
 func TestUnsupportedOperationsHavePosition(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
 		{"append", "var xs []int; return len(append(xs, x))", "unsupported builtin append"},

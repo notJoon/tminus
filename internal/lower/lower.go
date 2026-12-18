@@ -61,7 +61,7 @@ func Func(pkg *frontend.Package, f *types.Func, mode FuncMode) (*ir.Program, err
 	}
 	switch mode {
 	case ModeGoProof, ModeScan:
-		if err := checkInputs(pkg.Fset, f); err != nil {
+		if err := checkInputs(pkg.Fset, f, mode); err != nil {
 			return nil, err
 		}
 	case ModeFunction, ModeGoProofCallee:
@@ -146,7 +146,7 @@ func (l *lowerer) lowerDecls() error {
 				l.pkg = ctx
 			}
 			if err := l.lowerFuncDecl(sel.Node(obj).(*ast.FuncDecl), sel.HasBody(obj)); err != nil {
-				return err
+				return sel.WithCallPath(d, err)
 			}
 			l.pkg = pkg
 		case *types.TypeName:
