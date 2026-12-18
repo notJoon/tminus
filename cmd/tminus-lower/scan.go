@@ -11,14 +11,18 @@ import (
 	"github.com/notJoon/tminus/internal/lower"
 )
 
-func scanPackage(dir, only string, out io.Writer) error {
+func scanPackage(dir, only string, list bool, out io.Writer) error {
 	pkg, err := frontend.LoadProduction(dir)
 	if err != nil {
 		return err
 	}
+	roots := pkg.ExportedFuncs()
+	if list {
+		return listNames(roots, out)
+	}
 	enc := json.NewEncoder(out)
 	count := 0
-	for _, f := range pkg.ExportedFuncs() {
+	for _, f := range roots {
 		name := frontend.FuncName(f)
 		if only != "" && name != only {
 			continue
