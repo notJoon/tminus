@@ -65,7 +65,7 @@ A Group accepts only these three fields. A child that specifies `decls` or `step
 | `postconditions` | array of strings | — | Required except when `outcome` is `"panics"`, which permits an omitted or empty list. Each entry is a Boolean predicate. |
 | `outcome` | string | `"returns"` | Accepts `returns`, `any`, or `panics`. An empty string selects the default. See [Outcomes](#outcomes). |
 | `expect` | string | `"unsat"` | Expected verdict, after trimming whitespace and converting to lowercase. A blank selects the default. See [Expected verdicts](#expected-verdicts). |
-| `check_safety` | Boolean | `true` | Includes runtime trap checks. With `false`, postconditions and model bounds are still checked. |
+| `check_safety` | Boolean | `true` | Includes runtime trap checks. With `false`, postconditions, model bounds and unsupported-site reachability are still checked. |
 | `skip_init` | Boolean | `false` | Skips package init functions. Package-variable support is separately limited. See [Go frontend](#go-frontend). |
 | `opaque` | array of strings | `[]` | Local targets whose bodies are replaced with fresh results. |
 | `opaque_function` | array of strings | `[]` | Local targets modeled as deterministic, read-only functions. |
@@ -250,6 +250,8 @@ An interface symbol refers directly to the tag. For a declaration `v` of type `S
 | `unknown` | The solver could not decide the query. |
 | `timeout` | The Case exceeded its wall-clock budget. Discovery, lowering, verification, the premises check and optional playback share that budget. |
 
+An unsupported trap proven reachable produces an `error` at stage `unsupported`, even when another input violates an assertion. This tool limitation always fails the Case.
+
 ### Expected verdicts
 
 The row passes when its verdict matches `expect`. Accepted expectations are `unsat`, `sat`, `vacuous`, and `error`. An expected `error` matches only verification-condition generation and encoding errors. Input, solver, and counterexample-extraction errors always fail, as do `unknown` and `timeout`. A conditional verdict lists the assumptions it depends on.
@@ -267,6 +269,8 @@ Selected mutable package variables and execution of selected package `init` func
 String ordering, indexing, slicing, and iteration are unsupported. The frontend rejects opaque panic formatting for aggregates, interfaces, and arguments that may invoke user methods. It rejects evaluation orders it cannot preserve across calls, receivers, and assignments with interfering reads and writes.
 
 ### Unsupported constructs
+
+A function body may preserve an unsupported operation as a terminal trap with a source position and reason. Verification checks its reachability under the premises and reported bounds even with `check_safety: false`. The reachability check receives half the remaining solver budget. If it proves a site reachable but cannot extract its witness, the error lists all candidate sites. After an unreachable or inconclusive result, verification checks the ordinary obligations with the remaining budget. An ordinary counterexample yields `sat`. If the ordinary goal is unsatisfiable and reachability was inconclusive, the Case retains the reachability `timeout` or `unknown`.
 
 - Unsupported builtins that reach call lowering report `unsupported builtin <name>` (for example, `append` or `unsafe.Add`). Deferred builtin calls report `unsupported deferred builtin <name>`, as in `defer panic(x)`.
 - Other maps report `unsupported Go type map[...]` (unnamed), `unsupported named type <Name>` (local named) or `package variable <name> is not supported yet`. Named map types from other packages are opaque.

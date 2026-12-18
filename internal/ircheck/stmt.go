@@ -83,7 +83,7 @@ func evalBlockExit(body ir.Block, pending map[ir.LabelID]bool) blockExit {
 			flow = blockExit{live: false, broke: true, jumps: flow.jumps}
 		case ir.Trap:
 			c, _ := s.Cond.(ir.Const)
-			flow = blockExit{live: s.Kind != ir.TrapPanic || !c.Bool, broke: flow.broke, jumps: flow.jumps}
+			flow = blockExit{live: s.Kind != ir.TrapUnsupported && (s.Kind != ir.TrapPanic || !c.Bool), broke: flow.broke, jumps: flow.jumps}
 		case ir.Unwind:
 			inner := evalBlockExit(s.Body, flow.jumps)
 			flow = blockExit{live: inner.live, broke: flow.broke || inner.broke, jumps: inner.jumps}
@@ -500,6 +500,22 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 	case ir.Trap:
 		if !s.Kind.Valid() {
 			return fmt.Errorf("unknown trap kind %q", s.Kind)
+		}
+		if s.Kind == ir.TrapUnsupported {
+			c, ok := s.Cond.(ir.Const)
+			if !ok || !c.Bool || c.Int != nil || c.StringHex != "" || s.Reason == "" || s.Span == nil || s.Span.Line <= 0 || s.Span.Col <= 0 {
+				return errors.New("unsupported trap requires literal true, a reason and a source position")
+			}
+			if err := fc.checkBoolCond("trap", s.Span, s.Cond); err != nil {
+				return err
+			}
+			if fc.prog.Files[s.Span.File].Path == "" {
+				return errors.New("unsupported trap requires a source file")
+			}
+			return nil
+		}
+		if s.Reason != "" {
+			return errors.New("only unsupported traps may have a reason")
 		}
 		return fc.checkBoolCond("trap", s.Span, s.Cond)
 	case ir.Assert:

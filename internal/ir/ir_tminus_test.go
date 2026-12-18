@@ -55,7 +55,7 @@ func VerifyTrapKindValidEquivalence(k TrapKind) {
 		k == TrapNegativeShift ||
 		k == TrapTypeAssert ||
 		k == TrapMakeBounds ||
-		k == TrapPanic
+		k == TrapPanic || k == TrapUnsupported
 	tm.Assert(got == want)
 }
 

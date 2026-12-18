@@ -3,6 +3,7 @@ package lower
 import (
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 
 	"github.com/notJoon/tminus/internal/callclosure"
@@ -236,6 +237,13 @@ func (fb *funcBuilder) lowerBuiltin(c *ast.CallExpr, builtin string) ([]ir.Opera
 	}
 }
 
+type unsupportedError struct {
+	pos    token.Position
+	reason string
+}
+
+func (e *unsupportedError) Error() string { return fmt.Sprintf("%s: %s", e.pos, e.reason) }
+
 func (fb *funcBuilder) callTarget(c *ast.CallExpr, f *types.Func, sel *ast.SelectorExpr, deferred bool) (ir.Callee, error) {
 	info := fb.l.pkg.Info
 	selection := info.Selections[sel]
@@ -277,7 +285,7 @@ func (fb *funcBuilder) callTarget(c *ast.CallExpr, f *types.Func, sel *ast.Selec
 
 	if callee.Kind == ir.CalleeIface || callee.Kind == ir.CalleeExtern {
 		if (fb.l.mode == ModeGoProof || fb.l.mode == ModeGoProofCallee) && callee.Func == 0 {
-			return ir.Callee{}, fmt.Errorf("%s: Go harness requires a modeled body for %s", fb.l.pos(c), f.FullName())
+			return ir.Callee{}, &unsupportedError{fb.l.pos(c), "Go harness requires a modeled body for " + f.FullName()}
 		}
 		callee.Contract = fb.l.sel.ContractID(f.Origin())
 	}

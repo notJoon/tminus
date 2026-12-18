@@ -105,11 +105,12 @@ type Loop struct {
 	Post Block   `json:"post"`
 }
 
-// Trap panics when Cond holds.
+// Trap checks a runtime condition at its evaluation point.
 type Trap struct {
 	Origin
-	Kind TrapKind `json:"trap"`
-	Cond Operand  `json:"cond"`
+	Reason string   `json:"reason,omitempty"`
+	Kind   TrapKind `json:"trap"`
+	Cond   Operand  `json:"cond"`
 }
 
 // Assume holds only in harnesses.
