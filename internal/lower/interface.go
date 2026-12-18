@@ -300,13 +300,38 @@ func (b *irBuilder) assertedValue(n ast.Node, v ir.Operand, target ir.TypeID) ir
 	return b.emitEval(n, ir.OpTypeAssert, target, v)
 }
 
+// A fmt.Errorf wrapper exposes Error and one of two Unwrap signatures.
+func observesUnwrap(t types.Type) bool {
+	iface, ok := t.Underlying().(*types.Interface)
+	if !ok {
+		return false
+	}
+	errType := types.Universe.Lookup("error").Type()
+	unwrap := false
+	for method := range iface.Methods() {
+		sig := method.Type().(*types.Signature)
+		if sig.Params().Len() != 0 || sig.Results().Len() != 1 {
+			return false
+		}
+		result := sig.Results().At(0).Type()
+		switch method.Name() {
+		case "Error":
+			if !types.Identical(result, types.Typ[types.String]) {
+				return false
+			}
+		case "Unwrap":
+			unwrap = types.Identical(result, errType) || types.Identical(result, types.NewSlice(errType))
+		default:
+			return false
+		}
+	}
+	return unwrap
+}
+
 func (b *irBuilder) checkAssertion(n ast.Node, v ir.Operand, target ir.TypeID) error {
 	source := b.operandType(v)
-	if b.l.opaqueError != nil {
-		// fmt.Errorf may return an error with either Unwrap signature.
-		if method, _, _ := types.LookupFieldOrMethod(b.l.types.goType(target), false, nil, "Unwrap"); method != nil {
-			return fmt.Errorf("%s: opaque errors do not model Unwrap", b.l.pos(n))
-		}
+	if b.l.opaqueError != nil && observesUnwrap(b.l.types.goType(target)) {
+		return fmt.Errorf("%s: opaque errors do not model Unwrap", b.l.pos(n))
 	}
 	iface := b.l.types.base(source).(ir.InterfaceType)
 	if iface.Open || b.l.types.canWiden(source, target) || slices.Contains(iface.Implementors, target) {

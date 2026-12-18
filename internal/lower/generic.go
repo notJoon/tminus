@@ -66,7 +66,7 @@ outer:
 		return nil, fmt.Errorf("instantiate %s: %w", f.Name(), err)
 	}
 	name := f.Name() + "[" + strings.Join(names, ",") + "]"
-	concrete := types.NewFunc(f.Pos(), f.Pkg(), name, inst.Type.(*types.Signature))
+	concrete := types.NewFunc(f.Pos(), f.Pkg(), name, ctx.Info.TypeOf(lit).(*types.Signature))
 	ctx.Info.Defs[decl.Name] = concrete
 	copyDecl := *decl
 	copyDecl.Type = &sig

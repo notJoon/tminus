@@ -246,27 +246,39 @@ func load(dir string, files []string, root string, stdlib, harness bool) (*Typed
 		gc := conf.Importer
 		loaded := map[string]*types.Package{}
 		conf.Importer = importFunc(func(path string) (*types.Package, error) {
-			entry := exports[path]
-			if entry.Module == nil || entry.Module.Dir != root || len(entry.CgoFiles) > 0 || path == "github.com/notJoon/tminus/tm" {
-				return gc.Import(path)
-			}
 			if pkg := loaded[path]; pkg != nil {
 				return pkg, nil
+			}
+			entry := exports[path]
+			local := entry.sourceIn(root)
+			// The gc importer owns a separate package cache. Check consumers of
+			// source types with this importer so both paths share named types.
+			if !local && !slices.ContainsFunc(entry.Deps, func(dep string) bool {
+				return exports[dep].sourceIn(root)
+			}) {
+				return gc.Import(path)
 			}
 			if entry.Error != nil {
 				return nil, errors.New(entry.Error.Err)
 			}
-			files, err := parseSources(fset, root, entry.Dir, entry.GoFiles)
+			cfg, facts, base, names := conf, info, root, entry.GoFiles
+			if !local {
+				cfg.IgnoreFuncBodies = true
+				facts, base, names = nil, "", entry.CompiledGoFiles
+			}
+			files, err := parseSources(fset, base, entry.Dir, names)
 			if err != nil {
 				return nil, err
 			}
-			pkg, err := conf.Check(path, fset, files, info)
+			pkg, err := cfg.Check(path, fset, files, facts)
 			if err != nil {
 				return nil, err
 			}
 			loaded[path] = pkg
-			sources[pkg] = true
-			dependencies = append(dependencies, files...)
+			if local {
+				sources[pkg] = true
+				dependencies = append(dependencies, files...)
+			}
 			return pkg, nil
 		})
 	}
@@ -289,9 +301,13 @@ func parseSources(fset *token.FileSet, root, dir string, names []string) ([]*ast
 		if !filepath.IsAbs(name) {
 			diskPath = filepath.Join(dir, name)
 		}
-		displayPath, err := sourceRelPath(root, diskPath)
-		if err != nil {
-			return nil, err
+		displayPath := diskPath
+		if root != "" {
+			var err error
+			displayPath, err = sourceRelPath(root, diskPath)
+			if err != nil {
+				return nil, err
+			}
 		}
 		src, err := os.ReadFile(diskPath)
 		if err != nil {
@@ -321,12 +337,16 @@ func NewTypeInfo() *types.Info {
 }
 
 type exportInfo struct {
-	Module            *struct{ Dir string }
-	Dir               string
-	GoFiles, CgoFiles []string
-	ImportPath        string
-	Export            string
-	Error             *struct{ Err string }
+	Module                                   *struct{ Dir string }
+	Dir                                      string
+	GoFiles, CgoFiles, CompiledGoFiles, Deps []string
+	ImportPath                               string
+	Export                                   string
+	Error                                    *struct{ Err string }
+}
+
+func (e exportInfo) sourceIn(root string) bool {
+	return e.Module != nil && e.Module.Dir == root && len(e.CgoFiles) == 0 && e.ImportPath != "github.com/notJoon/tminus/tm"
 }
 
 // go list reports module-version errors on stderr, but -e may put a compiler
@@ -372,7 +392,7 @@ func importExports(dir string, files []*ast.File, goRoot string, harness bool) (
 	}
 	args := []string{"list", mod, "-e", "-export"}
 	if harness {
-		args = append(args, "-deps", "-json=ImportPath,Export,Error,Module,Dir,GoFiles,CgoFiles")
+		args = append(args, "-deps", "-compiled", "-json=ImportPath,Export,Error,Module,Dir,GoFiles,CgoFiles,CompiledGoFiles,Deps")
 	} else {
 		args = append(args, "-json=ImportPath,Export,Error")
 	}

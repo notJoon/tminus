@@ -1,6 +1,7 @@
 package frontend
 
 import (
+	"go/types"
 	"os"
 	"path/filepath"
 	"strings"
@@ -212,5 +213,36 @@ func TestLoadImportErrors(t *testing.T) {
 				t.Errorf("expected a single-line toolchain diagnostic, got %q", err)
 			}
 		})
+	}
+}
+
+func TestHarnessSharesSourceTypesWithExternalImports(t *testing.T) {
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"go.mod":               "module example.org/sample\ngo 1.27.0\nrequire example.org/consumer v0.0.0\nreplace example.org/consumer => ./consumer\n",
+		"domain/id.go":         "package domain\ntype ID int",
+		"consumer/go.mod":      "module example.org/consumer\ngo 1.27.0\n",
+		"consumer/consumer.go": "package consumer\nimport \"example.org/sample/domain\"\nfunc Accept(id domain.ID) {}",
+		"sample.go": `package sample
+import "example.org/consumer"
+import "example.org/sample/domain"
+func use(id domain.ID) { consumer.Accept(id) }`,
+		"sample_tminus_test.go": "package sample\nfunc VerifyOther() {}",
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(src), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pkg, _, err := LoadHarnesses(dir, "VerifyOther")
+	if err != nil {
+		t.Fatal(err)
+	}
+	typ := pkg.Pkg.Scope().Lookup("use").Type().(*types.Signature).Params().At(0).Type()
+	if !pkg.Sources[typ.(*types.Named).Obj().Pkg()] || len(pkg.Sources) != 2 {
+		t.Fatalf("expected only sample and domain source bodies, got %v", pkg.Sources)
 	}
 }

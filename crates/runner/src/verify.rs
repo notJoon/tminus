@@ -4,7 +4,7 @@ use runner::report::{BuildError, ReportedAssumption, ReportedObligation, SpecRes
 use runner::{SolverOutcome, Verdict, run_safety_scan, run_with_model};
 use smtenc::{EncoderConfig, encode};
 use std::env;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -13,8 +13,67 @@ use vcgen::{CallTarget, ObligationId, ObligationKind, VerificationConditions, ge
 
 type WorkerResult = (SpecResult, Option<Result<Replay, String>>);
 
+pub enum ProgramInput<'a> {
+    Direct(&'a Path),
+    Lowered(Vec<u8>),
+}
+
+fn spec_index(raw: &[u8]) -> io::Result<Vec<SpecResult>> {
+    let program = vcgen::parse_program(raw).map_err(io::Error::other)?;
+    if program.specs.is_empty() {
+        return Err(io::Error::other("program contains no specs"));
+    }
+    Ok(program.specs.iter().map(base_result).collect())
+}
+
+pub fn read_ir(path: &Path) -> io::Result<()> {
+    let raw = std::fs::read(path)
+        .map_err(|e| io::Error::other(format!("read {}: {e}", path.display())))?;
+    let specs = spec_index(&raw)?;
+    // Send one snapshot plus a single-line index. The parent never reparses the input.
+    let mut out = io::stdout().lock();
+    out.write_all(&raw)?;
+    out.write_all(b"\n")?;
+    serde_json::to_writer(out, &specs)?;
+    Ok(())
+}
+
+impl ProgramInput<'_> {
+    pub fn load(self, timeout: Duration) -> io::Result<(Vec<u8>, Vec<SpecResult>)> {
+        match self {
+            Self::Lowered(raw) => {
+                let specs = spec_index(&raw)?;
+                Ok((raw, specs))
+            }
+            Self::Direct(path) => {
+                let output = crate::process::output(
+                    Command::new(env::current_exe()?)
+                        .args(["read-ir", "--"])
+                        .arg(path),
+                    &[],
+                    timeout,
+                )?;
+                if !output.status.success() {
+                    return Err(io::Error::other(
+                        String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                    ));
+                }
+                let mut raw = output.stdout;
+                let split = raw
+                    .iter()
+                    .rposition(|&byte| byte == b'\n')
+                    .ok_or_else(|| io::Error::other("missing IR index"))?;
+                let specs = serde_json::from_slice(&raw[split + 1..])?;
+                raw.truncate(split);
+                Ok((raw, specs))
+            }
+        }
+    }
+}
+
 pub fn worker(
     index: usize,
+    hash: bool,
     scan: bool,
     playback: bool,
     raw_model: bool,
@@ -25,7 +84,15 @@ pub fn worker(
     io::stdin().read_to_end(&mut raw)?;
     let program = vcgen::parse_program(&raw)?;
     let spec = program.specs.get(index).ok_or("invalid spec index")?;
-    let result = verify(
+    let hash = if hash {
+        Some(crate::drift::ir_hash(
+            &serde_json::from_slice(&raw)?,
+            index,
+        )?)
+    } else {
+        None
+    };
+    let mut result = verify(
         &program,
         spec,
         timeout.saturating_sub(start.elapsed()),
@@ -33,6 +100,7 @@ pub fn worker(
         scan,
         playback,
     );
+    result.0.ir_hash = hash;
     serde_json::to_writer(io::stdout(), &result)?;
     Ok(())
 }
@@ -48,9 +116,10 @@ impl VerificationMode<'_> {
         &self,
         raw: &[u8],
         index: usize,
-        spec: &Spec,
+        base: SpecResult,
         timeout: Duration,
         raw_model: bool,
+        hash: bool,
     ) -> SpecResult {
         let start = Instant::now();
         let run = || -> io::Result<WorkerResult> {
@@ -63,6 +132,9 @@ impl VerificationMode<'_> {
             }
             if matches!(self, Self::Playback(_)) {
                 cmd.arg("--playback");
+            }
+            if hash {
+                cmd.arg("--hash");
             }
             if raw_model {
                 cmd.arg("--raw-model");
@@ -100,7 +172,7 @@ impl VerificationMode<'_> {
                     message: err.to_string(),
                 }),
                 elapsed_ms: start.elapsed().as_millis(),
-                ..base_result(spec)
+                ..base
             },
         }
     }

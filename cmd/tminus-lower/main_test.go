@@ -109,5 +109,9 @@ func TestGoHarnessDiscoveryAndBoundaries(t *testing.T) {
 	check("func VerifySample(x int){if x>0 {proof.Assume(false)}; proof.Assert(true)}", "leading harness statement")
 	check("func VerifySample(a, b *cell){proof.Assert(a==b)}", "multiple symbolic pointers")
 	check("var table=map[int]int{1:2}; func write(){table[1]=3}; func VerifySample(){proof.Assert(table[1]==2)}", "package variable")
+	for _, result := range []string{"error", "[]error"} {
+		check(`import "fmt"
+func VerifySample(){ err := fmt.Errorf("wrapped: %w", fmt.Errorf("inner")); _, ok := err.(interface{Unwrap() `+result+`}); proof.Assert(ok) }`, "opaque errors do not model Unwrap")
+	}
 	check("func VerifySample(){var c cell; proof.Assert(c.Removed == 0)}", "c.Removed undefined")
 }

@@ -241,6 +241,7 @@ pub(crate) struct Storage {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Object {
+    pub input: bool,
     pub ty: TypeId,
     pub data: ObjectData,
 }
@@ -255,6 +256,7 @@ impl Storage {
     pub fn alloc(&mut self, ty: TypeId, val: Val) -> usize {
         self.objects.push(Object {
             ty,
+            input: false,
             data: ObjectData::Owned(val),
         });
         self.objects.len() - 1
@@ -277,6 +279,7 @@ impl Storage {
         let ty = at(fields, field, "field")?.ty;
         self.objects.push(Object {
             ty,
+            input: false,
             data: ObjectData::Field {
                 parent,
                 index: field as usize,

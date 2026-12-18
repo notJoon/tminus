@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 use std::{env, fs, io};
-use verify::VerificationMode;
+use verify::{ProgramInput, VerificationMode};
 
 #[derive(Parser)]
 #[command(
@@ -51,9 +51,13 @@ struct Cli {
 #[derive(clap::Subcommand)]
 enum CommandMode {
     #[command(hide = true)]
+    ReadIr { path: PathBuf },
+    #[command(hide = true)]
     Worker {
         index: usize,
         millis: u64,
+        #[arg(long)]
+        hash: bool,
         #[arg(long)]
         scan: bool,
     },
@@ -257,20 +261,18 @@ impl Report {
 
     /// Lowers one input. Harness and scan modes emit one row per root, and a
     /// spec ID filter is applied by the lowerer in those modes.
-    fn load_programs(
+    fn load_programs<'a>(
         &mut self,
-        path: &Path,
+        path: &'a Path,
         mode: LowerMode,
         only: Option<&str>,
         timeout: Duration,
-    ) -> Result<Vec<Vec<u8>>, String> {
+    ) -> Result<Vec<ProgramInput<'a>>, String> {
         if mode == LowerMode::Spec && !is_spec(path) {
             if path.extension().is_none_or(|ext| ext != "json") {
                 return Err("expected a .spec.json file, a directory, or a .json program".into());
             }
-            return fs::read(path)
-                .map(|p| vec![p])
-                .map_err(|e| format!("read {}: {e}", path.display()));
+            return Ok(vec![ProgramInput::Direct(path)]);
         }
         let flag = mode.flag();
         let stdout = match lower(
@@ -286,7 +288,7 @@ impl Report {
             }
         };
         if mode == LowerMode::Spec {
-            return Ok(vec![stdout]);
+            return Ok(vec![ProgramInput::Lowered(stdout)]);
         }
         #[derive(serde::Deserialize)]
         struct LowerRow {
@@ -303,7 +305,7 @@ impl Report {
             if let Some(error) = row.error {
                 self.input_error(row.id, error);
             } else if let Some(program) = row.program {
-                programs.push(program.get().as_bytes().to_vec());
+                programs.push(ProgramInput::Lowered(program.get().as_bytes().to_vec()));
             } else {
                 return Err(format!("missing {flag} result for {}", row.id));
             }
@@ -472,13 +474,24 @@ fn main() -> ExitCode {
     }
     let timeout = Duration::from_secs(cli.timeout);
     let inputs = match cli.command {
+        Some(CommandMode::ReadIr { path }) => {
+            return match verify::read_ir(&path) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("{e}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Some(CommandMode::Worker {
             index,
             millis,
+            hash,
             scan,
         }) => {
             return match verify::worker(
                 index,
+                hash,
                 scan,
                 cli.playback,
                 cli.raw_model,
@@ -522,32 +535,26 @@ fn main() -> ExitCode {
             }
         };
         let budget = timeout.saturating_sub(started.elapsed());
-        for raw in programs {
+        for input in programs {
             let parsing = Instant::now();
-            let program = match vcgen::parse_program(&raw) {
-                Ok(program) if !program.specs.is_empty() => program,
-                Ok(_) => {
-                    report.input_error(
-                        path.display().to_string(),
-                        "program contains no specs".into(),
-                    );
+            let (raw, specs) = match input.load(budget) {
+                Ok(program) => program,
+                Err(e) if e.kind() == io::ErrorKind::TimedOut => {
+                    report.rows.push(SpecResult {
+                        id: path.display().to_string(),
+                        verdict: "timeout".into(),
+                        error: Some(BuildError {
+                            stage: "input".into(),
+                            message: e.to_string(),
+                        }),
+                        ..Default::default()
+                    });
                     continue;
                 }
                 Err(e) => {
                     report.input_error(path.display().to_string(), e.to_string());
                     continue;
                 }
-            };
-            let ir = if cli.json.is_some() || cli.baseline.is_some() {
-                match serde_json::from_slice(&raw) {
-                    Ok(ir) => Some(ir),
-                    Err(e) => {
-                        report.input_error(path.display().to_string(), e.to_string());
-                        continue;
-                    }
-                }
-            } else {
-                None
             };
             let verification = if scan {
                 VerificationMode::Scan
@@ -557,7 +564,7 @@ fn main() -> ExitCode {
                 VerificationMode::Check
             };
             let remaining = budget.saturating_sub(parsing.elapsed());
-            for (index, spec) in program.specs.iter().enumerate() {
+            for (index, spec) in specs.into_iter().enumerate() {
                 if cli.only.as_ref().is_some_and(|id| *id != spec.id) {
                     continue;
                 }
@@ -568,22 +575,15 @@ fn main() -> ExitCode {
                     );
                     continue;
                 }
-                let hashing = Instant::now();
-                let hash = match ir.as_ref().map(|ir| drift::ir_hash(ir, index)).transpose() {
-                    Ok(hash) => hash,
-                    Err(error) => {
-                        report.input_error(spec.id.clone(), error.into());
-                        continue;
-                    }
-                };
                 let mut row = verification.verify(
                     &raw,
                     index,
                     spec,
-                    remaining.saturating_sub(hashing.elapsed()),
+                    remaining,
                     cli.raw_model,
+                    cli.json.is_some() || cli.baseline.is_some(),
                 );
-                if let Some(current) = &hash
+                if let Some(current) = &row.ir_hash
                     && let Some(previous) = baseline.get(&row.id)
                     && let Some(old) = &previous.ir_hash
                     && old != current
@@ -593,7 +593,6 @@ fn main() -> ExitCode {
                         previous_verdict: previous.verdict.clone(),
                     });
                 }
-                row.ir_hash = hash;
                 report.rows.push(row);
             }
         }

@@ -204,10 +204,13 @@ impl<'a> Executor<'a> {
                 if matches!(choice, Choice::Payload | Choice::Input { root: true }) =>
             {
                 let data = self.fresh_val(*elem, component(), ctx)?;
-                self.storage.alloc(*elem, data);
+                // Address-taken locals already have storage, but callers can only alias other inputs.
+                let input = matches!(choice, Choice::Input { .. });
+                let fresh = self.storage.alloc(*elem, data);
+                self.storage.objects[fresh].input = input;
                 let mut ptr = self.terms.math_int(0);
                 for (j, obj) in self.storage.objects.iter().enumerate() {
-                    if obj.ty == *elem {
+                    if obj.ty == *elem && (!input || obj.input) {
                         let sel = self.terms.fresh_var(Ty::Bool);
                         let obj_id = self.terms.math_int(j + 1);
                         ptr = self.terms.ite(sel, obj_id, ptr);

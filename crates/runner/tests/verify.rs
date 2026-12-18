@@ -842,6 +842,8 @@ fn go_harness_verdicts_and_witnesses() {
         assert!(report.contains(expected), "{report}");
     }
     for (package, spec) in [
+        ("testdata/structs", "VerifyInputDistinctFromLocal"),
+        ("testdata/structs", "VerifySharedInputs"),
         ("internal/ir", "VerifyRootFieldChain"),
         ("internal/ir", "VerifyIntTypeEquality"),
         ("internal/ir", "VerifyBitsSignature"),
@@ -1284,6 +1286,51 @@ fn contract_literals_require_lowercase_hex_bytes() {
         let error = vcgen::generate(&program, &program.specs[index]).unwrap_err();
         assert!(error.to_string().contains("lowercase hex bytes"));
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn timeout_interrupts_direct_ir_read_and_continues() {
+    let fifo = std::env::temp_dir().join(format!("tminus-blocked-{}.json", std::process::id()));
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // Keep the pipe open without supplying any bytes until the timeout or test deadline.
+    let writer = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&fifo)
+        .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tminus"))
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .args(["--timeout", "1", "--only", "Exchange_correct"])
+        .arg(&fifo)
+        .arg("testdata/exchange/exchange.program.golden.json")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() && start.elapsed().as_secs() < 4 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(writer);
+    let output = child.wait_with_output().unwrap();
+    fs::remove_file(&fifo).unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(start.elapsed().as_secs() < 4, "{text}");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        text.contains(&format!("| {} | | timeout |", fifo.display())),
+        "{text}"
+    );
+    assert!(
+        text.contains("| Exchange_correct | unsat | unsat | pass |"),
+        "{text}"
+    );
 }
 
 #[test]
