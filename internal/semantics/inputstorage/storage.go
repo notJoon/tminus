@@ -33,10 +33,8 @@ func CheckExposed() {
 
 var bytes = []byte{0}
 var allocated = new(int)
-var destination = []byte{0}
 
-func dropBytes() byte { destination = nil; return 1 }
-func UpdateBytes()    { _ = len(append(bytes[:0], 1)) }
+func UpdateBytes() { _ = len(append(bytes[:0], 1)) }
 func CheckBytes() {
 	if bytes[0] != 0 {
 		panic("modified")

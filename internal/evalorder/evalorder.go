@@ -33,6 +33,8 @@ type Analyzer struct {
 	addressed      map[types.Object]bool
 	cache          map[ast.Expr]effects
 	packageStorage bool
+	bodies         map[*types.Func]*ast.BlockStmt
+	globalAccess   map[*types.Func]bool
 }
 
 // New constructs an Analyzer for body, scanning address captures upfront.
@@ -286,7 +288,7 @@ func (a *Analyzer) CheckAssign(targets, rhs []ast.Expr) error {
 		}
 		// An addressable read can alias state reached by a callee without any arguments.
 		for j, other := range operands {
-			if i != j && (i < left || j < left) && (a.callMayWrite(other, local) || a.packageStorage && a.effects(other).calls > 0) {
+			if i != j && (i < left || j < left) && a.callMayWrite(other, local) {
 				return fmt.Errorf("%s: unsupported assignment evaluation order", a.pos(read))
 			}
 		}
@@ -362,6 +364,67 @@ func (a *Analyzer) callMayWrite(e ast.Expr, local types.Object) bool {
 	return found
 }
 
+// A callee can reach an addressable read without an argument by following package state.
+func (a *Analyzer) calleeUsesGlobals(f *types.Func) bool {
+	if f == nil {
+		return true
+	}
+	if a.bodies == nil {
+		a.bodies = make(map[*types.Func]*ast.BlockStmt)
+		a.globalAccess = make(map[*types.Func]bool)
+		for _, file := range a.pkg.Files {
+			for _, decl := range file.Decls {
+				if fd, ok := decl.(*ast.FuncDecl); ok {
+					if fn, ok := a.pkg.Info.Defs[fd.Name].(*types.Func); ok {
+						a.bodies[fn.Origin()] = fd.Body
+					}
+				}
+			}
+		}
+	}
+	root := f.Origin()
+	if uses, ok := a.globalAccess[root]; ok {
+		return uses
+	}
+	pending := []*types.Func{root}
+	seen := make(map[*types.Func]bool)
+	for len(pending) > 0 {
+		fn := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if seen[fn] {
+			continue
+		}
+		seen[fn] = true
+		body := a.bodies[fn]
+		if body == nil {
+			a.globalAccess[root] = true
+			return true
+		}
+		for n := range ast.Preorder(body) {
+			switch x := n.(type) {
+			case *ast.Ident:
+				v, ok := a.pkg.Info.Uses[x].(*types.Var)
+				if ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
+					a.globalAccess[root] = true
+					return true
+				}
+			case *ast.CallExpr:
+				if a.pkg.Info.Types[x.Fun].IsType() || frontend.BuiltinName(a.pkg.Info, x.Fun) != "" {
+					continue
+				}
+				next, _ := frontend.CalleeFunc(a.pkg.Info, x.Fun)
+				if next == nil {
+					a.globalAccess[root] = true
+					return true
+				}
+				pending = append(pending, next.Origin())
+			}
+		}
+	}
+	a.globalAccess[root] = false
+	return false
+}
+
 func (a *Analyzer) callExprMayWrite(c *ast.CallExpr, local types.Object) bool {
 	info := a.pkg.Info
 	if info.Types[c.Fun].IsType() {
@@ -370,7 +433,11 @@ func (a *Analyzer) callExprMayWrite(c *ast.CallExpr, local types.Object) bool {
 	if frontend.BuiltinName(info, c.Fun) == "copy" && len(c.Args) > 0 {
 		return a.argReaches(c.Args[0], info.TypeOf(c.Args[0]), false, local)
 	}
-	if _, sel := frontend.CalleeFunc(info, c.Fun); sel != nil {
+	f, sel := frontend.CalleeFunc(info, c.Fun)
+	if a.packageStorage && a.isStatefulCall(c) && a.calleeUsesGlobals(f) {
+		return true
+	}
+	if sel != nil {
 		if s := info.Selections[sel]; s != nil && s.Kind() == types.MethodVal {
 			addr, _ := frontend.RecvMode(info, sel)
 			recvTy := s.Obj().Type().(*types.Signature).Recv().Type()

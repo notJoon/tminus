@@ -79,6 +79,14 @@ impl SliceHeader {
         }
     }
 
+    /// A caller holding this header can extend a window up to capacity, starting at or after its offset.
+    pub fn contains_window(&self, terms: &mut Terms, start: TermId, end: TermId) -> TermId {
+        let limit = terms.fold_op(TermOp::Add, Ty::MathInt, vec![self.offset, self.cap]);
+        let starts_inside = terms.le(self.offset, start);
+        let ends_inside = terms.le(end, limit);
+        terms.and(starts_inside, ends_inside)
+    }
+
     pub fn snapshot(
         &self,
         terms: &mut Terms,

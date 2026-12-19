@@ -234,13 +234,16 @@ func (l *lowerer) lowerDecls() error {
 }
 
 func (l *lowerer) lowerGlobalInit() error {
-	if len(l.sel.InitOrder) == 0 {
+	if len(l.sel.InitOrder) == 0 && len(l.pkg.AssumedInits) == 0 {
 		return nil
 	}
 	pkg := l.pkg
 	b := funcBuilder{
 		irBuilder: l.newIRBuilder("global_init", nil),
 		locals:    make(map[*types.Var]ir.LocalID),
+	}
+	for _, path := range pkg.AssumedInits {
+		b.emit(ir.Call{Origin: b.origin(nil), Callee: ir.Callee{Kind: ir.CalleeExtern, Name: path + ".init (normal return, modeled state unchanged)"}})
 	}
 	for _, init := range l.sel.InitOrder {
 		if len(init.Lhs) == 0 {

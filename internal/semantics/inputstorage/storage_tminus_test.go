@@ -37,11 +37,6 @@ func VerifyGlobalPointee(p *int) {
 	tm.Assert(*allocated == 0)
 }
 
-func VerifySliceAssignmentOrder() {
-	destination[0] = dropBytes()
-	tm.Assert(true)
-}
-
 // Only the suffix header survives package initialization.
 var suffix = make([]byte, 8)[4:]
 

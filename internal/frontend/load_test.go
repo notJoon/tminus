@@ -200,3 +200,32 @@ func use(id domain.ID) { consumer.Accept(id) }`,
 		t.Fatalf("expected only sample and domain source bodies, got %v", pkg.Sources)
 	}
 }
+
+func TestProductionInitializerOrderAcrossImports(t *testing.T) {
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"go.mod":  "module example.org/order\n\ngo 1.27.0\n",
+		"a/a.go":  "package a\nvar A=1",
+		"z/z.go":  "package z\nvar Z=2",
+		"root.go": "package root\nimport _ \"example.org/order/z\"\nimport _ \"example.org/order/a\"\nvar Root=0",
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(src), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pkg, err := LoadProduction(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, init := range pkg.Info.InitOrder {
+		order = append(order, init.Lhs[0].Name())
+	}
+	if got := strings.Join(order, ","); got != "A,Z,Root" {
+		t.Fatalf("initializer order %s", got)
+	}
+}

@@ -2457,6 +2457,13 @@ func VerifyEvalOrderGlobalIndexRejected() {
 	tm.Assert(true)
 }
 
+var destination = []byte{0}
+func dropBytes() byte { destination = nil; return 1 }
+func VerifySliceAssignmentOrder() {
+	destination[0] = dropBytes()
+	tm.Assert(true)
+}
+
 "#,
     )
     .unwrap();
@@ -2539,19 +2546,18 @@ func VerifyEvalOrderGlobalIndexRejected() {
         "{}",
         String::from_utf8_lossy(&test_p2_9.stdout)
     );
-    let test_p1_6 = cli(&[
-        "test",
-        dir.0.to_str().unwrap(),
-        "--only",
+    for name in [
         "VerifyEvalOrderGlobalIndexRejected",
-    ]);
-    assert_eq!(test_p1_6.status.code(), Some(1));
-    assert!(
-        String::from_utf8_lossy(&test_p1_6.stdout)
-            .contains("unsupported assignment evaluation order"),
-        "{}",
-        String::from_utf8_lossy(&test_p1_6.stdout)
-    );
+        "VerifySliceAssignmentOrder",
+    ] {
+        let out = cli(&["test", dir.0.to_str().unwrap(), "--only", name]);
+        assert_eq!(out.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("unsupported assignment evaluation order"),
+            "{stdout}"
+        );
+    }
 
     // 3. Separate package for P1 #3 (unused initializer side effect) and P2 #7 (panicking init gates harness)
     let init_dir = TempDirGuard::temporary("init-side-effects");
@@ -2709,7 +2715,12 @@ fn symbolic_input_storage_agrees_with_go() {
     let pkg = "internal/semantics/inputstorage";
     for mode in ["scan", "test"] {
         let out = cli(&[mode, pkg, "--json", report.to_str().unwrap()]);
-        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(
+            out.status.success(),
+            mode == "test",
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
         let rows: Vec<serde_json::Value> =
             serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
         let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
@@ -2744,12 +2755,6 @@ fn symbolic_input_storage_agrees_with_go() {
             assert_eq!(row("VerifyGlobalWindowBound")["verdict"], "unsat");
             assert_eq!(row("VerifySuffixWindow")["verdict"], "unsat");
             assert_eq!(row("VerifySuffixAlias")["verdict"], "sat");
-            assert!(
-                row("VerifySliceAssignmentOrder")["error"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("unsupported assignment evaluation order")
-            );
         }
     }
 }
@@ -2788,4 +2793,31 @@ fn scan_checks_same_module_import_initialization() {
     );
     let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
     assert_eq!(rows[0]["obligations"][0]["kind"], "div_zero", "{}", rows[0]);
+    // The same code behind an export-data boundary must carry its startup premise.
+    fs::write(
+        dir.0.join("dep/go.mod"),
+        "module example.org/initorder/dep\n\ngo 1.27.0\n",
+    )
+    .unwrap();
+    fs::write(dir.0.join("go.mod"), "module example.org/initorder\n\ngo 1.27.0\nrequire example.org/initorder/dep v0.0.0\nreplace example.org/initorder/dep => ./dep\n").unwrap();
+    let report = dir.0.join("opaque.json");
+    let out = cli(&[
+        "scan",
+        dir.0.to_str().unwrap(),
+        "--json",
+        report.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(rows[0]["conditional"], true);
+    assert!(
+        rows[0]["assumptions"][0]["target"]
+            .as_str()
+            .unwrap()
+            .contains("example.org/initorder/dep.init")
+    );
 }

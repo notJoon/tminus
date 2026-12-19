@@ -14,6 +14,7 @@ import (
 	"go/token"
 	"go/types"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,12 +31,14 @@ import (
 // InitOrder). AST nodes and types.Info keys stay inside this Go process and never
 // cross the IR boundary.
 type Package struct {
-	Sources   map[*types.Package]bool
-	Fset      *token.FileSet
-	Files     []*ast.File // root package files first, then dependency files in import order
-	rootFiles int         // number of root package files at the start of Files
-	Pkg       *types.Package
-	Info      *types.Info // Defs, Uses, Types, Selections, Instances and InitOrder drive lowering
+	// Initializers in these non-standard imports cross an opaque package boundary.
+	AssumedInits []string
+	Sources      map[*types.Package]bool
+	Fset         *token.FileSet
+	Files        []*ast.File // root package files first, then dependency files in import order
+	rootFiles    int         // number of root package files at the start of Files
+	Pkg          *types.Package
+	Info         *types.Info // Defs, Uses, Types, Selections, Instances and InitOrder drive lowering
 }
 
 // FuncName returns the package-local function name or receiver-qualified method name (e.g. "T.M").
@@ -199,18 +202,28 @@ func load(cfg loadConfig) (*Package, error) {
 	var dependencies []*ast.File
 	if loader != nil {
 		dependencies = loader.dependencies
-		if len(loader.initOrder) > 0 {
-			info.InitOrder = append(loader.initOrder, info.InitOrder...)
+		ordered, err := loader.orderedInitializers()
+		if err != nil {
+			return nil, err
+		}
+		info.InitOrder = append(ordered, info.InitOrder...)
+	}
+	var assumed []string
+	for path, entry := range exports {
+		if !entry.Standard && path != "github.com/notJoon/tminus/tm" && (loader == nil || !loader.sources[loader.loaded[path]]) && entry.mayInitialize() {
+			assumed = append(assumed, path)
 		}
 	}
+	slices.Sort(assumed)
 	sources[pkg] = true
 	return &Package{
-		Sources:   sources,
-		Fset:      fset,
-		Files:     append(parsed, dependencies...),
-		rootFiles: len(parsed),
-		Pkg:       pkg,
-		Info:      info,
+		AssumedInits: assumed,
+		Sources:      sources,
+		Fset:         fset,
+		Files:        append(parsed, dependencies...),
+		rootFiles:    len(parsed),
+		Pkg:          pkg,
+		Info:         info,
 	}, nil
 }
 
@@ -299,7 +312,7 @@ type harnessLoader struct {
 	sources      map[*types.Package]bool
 	loaded       map[string]*types.Package
 	dependencies []*ast.File
-	initOrder    []*types.Initializer
+	initializers map[string][]*types.Initializer
 }
 
 func (h *harnessLoader) Import(path string) (*types.Package, error) {
@@ -339,9 +352,46 @@ func (h *harnessLoader) Import(path string) (*types.Package, error) {
 		h.dependencies = append(h.dependencies, files...)
 		// go/types overwrites Info.InitOrder on each Check call; accumulate
 		// imported source packages in topological import order.
-		h.initOrder = append(h.initOrder, h.info.InitOrder...)
+		if len(h.info.InitOrder) != 0 {
+			if h.initializers == nil {
+				h.initializers = make(map[string][]*types.Initializer)
+			}
+			h.initializers[path] = slices.Clone(h.info.InitOrder)
+		}
 	}
 	return pkg, nil
+}
+
+// Go initializes the lexically first package whose imports have finished.
+// go/types checks sibling imports in source order, which can be different.
+func (h *harnessLoader) orderedInitializers() ([]*types.Initializer, error) {
+	if len(h.initializers) <= 1 {
+		for _, order := range h.initializers {
+			return order, nil
+		}
+		return nil, nil
+	}
+	pending := slices.Sorted(maps.Keys(h.exports))
+	done := map[string]bool{}
+	var result []*types.Initializer
+	for len(pending) > 0 {
+		i := slices.IndexFunc(pending, func(path string) bool {
+			for _, dep := range h.exports[path].Imports {
+				if _, listed := h.exports[dep]; listed && !done[dep] {
+					return false
+				}
+			}
+			return true
+		})
+		if i < 0 {
+			return nil, fmt.Errorf("cycle ordering package initializers: %v", pending)
+		}
+		path := pending[i]
+		result = append(result, h.initializers[path]...)
+		done[path] = true
+		pending = slices.Delete(pending, i, i+1)
+	}
+	return result, nil
 }
 
 func parseSources(fset *token.FileSet, root, dir string, names []string) ([]*ast.File, error) {
@@ -387,12 +437,44 @@ func NewTypeInfo() *types.Info {
 }
 
 type exportInfo struct {
-	Module                                   *struct{ Dir string }
-	Dir                                      string
-	GoFiles, CgoFiles, CompiledGoFiles, Deps []string
-	ImportPath                               string
-	Export                                   string
-	Error                                    *struct{ Err string }
+	Module                                            *struct{ Dir string }
+	Dir                                               string
+	GoFiles, CgoFiles, CompiledGoFiles, Imports, Deps []string
+	Standard                                          bool
+	ImportPath                                        string
+	Export                                            string
+	Error                                             *struct{ Err string }
+}
+
+// Export data has no initializer bodies. A package with only types, constants
+// and functions and no init declaration contributes no startup action.
+func (e exportInfo) mayInitialize() bool {
+	if len(e.CgoFiles) > 0 || len(e.GoFiles) == 0 {
+		return true
+	}
+	for _, name := range e.GoFiles {
+		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(e.Dir, name), nil, parser.SkipObjectResolution)
+		if err != nil {
+			return true
+		}
+		for _, d := range file.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil && d.Name.Name == "init" {
+					return true
+				}
+			case *ast.GenDecl:
+				if d.Tok == token.VAR {
+					for _, sp := range d.Specs {
+						if len(sp.(*ast.ValueSpec).Values) != 0 {
+							return true
+						}
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (e exportInfo) sourceIn(root string) bool {
@@ -426,11 +508,11 @@ func importExports(dir string, files []*ast.File, goRoot string, harness bool) (
 	if goRoot != "" {
 		mod = "-mod=vendor"
 	}
-	args := []string{"list", mod, "-e", "-export"}
-	jsonFlag := "-json=ImportPath,Export,Error"
+	args := []string{"list", mod, "-e", "-export", "-deps"}
+	jsonFlag := "-json=ImportPath,Export,Error,Standard,Dir,GoFiles,CgoFiles"
 	if harness {
-		args = append(args, "-deps", "-compiled")
-		jsonFlag = "-json=ImportPath,Export,Error,Module,Dir,GoFiles,CgoFiles,CompiledGoFiles,Deps"
+		args = append(args, "-compiled")
+		jsonFlag += ",Module,CompiledGoFiles,Imports,Deps"
 	}
 	args = append(args, jsonFlag, "--")
 	args = append(args, paths...)

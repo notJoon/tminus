@@ -100,15 +100,15 @@ fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationCondi
         if !harness.results.is_empty() {
             return invalid_ir!("harness {} must not return values", spec.id);
         }
+    }
 
-        for id in spec.contracts.keys() {
-            let name = program.contract_name(*id)?;
-            if !exec.reports.applied_contracts.contains_key(id) {
-                return invalid_ir!(
-                    "spec {} contracts[{name}]: no predicate applied at an abstract call",
-                    spec.id
-                );
-            }
+    for id in spec.contracts.keys() {
+        let name = program.contract_name(*id)?;
+        if !exec.reports.applied_contracts.contains_key(id) {
+            return invalid_ir!(
+                "spec {} contracts[{name}]: no predicate applied at an abstract call",
+                spec.id
+            );
         }
     }
 

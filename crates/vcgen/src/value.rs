@@ -195,6 +195,9 @@ impl<'a> Executor<'a> {
         cap: TermId,
         ctx: &CreationContext<'_>,
     ) -> Result<Vec<(usize, TermId)>, VcError> {
+        let end = self
+            .terms
+            .fold_op(TermOp::Add, Ty::MathInt, vec![offset, cap]);
         let mut available = BTreeMap::new();
         for &global in &self.global_objects {
             let obj = &self.storage.objects[global];
@@ -206,7 +209,9 @@ impl<'a> Executor<'a> {
                     let Val::Slice(s) = self.storage.value(global)? else {
                         return invalid_ir!("invalid global slice");
                     };
+                    let within = s.contains_window(&mut self.terms, offset, end);
                     for &(id, guard) in &s.backing {
+                        let guard = self.terms.and(guard, within);
                         let prior = available.entry(id).or_insert(FALSE);
                         *prior = self.terms.or(*prior, guard);
                     }
@@ -219,9 +224,6 @@ impl<'a> Executor<'a> {
                 available.insert(id, TRUE);
             }
         }
-        let end = self
-            .terms
-            .fold_op(TermOp::Add, Ty::MathInt, vec![offset, cap]);
         let mut backing = Vec::with_capacity(available.len());
         let mut remaining = non_nil;
         for (id, guard) in available {

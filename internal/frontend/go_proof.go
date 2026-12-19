@@ -75,7 +75,7 @@ func LoadProduction(dir string) (*Package, error) {
 	if err != nil {
 		return nil, err
 	}
-	return Load(dir, files.GoFiles)
+	return load(loadConfig{dir: dir, files: files.GoFiles, harness: true})
 }
 
 // LoadCoverage shares one type check between the package-only and Go harness
