@@ -52,3 +52,13 @@ func WordTypes(a []int, b []int64) {
 		}
 	}
 }
+
+func one() int { return 1 }
+
+func StatelessAssignment(i *int) {
+	var a [1]int
+	if i != nil && *i == 0 {
+		a[*i] = one()
+	}
+	_ = a
+}

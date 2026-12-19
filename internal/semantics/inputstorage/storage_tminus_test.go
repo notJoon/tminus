@@ -41,3 +41,23 @@ func VerifySliceAssignmentOrder() {
 	destination[0] = dropBytes()
 	tm.Assert(true)
 }
+
+// Only the suffix header survives package initialization.
+var suffix = make([]byte, 8)[4:]
+
+func VerifySuffixWindow(s []byte) {
+	if len(s) == 8 {
+		suffix[0] = 0
+		s[4] = 1
+		tm.Assert(suffix[0] == 0)
+	}
+}
+
+func VerifySuffixAlias(s []byte) {
+	tm.Expect("sat")
+	if len(s) == 4 {
+		suffix[0] = 0
+		s[0] = 1
+		tm.Assert(suffix[0] == 0)
+	}
+}

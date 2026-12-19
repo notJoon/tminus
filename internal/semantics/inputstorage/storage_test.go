@@ -7,10 +7,12 @@ func TestNativeStorage(t *testing.T) {
 	DistinctBacking([]ByteA{0}, []ByteB{0})
 	WordTypes([]int{0}, []int64{0})
 	VerifyGlobalWindowBound(make([]byte, 2))
+	VerifySuffixWindow(make([]byte, 8))
 	for _, tc := range []struct {
 		name string
 		run  func()
 	}{
+		{"suffix", func() { VerifySuffixAlias(suffix) }},
 		{"slice", func() { VerifyGlobalSlice(bytes) }},
 		{"array", func() { VerifyGlobalArray(exposed[:]) }},
 		{"pointer", func() { VerifyGlobalPointee(allocated) }},

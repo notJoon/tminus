@@ -42,6 +42,19 @@ fn only_normal_initialization_enters_the_harness() {
 }
 
 #[test]
+fn failed_initialization_does_not_discard_contract_validation() {
+    let mut wire = quotient_json();
+    wire["contract_targets"] = json!(["Unused"]);
+    wire["specs"][0]["contracts"] = json!({"0":[{"text":"true","symbols":[],"literals":[]}]});
+    wire["funcs"][0]["body"] = json!([{"kind":"trap","stmt":0,"trap":"no_panic","cond":{"kind":"const","type":1,"bool":true}}]);
+    let error = generate(&check(wire), 0).unwrap_err();
+    assert!(
+        error.to_string().contains("no predicate applied"),
+        "{error}"
+    );
+}
+
+#[test]
 fn assigning_a_slice_on_a_symbolic_branch_merges_the_length() {
     let mut wire = quotient_json();
     let types = wire["types"].as_array_mut().unwrap();

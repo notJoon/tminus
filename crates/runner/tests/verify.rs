@@ -2714,7 +2714,12 @@ fn symbolic_input_storage_agrees_with_go() {
             serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
         let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
         if mode == "scan" {
-            for name in ["ConsistentWindow", "DistinctBacking", "WordTypes"] {
+            for name in [
+                "ConsistentWindow",
+                "DistinctBacking",
+                "WordTypes",
+                "StatelessAssignment",
+            ] {
                 assert_eq!(row(name)["verdict"], "unsat", "{}", row(name));
             }
             for name in ["CheckExposed", "CheckBytes"] {
@@ -2737,6 +2742,8 @@ fn symbolic_input_storage_agrees_with_go() {
                 assert_eq!(row(name)["conditional"], false);
             }
             assert_eq!(row("VerifyGlobalWindowBound")["verdict"], "unsat");
+            assert_eq!(row("VerifySuffixWindow")["verdict"], "unsat");
+            assert_eq!(row("VerifySuffixAlias")["verdict"], "sat");
             assert!(
                 row("VerifySliceAssignmentOrder")["error"]["message"]
                     .as_str()
@@ -2745,4 +2752,40 @@ fn symbolic_input_storage_agrees_with_go() {
             );
         }
     }
+}
+
+#[test]
+fn scan_checks_same_module_import_initialization() {
+    let dir = TempDirGuard::temporary("dep-init");
+    fs::create_dir(dir.0.join("dep")).unwrap();
+    fs::write(
+        dir.0.join("go.mod"),
+        "module example.org/initorder\n\ngo 1.27\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("dep/dep.go"),
+        "package dep\nvar zero int\nvar _ = 1/zero",
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("root.go"),
+        "package root\nimport _ \"example.org/initorder/dep\"\nfunc Constant() int {return 1}",
+    )
+    .unwrap();
+    let report = dir.0.join("result.json");
+    let out = cli(&[
+        "scan",
+        dir.0.to_str().unwrap(),
+        "--json",
+        report.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(rows[0]["obligations"][0]["kind"], "div_zero", "{}", rows[0]);
 }
