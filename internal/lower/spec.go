@@ -257,7 +257,7 @@ func (sb *specBuilder) stepOperand(field, source, raw string, wantTy ir.TypeID) 
 	}
 	if raw == "nil" {
 		switch typesTbl.base(wantTy).(type) {
-		case ir.InterfaceType, ir.ExternalType:
+		case ir.InterfaceType, ir.ExternalType, ir.SliceType:
 			return ir.Const{Type: wantTy}, nil
 		}
 	}
@@ -351,7 +351,8 @@ func (sb *specBuilder) snapshot(label string) error {
 		field := fmt.Sprintf("decls[%d]", i)
 		name := label + "_" + d.Name
 		slot := sb.decls[d.Name]
-		if _, ptr := sb.l.types.pointerElem(slot.ty); label == "post" && !ptr && (sb.returns[d.Name] || !sb.PostSymbols[name]) {
+		referenced := sb.PostSymbols[name] || sb.PostSymbols[name+"_len"] || sb.PostSymbols[name+"_cap"]
+		if _, ptr := sb.l.types.pointerElem(slot.ty); label == "post" && !ptr && (sb.returns[d.Name] || !referenced) {
 			continue
 		}
 		val := sb.loadAt(sb.specOrigin(field), slot.ty, ir.Local{Local: slot.local})
@@ -406,6 +407,21 @@ func (sb *specBuilder) lowerConds(kind string, conds []*spec.Predicate, binds []
 
 func (sb *specBuilder) bindValue(role ir.BindRole, field, name string, ty ir.TypeID, v ir.Value) {
 	if _, aggregate := sb.l.types.base(ty).(ir.StructType); aggregate && !sb.Symbols[name] {
+		return
+	}
+	if _, isSlice := sb.l.types.base(ty).(ir.SliceType); isSlice {
+		sb.binds = append(sb.binds, ir.Bind{Role: role, Name: name, Val: v})
+		intTy := sb.l.types.int64Type()
+		if sb.Symbols[name+"_len"] {
+			ln := sb.allocValue(intTy)
+			sb.emit(ir.Eval{Origin: sb.specOrigin(field), Dst: ln, Op: ir.OpLen, Args: []ir.Operand{v}})
+			sb.binds = append(sb.binds, ir.Bind{Role: role, Name: name + "_len", Val: ir.Value{ID: ln}})
+		}
+		if sb.Symbols[name+"_cap"] {
+			cp := sb.allocValue(intTy)
+			sb.emit(ir.Eval{Origin: sb.specOrigin(field), Dst: cp, Op: ir.OpCap, Args: []ir.Operand{v}})
+			sb.binds = append(sb.binds, ir.Bind{Role: role, Name: name + "_cap", Val: ir.Value{ID: cp}})
+		}
 		return
 	}
 	elem, ok := sb.l.types.pointerElem(ty)

@@ -323,6 +323,16 @@ impl<'a> TermEncoder<'a> {
                 let v = v.to_owned();
                 format!("((as const {}) {v})", self.decls.sort_of(&term.ty)?)
             }
+            TermOp::DomainArray => {
+                let [raw] = self.fixed(&term.args)?;
+                let Ty::Array { elem, .. } = &term.ty else {
+                    return Err(EncodeError::InvalidVc(
+                        "DomainArray expects array type".into(),
+                    ));
+                };
+                let wrapped = wrap_for_type("(select a i)".to_owned(), elem)?;
+                format!("(let ((a {raw})) (lambda ((i Int)) {wrapped}))")
+            }
             TermOp::SliceView => {
                 let [backing, empty, offset, len, _] = self.fixed(&term.args)?;
                 format!(

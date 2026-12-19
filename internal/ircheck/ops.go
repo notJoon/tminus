@@ -166,7 +166,7 @@ func (fc *funcChecker) checkChoice(dst ir.TypeID, named bool) error {
 	switch base.(type) {
 	case ir.IntType, ir.StringType, ir.ArrayType, ir.StructType:
 		return nil
-	case ir.InterfaceType, ir.ExternalType:
+	case ir.InterfaceType, ir.ExternalType, ir.SliceType:
 		if !named {
 			return nil
 		}

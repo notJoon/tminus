@@ -155,6 +155,8 @@ pub enum TermOp {
     /// Converts from the child's type to this term's type.
     Convert,
     ConstArray,
+    /// Wraps each element of an integer array to its Go fixed-width domain.
+    DomainArray,
     /// Snapshot: backing, zero array, offset, length, non-nil.
     SliceView,
     /// Overlapping copy: source, destination, from, to, count.

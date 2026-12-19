@@ -13,7 +13,7 @@ use tminus_ir::{
 use crate::exec::Executor;
 use crate::slice::SliceHeader;
 use crate::state::{Frame, Val};
-use crate::term::FALSE;
+use crate::term::{FALSE, GO_INT};
 use crate::{VcError, scalar_ty, term_ty};
 
 /// Source/call attribution carried into symbolic value and deferred interface payload synthesis.
@@ -286,6 +286,44 @@ impl<'a> Executor<'a> {
                     }
                 }
                 Ok(Val::Ptr(ptr))
+            }
+            Type::Slice { elem }
+                if matches!(choice, Choice::Declaration | Choice::Payload)
+                    && ctx.call.is_none() =>
+            {
+                let elem_ty = term_ty(self.program, *elem)?;
+                let arr_ty = Ty::Array {
+                    index: Box::new(Ty::MathInt),
+                    elem: Box::new(elem_ty.clone()),
+                };
+                let raw = self.terms.fresh_var(arr_ty.clone());
+                let arr = match elem_ty {
+                    Ty::Int { .. } => self.terms.intern(TermOp::DomainArray, arr_ty, [raw]),
+                    Ty::Bool | Ty::Str => raw,
+                    _ => return unsupported!("non-scalar slice element"),
+                };
+                let obj_idx = self.storage.alloc(id, Val::Array(arr));
+                let non_nil = self.terms.fresh_var(Ty::Bool);
+                let raw_len = self.terms.fresh_var(GO_INT);
+                let raw_cap = self.terms.fresh_var(GO_INT);
+                self.assume_domain(raw_len, ctx.origin.clone())?;
+                self.assume_domain(raw_cap, ctx.origin.clone())?;
+                let zero = self.terms.int_lit(0.into(), GO_INT);
+                let nonneg = self.terms.le(zero, raw_len);
+                let len_le_cap = self.terms.le(raw_len, raw_cap);
+                let valid = self.terms.and(nonneg, len_le_cap);
+                self.assumptions.push(Assumption {
+                    term: valid,
+                    origin: ctx.origin.clone(),
+                });
+                let len = self.terms.ite(non_nil, raw_len, zero);
+                let cap = self.terms.ite(non_nil, raw_cap, zero);
+                Ok(Val::Slice(SliceHeader::new(
+                    &mut self.terms,
+                    vec![(obj_idx, non_nil)],
+                    len,
+                    cap,
+                )))
             }
             Type::Slice { .. } if matches!(choice, Choice::Component) && ctx.call.is_none() => {
                 self.zero_val(id)
