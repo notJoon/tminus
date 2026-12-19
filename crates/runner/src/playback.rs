@@ -34,14 +34,24 @@ pub struct Replay {
 }
 
 impl Replay {
+    pub fn skip_reason(kind: ObligationKind) -> Option<&'static str> {
+        match kind {
+            ObligationKind::LoopExhaustion => Some("verification loop bound exceeded"),
+            ObligationKind::Trap(kind) if !kind.panics() => {
+                Some("bits_carry violates a math/bits precondition; Go does not panic")
+            }
+            _ => None,
+        }
+    }
+
     pub fn prepare(
         program: &Program,
         spec: &Spec,
         ob: &Obligation,
         model: &BTreeMap<String, String>,
     ) -> Result<Self, String> {
-        if ob.kind == ObligationKind::LoopExhaustion {
-            return Err("verification loop bound exceeded".into());
+        if let Some(reason) = Self::skip_reason(ob.kind) {
+            return Err(reason.into());
         }
         let func = program.func(spec.harness).map_err(|e| e.to_string())?;
         let args = build_go_args(program, func, model)?;

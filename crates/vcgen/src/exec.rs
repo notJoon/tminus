@@ -366,18 +366,6 @@ impl<'a> Executor<'a> {
                 cond,
                 locals,
             } => {
-                for local in locals {
-                    let decl = func.local(*local)?;
-                    let val = self.read_place(frame, &Place::Local { local: *local })?;
-                    self.record_value(
-                        WitnessScope::Claim(self.obligations.len()),
-                        &decl.name,
-                        "",
-                        active,
-                        decl.ty,
-                        &val,
-                    )?;
-                }
                 let predicate = self.eval_bool(frame, cond, "Assert")?;
                 let guard = if self.spec.allow_panic {
                     let guard = self.terms.or(active, self.explicit_panic);
@@ -386,12 +374,26 @@ impl<'a> Executor<'a> {
                 } else {
                     active
                 };
-                self.obligations.push(Obligation {
+                let Some(index) = self.add_obligation(Obligation {
                     kind: ObligationKind::Postcondition,
                     guard,
                     predicate,
                     origin: frame.to_origin(origin),
-                });
+                }) else {
+                    return Ok(());
+                };
+                for local in locals {
+                    let decl = func.local(*local)?;
+                    let val = self.read_place(frame, &Place::Local { local: *local })?;
+                    self.record_value(
+                        WitnessScope::Claim(index),
+                        &decl.name,
+                        "",
+                        active,
+                        decl.ty,
+                        &val,
+                    )?;
+                }
                 Ok(())
             }
 
@@ -469,7 +471,7 @@ impl<'a> Executor<'a> {
                     frame.path = self.terms.and(live, c);
                     if iteration == fuel {
                         let predicate = self.terms.not(c);
-                        self.obligations.push(Obligation {
+                        self.add_obligation(Obligation {
                             kind: ObligationKind::LoopExhaustion,
                             guard: live,
                             predicate,
@@ -507,6 +509,15 @@ impl<'a> Executor<'a> {
         }
     }
 
+    fn add_obligation(&mut self, obligation: Obligation) -> Option<usize> {
+        if obligation.guard == FALSE {
+            return None;
+        }
+        let index = self.obligations.len();
+        self.obligations.push(obligation);
+        Some(index)
+    }
+
     pub(crate) fn trap(
         &mut self,
         frame: &mut Frame,
@@ -515,16 +526,18 @@ impl<'a> Executor<'a> {
         trap: TrapKind,
         condition: TermId,
     ) {
-        let panic = self.terms.and(active, condition);
-        frame.panicked = self.terms.or(frame.panicked, panic);
-        if trap == TrapKind::Panic {
-            self.explicit_panic = self.terms.or(self.explicit_panic, panic);
-            if self.spec.allow_panic {
-                return;
+        if trap.panics() {
+            let panic = self.terms.and(active, condition);
+            frame.panicked = self.terms.or(frame.panicked, panic);
+            if trap == TrapKind::Panic {
+                self.explicit_panic = self.terms.or(self.explicit_panic, panic);
+                if self.spec.allow_panic {
+                    return;
+                }
             }
         }
         let predicate = self.terms.not(condition);
-        self.obligations.push(Obligation {
+        self.add_obligation(Obligation {
             kind: ObligationKind::Trap(trap),
             guard: active,
             predicate,

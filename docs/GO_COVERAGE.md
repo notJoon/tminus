@@ -14,6 +14,7 @@ It loads same-module dependencies from source and requires modeled call targets
 throughout the reachable code. Both counts measure checked IR. Neither checks
 whether a particular harness can construct the inputs or prove a property.
 The rejection list and reason histogram describe the `lowered` count.
+See [Unsupported constructs](specification.md#unsupported-constructs) for current frontend diagnostics.
 
 Run from the repository root with the Go toolchain selected on PATH.
 
@@ -42,6 +43,7 @@ taking the address of a composite literal for 9, range statements for 5, string
 length for 4, string conversion and concatenation for 3 each, and slicing for 1.
 Slice length is the first implementation target because existing slice views
 already carry their length.
+Unsupported builtins now report `unsupported builtin <name>`, so their reason histogram keys differ from the historical `unsupported call target`.
 
 With slice length implemented, 16 of 70 bodies still lower. All 19 former
 `len` rejections now reach slice indexing. This identifies the next operation

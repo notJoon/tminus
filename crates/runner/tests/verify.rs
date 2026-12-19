@@ -33,7 +33,15 @@ fn only_reports_a_missing_spec_after_a_complete_search() {
             .contains("no spec matched")
     );
 
+    let dir = TempDirGuard::temporary("no-match");
+    let report = dir.0.join("report.json");
+    let markdown = dir.0.join("report.md");
+    fs::write(&report, "old report").unwrap();
     let no_match = Command::new(bin)
+        .arg("--json")
+        .arg(&report)
+        .arg("--out")
+        .arg(&markdown)
         .args(["--only", "X"])
         .arg(
             Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -41,12 +49,205 @@ fn only_reports_a_missing_spec_after_a_complete_search() {
         )
         .output()
         .unwrap();
-    assert_eq!(no_match.status.code(), Some(1));
+    assert_eq!(no_match.status.code(), Some(2));
+    assert_eq!(fs::read_to_string(report).unwrap(), "[]");
+    assert!(!no_match.stdout.is_empty());
+    assert_eq!(fs::read(markdown).unwrap(), no_match.stdout);
     assert!(
-        String::from_utf8(no_match.stdout)
+        String::from_utf8(no_match.stderr)
             .unwrap()
-            .contains("no spec matched X")
+            .contains("no spec matched X in ")
     );
+}
+
+fn cli(args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_tminus"))
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn usage_error(args: &[&str], message: &str) {
+    let out = cli(args);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr).trim_end(), message);
+}
+
+#[test]
+fn cli_scan_requires_a_package_directory() {
+    usage_error(
+        &["scan", "./..."],
+        "scan takes one package directory, not a pattern: ./... (use tminus test for patterns)",
+    );
+    for path in ["go.mod", "missing-package"] {
+        usage_error(
+            &["scan", path],
+            &format!("scan takes one package directory: {path}"),
+        );
+    }
+}
+
+#[test]
+fn cli_playback_requires_test() {
+    for args in [
+        vec!["scan", "testdata/safety", "--playback"],
+        vec!["testdata/safety", "--playback"],
+    ] {
+        usage_error(
+            &args,
+            "--playback replays Go harness counterexamples and is only supported by tminus test",
+        );
+    }
+}
+
+#[test]
+fn cli_only_requires_a_value() {
+    let out = cli(&["scan", "testdata/safety", "--only", ""]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--only"));
+}
+
+#[test]
+fn cli_scan_suggests_qualified_method() {
+    let out = cli(&["scan", "testdata/safety", "--only", "Read"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim_end(),
+        "no spec matched Read in testdata/safety (did you mean Cell.Read?)"
+    );
+}
+
+#[test]
+fn cli_harness_suggests_case_match() {
+    let dir = TempDirGuard::temporary("harness-case");
+    fs::write(dir.0.join("example.go"), "package example\n").unwrap();
+    fs::write(dir.0.join("go.mod"), "module example\n").unwrap();
+    fs::write(
+        dir.0.join("example_tminus_test.go"),
+        "package example\nfunc VerifyFoo() {}\n",
+    )
+    .unwrap();
+    let out = cli(&["test", dir.0.to_str().unwrap(), "--only", "verifyfoo"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).ends_with("(did you mean VerifyFoo?)\n"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn cli_scan_limits_and_sorts_method_suggestions() {
+    let guard = TempDirGuard::temporary("methods");
+    let dir = &guard.0;
+    fs::write(dir.join("go.mod"), "module example\n").unwrap();
+    let mut source = String::from("package example\n");
+    for name in ["F", "B", "E", "A", "D", "C"] {
+        source.push_str(&format!(
+            "type {name} struct{{}}\nfunc ({name}) Read() {{}}\n"
+        ));
+    }
+    fs::write(dir.join("methods.go"), source).unwrap();
+    let out = cli(&["scan", dir.to_str().unwrap(), "--only", "Read"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .ends_with("(did you mean A.Read, B.Read, C.Read, D.Read, E.Read?)\n")
+    );
+}
+
+#[test]
+fn cli_empty_selection_and_cache_directory() {
+    let guard = TempDirGuard::temporary("discovery");
+    let dir = &guard.0;
+    let cache = dir.join("cache");
+    fs::create_dir_all(&cache).unwrap();
+    let pattern = dir.join("...");
+    let args = ["test", pattern.to_str().unwrap()];
+    let message = format!(
+        "no input specs found in {} (looked for *.spec.json files and VerifyXxx functions in *_tminus_test.go files)",
+        pattern.display()
+    );
+    usage_error(
+        &[dir.to_str().unwrap()],
+        &format!(
+            "no input specs found in {} (looked for *.spec.json files; use tminus test to also run Go harnesses)",
+            dir.display()
+        ),
+    );
+    let empty = cli(&args);
+    fs::write(
+        cache.join("CACHEDIR.TAG"),
+        "Signature: 8a477f597d28d172789f06886806bc55",
+    )
+    .unwrap();
+    fs::write(cache.join("broken.spec.json"), "{").unwrap();
+    let cached = cli(&args);
+    for out in [empty, cached] {
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr).trim_end(), message);
+        assert!(out.stdout.is_empty());
+    }
+}
+
+#[test]
+fn cli_recognizes_an_untagged_cargo_target_by_its_metadata() {
+    let guard = TempDirGuard::temporary("cargo-cache");
+    let dir = &guard.0;
+    let target = dir.join("target");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("broken.spec.json"), "{").unwrap();
+    let pattern = dir.join("...");
+    let args = ["test", pattern.to_str().unwrap()];
+    let ordinary = cli(&args);
+    fs::write(target.join(".rustc_info.json"), "{}").unwrap();
+    let cargo = cli(&args);
+    let explicit = cli(&["test", target.to_str().unwrap()]);
+    for out in [ordinary, explicit] {
+        assert!(String::from_utf8_lossy(&out.stdout).contains("broken.spec.json"));
+    }
+    assert_eq!(cargo.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&cargo.stderr).contains("no input specs found"));
+}
+
+#[test]
+fn cli_report_write_failure_is_an_output_error() {
+    for flag in ["--out", "--json"] {
+        let out = cli(&["testdata/exchange/exchange.program.golden.json", flag, "."]);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("write .:"));
+    }
+}
+
+#[test]
+fn cli_baseline_identifies_invalid_report() {
+    let path = "testdata/exchange/exchange.program.golden.json";
+    let out = cli(&[path, "--baseline", path]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains(&format!(
+        "read baseline {path}: invalid JSON report: invalid type: map"
+    )));
+}
+
+#[test]
+fn cli_version_names_the_binary() {
+    let out = cli(&["--version"]);
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        concat!("tminus ", env!("CARGO_PKG_VERSION"), "\n")
+    );
+}
+
+#[test]
+fn cli_scan_help_describes_the_package_and_ids() {
+    let out = cli(&["scan", "--help"]);
+    assert!(out.status.success());
+    let help = String::from_utf8_lossy(&out.stdout);
+    for text in ["Go package directory to scan", "Function", "Type.Method"] {
+        assert!(help.contains(text), "{help}");
+    }
 }
 
 #[test]
@@ -155,7 +356,7 @@ fn tminus_cli_outputs_and_rejections() {
     assert_eq!(rows[0]["verdict"], "error");
     assert_eq!(failed.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&failed.stdout).contains("| Undetermined | sat | error | fail |")
+        String::from_utf8_lossy(&failed.stdout).contains("| Undetermined | sat | error | error |")
     );
     // `expect: "error"` covers build failures only, so a witness failure still fails.
     let lowered = fs::read_to_string(&scratch).unwrap();
@@ -168,7 +369,7 @@ fn tminus_cli_outputs_and_rejections() {
     assert_eq!(still_failed.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&still_failed.stdout)
-            .contains("| Undetermined | error | error | fail |")
+            .contains("| Undetermined | error | error | error |")
     );
 
     // Fail with exit code 1 on verdict mismatch.
@@ -191,7 +392,7 @@ fn tminus_cli_outputs_and_rejections() {
         .unwrap();
     let text = String::from_utf8_lossy(&mixed.stdout);
     assert_eq!(mixed.status.code(), Some(1));
-    assert!(text.contains(&format!("| {} | | error | fail | |", scratch.display())));
+    assert!(text.contains(&format!("| {} | | error | error | |", scratch.display())));
     assert!(text.contains("| Exchange_correct | unsat | unsat | pass |"));
     assert!(!text.contains("Exchange_incorrect"));
     assert!(text.ends_with("1 pass, 0 fail, 0 timeout, 1 error\n"));
@@ -893,7 +1094,7 @@ fn go_harness_verdicts_and_witnesses() {
         "| VerifyQuotient | unsat | unsat | pass |",
         "| VerifyWrongQuotient | sat | sat | pass |",
         "| VerifyDivisor | sat | sat | pass |",
-        "failed postcondition at testdata/quotient/quotient_tminus_test.go:15:15\n\n    input d = 3\n    r = 4",
+        "failed assertion at testdata/quotient/quotient_tminus_test.go:15:15\n\n    input d = 3\n    r = 4",
         "failed div_zero at testdata/quotient/quotient.go:6:9\n\n    input d = 0",
     ] {
         assert!(report.contains(expected), "{report}");
@@ -924,7 +1125,7 @@ fn go_harness_verdicts_and_witnesses() {
     let report = String::from_utf8(diagnostics.stdout).unwrap();
     for expected in [
         "| VerifyContradiction | unsat | vacuous | fail |",
-        "| VerifyUnsupported | | error | fail |",
+        "| VerifyUnsupported | | error | error |",
         "Go harness requires a modeled body for strconv.Itoa",
     ] {
         assert!(report.contains(expected), "{report}");
@@ -941,7 +1142,7 @@ fn go_harness_verdicts_and_witnesses() {
         report.contains("| VerifySetFieldWrong | sat | sat | pass |"),
         "{report}"
     );
-    assert!(report.contains("failed postcondition"), "{report}");
+    assert!(report.contains("failed assertion"), "{report}");
     assert!(
         !run(&["testdata/structs", "--only", "Missing"])
             .status
@@ -1019,7 +1220,7 @@ fn ir_drift_compares_the_reachable_program_across_reports() {
     let (changed, md) = run(true);
     assert_ne!(&changed["ir_hash"], hash);
     assert_eq!(&changed["ir_drift"]["previous_hash"], hash);
-    assert!(md.contains("verdict unchanged, covered code changed"));
+    assert!(md.contains("covered code changed, verdict unchanged"));
 
     let mut legacy = original;
     legacy.as_object_mut().unwrap().remove("ir_hash");
@@ -1049,7 +1250,7 @@ fn safety_scan_reports_each_reachable_failure_and_keeps_unsupported_rows() {
     assert!(md.contains("| result | obligations | ms |"), "{md}");
     assert!(md.contains("| Ignore | unsat | unsat | pass | 0 |"), "{md}");
     assert!(md.contains("| Branch | unsat | sat | fail | 2 |"), "{md}");
-    assert!(md.contains("| Unsupported | | error | fail | - |"), "{md}");
+    assert!(md.contains("| Unsupported | | error | error | - |"), "{md}");
     assert!(!rows.iter().any(|r| r["id"] == "hidden.Ignore"));
     assert_eq!(row("Unnamed")["verdict"], "unsat");
     let model = &row("Divide")["obligations"][0]["model"];
@@ -1086,7 +1287,7 @@ fn safety_scan_reports_each_reachable_failure_and_keeps_unsupported_rows() {
         row("Overlap")["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("same scalar element type")
+            .contains("symbolic pointer inputs c and p must point to the same scalar type")
     );
     assert!(run(&["--only", "WithPremise"]).status.success());
     assert!(!run(&["--only", "Missing"]).status.success());
@@ -1218,6 +1419,115 @@ func VerifyBreak() {
             .map(|ob| ob["kind"].as_str().unwrap())
             .collect();
         assert_eq!(failed, expected, "{id}");
+    }
+}
+
+struct TempDirGuard(std::path::PathBuf);
+
+impl TempDirGuard {
+    fn temporary(name: &str) -> Self {
+        Self::create(std::env::temp_dir().join(format!("tminus-{name}-{}", std::process::id())))
+    }
+
+    fn create(path: std::path::PathBuf) -> Self {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn invalid_bits_carry_results_are_arbitrary_within_bounds() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = TempDirGuard::create(root.join(format!("target/bits-range-{}", std::process::id())));
+    let max = u64::MAX;
+    let specs: Vec<_> = [("Add", max), ("Sub", 0)].into_iter().map(|(call, x)| {
+        serde_json::json!({
+            "decls": [{"name":"x","type":"uint64"},{"name":"y","type":"uint64"},{"name":"c","type":"uint64"}],
+            "steps": [{"call":call,"args":["x","y","c"],"returns":["word","flag"]}],
+            "cases": [
+                {"id":format!("{call}Range"),"check_safety":false,"preconditions":["(= pre_c 2)"],
+                 "postconditions":[format!("(and (<= 0 post_word {max}) (<= 0 post_flag 1))")],"expect":"unsat"},
+                {"id":format!("{call}Choice"),"check_safety":false,
+                 "preconditions":[format!("(= pre_x {x})"),format!("(= pre_y {max})"),"(= pre_c 2)"],
+                 "postconditions":["(not (and (= post_word 42) (= post_flag 0)))"],"expect":"sat"}
+            ]
+        })
+    }).collect();
+    let path = dir.0.join("range.spec.json");
+    fs::write(&path, serde_json::json!({
+        "package_dir":root.join("internal/semantics/callsbits"),"files":["calls.go"],"specs":specs
+    }).to_string()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tminus"))
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn invalid_bits_carry_playback_prefers_replayable_failures() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let guard =
+        TempDirGuard::create(root.join(format!("target/bits-carry-{}", std::process::id())));
+    let dir = &guard.0;
+    fs::write(dir.join("carry.go"), "package carry\n").unwrap();
+    fs::write(
+        dir.join("carry_tminus_test.go"),
+        r#"package carry
+import (
+    "math/bits"
+    "github.com/notJoon/tminus/tm"
+)
+func VerifyCarry(c uint64) {
+    tm.Expect("sat")
+    tm.Assume(c == 2)
+    bits.Add64(0, 0, c)
+    tm.Assert(true)
+}
+func VerifyCarryDiv(c, d uint64) {
+    tm.Expect("sat")
+    tm.Assume(c == 2 && d == 0)
+    bits.Add64(0, 0, c)
+    tm.Assert(1/d == 0)
+}
+func VerifyCarryAssert(c uint64) {
+    tm.Expect("sat")
+    tm.Assume(c == 2)
+    bits.Add64(0, 0, c)
+    tm.Assert(false)
+}
+"#,
+    )
+    .unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_tminus"))
+        .current_dir(&root)
+        .arg("test")
+        .arg(dir.strip_prefix(&root).unwrap())
+        .arg("--playback")
+        .output()
+        .unwrap();
+    let report = String::from_utf8(run.stdout).unwrap();
+    assert!(run.status.success(), "{report}");
+    for expected in [
+        "failed bits_carry at ",
+        "failed assertion at ",
+        "failed div_zero at ",
+        "playback (reproduced): VerifyCarryDiv(2, 0) -> runtime error: integer divide by zero",
+        "playback (reproduced): VerifyCarryAssert(2)",
+        "playback (skipped): bits_carry violates a math/bits precondition; Go does not panic",
+    ] {
+        assert!(report.contains(expected), "missing {expected}\n{report}");
     }
 }
 
@@ -1528,6 +1838,20 @@ fn timeout_stops_vc_generation_and_continues_with_the_next_spec() {
     assert!(start.elapsed().as_secs() < 10);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(rows[0]["verdict"], "timeout", "{rows:?}");
+    let md = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        md.contains("| Quotient_d3_is_4 | unsat | timeout | timeout |"),
+        "{md}"
+    );
+    assert!(
+        md.contains("covered code changed, verdict unsat → timeout"),
+        "{md}"
+    );
+    assert_eq!(rows[0]["error"]["message"], "timed out");
+    assert!(
+        md.contains("verify: timed out within the --timeout 1s per-spec budget, which also covers discovery and lowering"),
+        "{md}"
+    );
     let hash = rows[0]["ir_hash"].as_str().unwrap();
     assert_eq!(hash.len(), 64);
     assert_ne!(hash, previous_hash);
@@ -1594,4 +1918,149 @@ fn zero_size_pointer_identity() {
         .unwrap();
     eq["args"][1] = eq["args"][0].clone();
     rejected(&wire);
+}
+
+#[test]
+fn markdown_keeps_parameter_order() {
+    let out = cli(&[
+        "test",
+        "./internal/lower",
+        "--only",
+        "VerifyBitsDiv64OverflowSat",
+    ]);
+    let md = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        md.contains("input hi = 1\n    input lo = 0\n    input div = 1"),
+        "{md}"
+    );
+}
+
+#[test]
+fn markdown_counts_unique_scan_sites() {
+    let out = cli(&[
+        "scan",
+        "./internal/semantics/callsbits",
+        "--only",
+        "LoopGuard",
+    ]);
+    let md = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        md.contains("| LoopGuard | unsat | sat | fail | 2 |"),
+        "{md}"
+    );
+}
+
+#[test]
+fn markdown_and_json_name_opaque_errors() {
+    let dir = TempDirGuard::temporary("opaque-model");
+    let path = dir.0.join("report.json");
+    let out = cli(&[
+        "test",
+        "./internal/spec",
+        "--only",
+        "VerifyCasesPresentDuplicateSat",
+        "--json",
+        path.to_str().unwrap(),
+    ]);
+    let rows: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert!(
+        rows[0]["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["model"]["err"] == "$opaqueError(…)")
+    );
+    let md = String::from_utf8(out.stdout).unwrap();
+    assert!(md.contains("err = $opaqueError(…)"), "{md}");
+}
+
+#[test]
+fn diagnostics_lower_stage() {
+    let run = cli(&[
+        "scan",
+        "./internal/semantics/controlflow",
+        "--only",
+        "Write",
+    ]);
+    let md = String::from_utf8(run.stdout).unwrap();
+    assert!(md.contains("lower: "), "{md}");
+}
+
+#[test]
+fn diagnostics_scan_function_context() {
+    let run = cli(&[
+        "scan",
+        "./internal/semantics/controlflow",
+        "--only",
+        "Write",
+    ]);
+    let md = String::from_utf8(run.stdout).unwrap();
+    assert!(
+        md.contains("func Write: internal/semantics/controlflow/controlflow.go:"),
+        "{md}"
+    );
+}
+
+#[test]
+fn diagnostics_pointer_reason() {
+    let run = cli(&[
+        "scan",
+        "./internal/semantics/controlflow",
+        "--only",
+        "Write",
+    ]);
+    let md = String::from_utf8(run.stdout).unwrap();
+    assert!(
+        md.contains("symbolic pointer inputs a and b point to ")
+            && md.contains("controlflow.Cell, which is not a scalar type"),
+        "{md}"
+    );
+}
+
+#[test]
+fn diagnostics_field_reason() {
+    let run = cli(&["scan", "./testdata/boundaries", "--only", "Record.Read"]);
+    let md = String::from_utf8(run.stdout).unwrap();
+    assert!(
+        md.contains("Scanned 1 of 15 exported functions;")
+            && md.contains("field Other has unsupported type")
+            && md.contains("write a VerifyXxx Go harness"),
+        "{md}"
+    );
+}
+
+#[test]
+fn diagnostics_predicate_source() {
+    let dir = TempDirGuard::temporary("predicate-source");
+    let ir = QUOTIENT_GOLDEN.replace("(= post_r 4)", "(missing_fn post_r)");
+    let path = dir.0.join("program.json");
+    fs::write(&path, ir).unwrap();
+    let run = cli(&["--only", "Quotient_d3_is_4", path.to_str().unwrap()]);
+    let md = String::from_utf8(run.stdout).unwrap();
+    assert!(
+        md.contains("postconditions[0]: (missing_fn post_r):") && md.contains("unknown constant"),
+        "{md}"
+    );
+}
+
+#[test]
+fn diagnostics_empty_scan() {
+    let run = cli(&["scan", "testdata/quotient/testdata/diagnostics"]);
+    let md = String::from_utf8(run.stdout).unwrap();
+    assert!(md.contains("lower: no exported functions"), "{md}");
+    assert!(
+        md.contains("No function could be checked. Scanned 0 exported functions"),
+        "{md}"
+    );
+}
+
+#[test]
+fn diagnostics_scan_list_failure() {
+    let dir = TempDirGuard::temporary("invalid-scan-package");
+    let run = cli(&["scan", dir.0.to_str().unwrap()]);
+    let md = String::from_utf8(run.stdout).unwrap();
+    assert!(
+        md.contains("No function could be checked. Exported functions and methods are scanned;"),
+        "{md}"
+    );
 }

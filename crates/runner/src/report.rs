@@ -7,7 +7,7 @@ pub fn indexed<T: DeserializeOwned>(
 ) -> Result<BTreeMap<String, T>, Box<dyn std::error::Error>> {
     let rows: Vec<T> =
         serde_json::from_slice(&fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+            .map_err(|e| format!("{}: invalid JSON report: {e}", path.display()))?;
     let mut map = BTreeMap::new();
     for row in rows {
         let key = id(&row).to_owned();
@@ -40,6 +40,8 @@ pub struct SpecResult {
     pub verdict: String,
     pub elapsed_ms: u128,
     pub check_safety: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_order: Vec<String>,
     pub obligations: Vec<ReportedObligation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playback: Option<PlaybackResult>,
@@ -70,7 +72,7 @@ pub struct ReportedObligation {
     pub predicate: Option<String>,
     pub included: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<std::collections::BTreeMap<String, String>>,
+    pub model: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Serialize, Deserialize)]

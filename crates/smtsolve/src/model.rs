@@ -50,6 +50,39 @@ fn format_scalar(raw: String) -> String {
         .unwrap_or(raw)
 }
 
+// Bound nested names even for recursive types in hand-written IR.
+fn short_type(program: &Program, id: TypeId, depth: usize) -> String {
+    if let Some(label) = program.type_labels.get(&id) {
+        return label.clone();
+    }
+    let child = |id| {
+        if depth == 0 {
+            "…".into()
+        } else {
+            short_type(program, id, depth - 1)
+        }
+    };
+    match program.types.get(id.index()) {
+        Some(Type::Named { name, .. } | Type::External { name }) => name.clone(),
+        Some(Type::Pointer { elem, .. }) => format!("*{}", child(*elem)),
+        Some(Type::Array { len, elem }) => format!("[{len}]{}", child(*elem)),
+        Some(Type::Slice { elem }) => format!("[]{}", child(*elem)),
+        Some(Type::Map { key, elem }) => format!("map[{}]{}", child(*key), child(*elem)),
+        Some(Type::Struct { fields }) => {
+            let mut names: Vec<_> = fields.iter().take(3).map(|f| f.name.as_str()).collect();
+            if fields.len() > names.len() {
+                names.push("…");
+            }
+            format!("struct{{{}}}", names.join(", "))
+        }
+        Some(Type::Int { bits, signed }) => format!("{}int{bits}", if *signed { "" } else { "u" }),
+        Some(Type::Interface { .. }) => "interface{…}".into(),
+        Some(Type::Bool) => "bool".into(),
+        Some(Type::String) => "string".into(),
+        None => "…".into(),
+    }
+}
+
 fn format_interface(
     program: &Program,
     ast: &Dynamic,
@@ -68,8 +101,8 @@ fn format_interface(
             implementors.get(i).copied()
         }
     });
-    match concrete.and_then(|id| program.type_labels.get(&id)) {
-        Some(name) => format!("{name}(…)"),
+    match concrete.filter(|id| id.index() < program.types.len()) {
+        Some(id) => format!("{}(…)", short_type(program, id, 4)),
         None => format!("<dynamic type {ast}>"),
     }
 }
@@ -375,5 +408,52 @@ fn join_interface_payloads(values: &mut BTreeMap<String, String>, witnesses: &[W
             }
             values.insert(key, rendered);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tminus_ir::ir::Field;
+
+    #[test]
+    fn names_unlabelled_interface_implementors() {
+        let mut program = tminus_ir::parse_program(include_bytes!(
+            "../../../testdata/quotient/quotient.program.golden.json"
+        ))
+        .unwrap()
+        .into_inner();
+        program.type_labels.clear();
+        program.types = vec![
+            Type::External {
+                name: "pkg.Handle".into(),
+            },
+            Type::Struct {
+                fields: ["A", "B", "C", "D"]
+                    .map(|name| Field {
+                        name: name.into(),
+                        ty: TypeId(0),
+                    })
+                    .into(),
+            },
+            Type::Pointer {
+                elem: TypeId(1),
+                zero_size: false,
+            },
+        ];
+        let implementors = [TypeId(2), TypeId(0)];
+        let render = |tag, program_tag| {
+            format_interface(
+                &program,
+                &Int::from_u64(tag).into(),
+                &implementors,
+                program_tag,
+            )
+        };
+        assert_eq!(render(1, false), "*struct{A, B, C, …}(…)");
+        assert_eq!(render(1, true), "pkg.Handle(…)");
+        assert_eq!(render(0, true), "nil");
+        assert_eq!(render(3, false), "<dynamic type 3>");
+        assert_eq!(render(4, true), "<dynamic type 4>");
     }
 }

@@ -34,6 +34,29 @@ pub fn encode(vc: &VerificationConditions, config: EncoderConfig) -> Result<SmtQ
     TermEncoder::new(vc).encode_query(config)
 }
 
+/// Standalone assertions sharing the declarations of a failed query.
+pub struct PredicateChecks {
+    pub declarations: String,
+    pub predicates: Vec<(RawId, String)>,
+}
+
+/// Rebuilds the declarations with fresh constants in place of raw expressions,
+/// so one invalid predicate cannot contaminate another predicate's bindings.
+pub fn predicate_checks(
+    vc: &VerificationConditions,
+    config: EncoderConfig,
+) -> Result<PredicateChecks, EncodeError> {
+    let mut encoder = TermEncoder::new(vc);
+    encoder.predicate_checks = Some(Vec::new());
+    encoder.encode_assumptions()?;
+    let obligations = encoder.encode_obligations(config)?;
+    encoder.build_witnesses(&obligations)?;
+    Ok(PredicateChecks {
+        declarations: encoder.decls.render_body(vc, &encoder.cache.memo, &[], &[]),
+        predicates: encoder.predicate_checks.unwrap(),
+    })
+}
+
 /// Harness-wide `define-fun` binding shared across `Raw` predicates.
 #[derive(Clone, Copy)]
 pub(crate) struct RawBinding {
@@ -88,6 +111,7 @@ pub(crate) struct TermEncoder<'a> {
     pub(crate) decls: SmtDecls,
     pub(crate) cache: TermCache,
     pub(crate) bv: BvCache,
+    predicate_checks: Option<Vec<(RawId, String)>>,
     pub raw_bindings: BTreeMap<String, RawBinding>,
 }
 
@@ -103,6 +127,7 @@ impl<'a> TermEncoder<'a> {
             decls: SmtDecls::new(byte_sequences),
             cache: TermCache::from_vc(vc),
             bv: BvCache::default(),
+            predicate_checks: None,
             raw_bindings: BTreeMap::new(),
         }
     }
@@ -321,7 +346,17 @@ impl<'a> TermEncoder<'a> {
             }
             TermOp::StringLen => self.encode_application(STRING_LEN, id, term)?,
             TermOp::Apply(name) => self.encode_application(name, id, term)?,
-            TermOp::Raw(raw_id) => self.encode_raw(*raw_id, &term.args)?,
+            TermOp::Raw(raw_id) => {
+                let expr = self.encode_raw(*raw_id, &term.args)?;
+                if let Some(checks) = &mut self.predicate_checks {
+                    let name = self.names.fresh(format!("$term_{}", id.0));
+                    self.decls.declare_const(&name, &term.ty)?;
+                    checks.push((*raw_id, format!("(assert (= {name} {expr}))")));
+                    name
+                } else {
+                    expr
+                }
+            }
         };
 
         if term.args.is_empty() || matches!(term.op, TermOp::Raw(_)) || !self.cache.is_shared(id) {

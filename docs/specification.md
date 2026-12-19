@@ -256,7 +256,7 @@ The row passes when its verdict matches `expect`. Accepted expectations are `uns
 
 ### Counterexample reports
 
-Each failing check includes its source or Case location and relevant values. Arrays and slices show up to 32 elements, followed by `...` when truncated. Nil slices show `nil` and empty non-nil slices show `[]`. Non-nil pointers show object IDs, preserving visible aliases. Strings outside the known literals receive distinct representatives of the modeled byte length where possible. Native playback skips symbolic inputs without faithful representatives, including generated strings longer than 4,096 bytes. An interface with an unobserved payload shows its dynamic type followed by `(…)`. The CLI option `--raw-model` exposes solver values. Failed witness extraction produces `error`.
+Each failing check includes its source or Case location and relevant values. Arrays and slices show up to 32 elements, followed by `...` when truncated. Nil slices show `nil` and empty non-nil slices show `[]`. Non-nil pointers show object IDs, preserving visible aliases. Strings outside the known literals receive distinct representatives of the modeled byte length where possible. Native playback skips symbolic inputs without faithful representatives, including generated strings longer than 4,096 bytes. The JSON row’s `input_order` lists input names in parameter order. Markdown lists inputs in parameter order and omits local values that match their same-named inputs. Go `tm.Assert` failures show `failed assertion at` followed by the source location. An interface with an unobserved payload shows its dynamic type followed by `(…)`, using a short name from the IR type when no label is available. The CLI option `--raw-model` exposes solver values. Failed witness extraction produces `error`.
 
 ## Limitations
 
@@ -265,6 +265,14 @@ Each failing check includes its source or Case location and relevant values. Arr
 Selected mutable package variables and execution of selected package `init` functions are unsupported; unexported package-level map literals with constant keys that are never reassigned or mutated are folded as read-only lookup tables, and concrete calls to generic functions with source bodies are specialized per instantiation. By default, selection follows relevant init functions for referenced globals. With `skip_init: true`, selection skips those init dependencies. A referenced non-table package variable causes lowering to fail. The mere presence of unrelated globals or init functions in a package does not reject every Case.
 
 String ordering, indexing, slicing, and iteration are unsupported. The frontend rejects opaque panic formatting for aggregates, interfaces, and arguments that may invoke user methods. It rejects evaluation orders it cannot preserve across calls, receivers, and assignments with interfering reads and writes.
+
+### Unsupported constructs
+
+- Unsupported builtins that reach call lowering report `unsupported builtin <name>` (for example, `append` or `unsafe.Add`). Deferred builtin calls report `unsupported deferred builtin <name>`, as in `defer panic(x)`.
+- Other maps report `unsupported Go type map[...]` (unnamed), `unsupported named type <Name>` (local named) or `package variable <name> is not supported yet`. Named map types from other packages are opaque.
+- Slice and array elements must have an underlying integer, boolean or string type. Other elements, including structs, interfaces, pointers, nested slices, maps and functions, report `unsupported slice element type` or `unsupported array element type`. Named slice types from other packages with unsupported elements are represented as opaque values. [Issue #8](https://github.com/notJoon/tminus/issues/8)
+- Returning an unnamed function type such as `func()` reports `unsupported Go type func(`. Indirect calls report `unsupported call target` or, for a named function type, `call through <type> is unsupported`. Call the function directly when its target is known.
+- If a Go harness reports `Go harness requires a modeled body for <target>`, keep that call outside the code reachable from the harness. JSON spec cases can abstract it as described in [Call boundaries](#call-boundaries).
 
 ## Package loading
 

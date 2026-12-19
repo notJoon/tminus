@@ -4,7 +4,7 @@ use crate::output::error_row;
 use crate::playback::{Replay, run_playback};
 use runner::report::{BuildError, ReportedAssumption, ReportedObligation, SpecResult};
 use smtenc::{EncoderConfig, encode};
-use smtsolve::{SolverOutcome, Verdict, run_safety_scan, run_with_model};
+use smtsolve::{SolverOutcome, Verdict, run_for_spec};
 use std::env;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -215,7 +215,7 @@ impl VerificationMode<'_> {
                 cmd.arg("--scan");
             }
             if opts.plan_playback {
-                cmd.arg("--playback");
+                cmd.arg("--plan-playback");
             }
             if opts.raw_model {
                 cmd.arg("--raw-model");
@@ -315,6 +315,12 @@ fn verify(
             opts.plan_playback && result.verdict == Verdict::Sat && result.witness_error.is_none()
         })
         .map(|result| plan_playback(program, spec, &vc, result));
+    let input_order = vc
+        .model_values
+        .iter()
+        .filter(|v| v.scope == tminus_ir::WitnessScope::Input)
+        .map(|v| v.name.clone())
+        .collect();
     let obligations = report_obligations(program, &vc, outcome);
     let assumptions = report_assumptions(program, vc.call_assumptions);
     (
@@ -322,6 +328,7 @@ fn verify(
             verdict,
             error,
             obligations,
+            input_order,
             conditional: !assumptions.is_empty(),
             assumptions,
             elapsed_ms: start.elapsed().as_millis(),
@@ -362,10 +369,14 @@ fn solve(
         },
     )?;
     let remaining = timeout.saturating_sub(start.elapsed());
-    Ok(match query_kind {
-        QueryKind::Scan => run_safety_scan(&query, spec.expect, remaining, names),
-        QueryKind::Check => run_with_model(&query, spec.expect, remaining, names),
-    })
+    Ok(run_for_spec(
+        &query,
+        spec.expect,
+        remaining,
+        names,
+        Some(vc),
+        query_kind == QueryKind::Scan,
+    ))
 }
 
 fn plan_playback(
@@ -379,7 +390,13 @@ fn plan_playback(
     }
     let (id, model) = result
         .models
-        .first_key_value()
+        .iter()
+        .find(|(id, _)| {
+            vc.obligations
+                .get(id.0 as usize)
+                .is_some_and(|ob| Replay::skip_reason(ob.kind).is_none())
+        })
+        .or_else(|| result.models.first_key_value())
         .ok_or("no counterexample model available")?;
     let ob = vc
         .obligations

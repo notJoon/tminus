@@ -163,8 +163,8 @@ func (tt *typeTable) typeID(t types.Type) (ir.TypeID, error) {
 		tt.structs[t] = id
 		return id, nil
 	case *types.Array:
-		if _, ok := t.Elem().Underlying().(*types.Basic); !ok {
-			return 0, fmt.Errorf("unsupported array element type %s", t.Elem())
+		if !frontend.IsScalar(t.Elem()) {
+			return 0, unsupportedElem("array", t.Elem())
 		}
 		elem, err := tt.lower(t.Elem())
 		if err != nil {
@@ -172,8 +172,8 @@ func (tt *typeTable) typeID(t types.Type) (ir.TypeID, error) {
 		}
 		return tt.intern(ir.ArrayType{Len: t.Len(), Elem: elem}), nil
 	case *types.Slice:
-		if _, ok := t.Elem().Underlying().(*types.Basic); !ok {
-			return 0, fmt.Errorf("unsupported slice element type %s", t.Elem())
+		if !frontend.IsScalar(t.Elem()) {
+			return 0, unsupportedElem("slice", t.Elem())
 		}
 		elem, err := tt.lower(t.Elem())
 		if err != nil {
@@ -210,6 +210,10 @@ func (tt *typeTable) typeID(t types.Type) (ir.TypeID, error) {
 		}
 	}
 	return 0, fmt.Errorf("unsupported Go type %s", t)
+}
+
+func unsupportedElem(kind string, elem types.Type) error {
+	return fmt.Errorf("unsupported %s element type %s: only integer, boolean and string elements are modeled", kind, elem)
 }
 
 // namedBase decides which named types may fall back to an opaque representation.

@@ -535,6 +535,13 @@ trap_kinds! {
     Panic => "no_panic",
 }
 
+impl TrapKind {
+    /// Whether violating this check panics in Go.
+    pub fn panics(self) -> bool {
+        !matches!(self, Self::BitsCarry)
+    }
+}
+
 /// Target metadata for [`Stmt::Call`].
 #[derive(Debug, Deserialize)]
 pub struct Callee {

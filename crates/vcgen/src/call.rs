@@ -381,7 +381,7 @@ impl<'a> Executor<'a> {
         Ok(())
     }
 
-    /// Encodes `math/bits` 32/64-bit intrinsics and their safety traps over `MathInt`.
+    /// Encodes `math/bits` 32/64-bit intrinsics and their safety checks over `MathInt`.
     fn bits(
         &mut self,
         name: &str,
@@ -418,8 +418,13 @@ impl<'a> Executor<'a> {
                         self.terms.intern(TermOp::Add, Ty::MathInt, [raw, modulus]),
                     )
                 };
+                let unknown_word = self.terms.fresh_var(word.clone());
+                self.assume_domain(unknown_word, frame.to_origin(origin))?;
+                let unknown_flag = self.terms.fresh_var(Ty::Bool);
+                let sum = self.terms.intern(TermOp::Ite, word, [flag, fixed, raw]);
+                let flag = self.terms.ite(invalid, unknown_flag, flag);
                 Ok(vec![
-                    self.terms.intern(TermOp::Ite, word, [flag, fixed, raw]),
+                    self.terms.ite(invalid, unknown_word, sum),
                     self.terms.ite(flag, one, zero),
                 ])
             }

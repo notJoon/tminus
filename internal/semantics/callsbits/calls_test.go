@@ -155,6 +155,6 @@ func TestPanicOracle(t *testing.T) {
 			tc.run()
 		})
 	}
-	// The verifier traps carry 2, but Go's bits.Add64 returns normally.
+	// The verifier checks the carry precondition even though bits.Add64 returns normally for carry 2.
 	checkClaim(t, claims["Add_trap"], "Add_trap", "Add", "x0=18446744073709551615 x1=1 x2=2", "a b", "sat", "true")
 }

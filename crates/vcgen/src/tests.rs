@@ -181,3 +181,48 @@ fn interface_convert_requires_one_operand() {
         "{err}"
     );
 }
+
+#[test]
+fn eval_not_false_folds_to_true() {
+    let mut wire = quotient_json();
+    let harness = wire["specs"][0]["harness"].as_u64().unwrap() as usize;
+    wire["funcs"][harness]["values"] = json!([1]);
+    wire["funcs"][harness]["body"] = json!([
+        {"kind":"eval","stmt":0,"dst":0,"op":"not","type":1,"args":[{"kind":"const","type":1,"bool":false}]},
+        {"kind":"assert","stmt":1,"cond":{"kind":"value","id":0}}
+    ]);
+    let vc = generate(&check(wire), 0).unwrap();
+    assert_eq!(vc.terms[vc.obligations[0].predicate].op, TermOp::Bool(true));
+    assert!(
+        vc.terms
+            .get_index_of(
+                &TermOp::Not,
+                &tminus_ir::term::Ty::Bool,
+                &[crate::term::FALSE]
+            )
+            .is_none()
+    );
+}
+
+#[test]
+fn dead_branch_omits_trap_obligation() {
+    let mut wire = quotient_json();
+    let harness = wire["specs"][0]["harness"].as_u64().unwrap() as usize;
+    wire["funcs"][harness]["values"] = json!([1]);
+    let cond = json!({"kind":"value","id":0});
+    wire["funcs"][harness]["body"] = json!([
+        {"kind":"choose","stmt":0,"dst":0},
+        {"kind":"if","stmt":1,"cond":cond,"else":[],"then":[
+            {"kind":"if","stmt":2,"cond":cond,"then":[],"else":[
+                {"kind":"trap","stmt":3,"trap":"no_panic","cond":{"kind":"const","type":1,"bool":true}}
+            ]}
+        ]},
+        {"kind":"assert","stmt":4,"cond":cond}
+    ]);
+    let vc = generate(&check(wire), 0).unwrap();
+    assert_eq!(vc.obligations.len(), 1);
+    assert_eq!(
+        vc.obligations[0].kind,
+        tminus_ir::ObligationKind::Postcondition
+    );
+}

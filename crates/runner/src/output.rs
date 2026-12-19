@@ -1,5 +1,6 @@
 //! Assemble and render CLI reports from completed verification rows.
 use runner::report::{BuildError, IrDrift, ReportedObligation, SpecResult, md_cell};
+use smtenc::predicate_preview;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 use std::io;
@@ -28,6 +29,11 @@ pub(super) fn error_row(base: SpecResult, stage: &str, err: &io::Error) -> SpecR
 pub(super) struct Report {
     rows: Vec<SpecResult>,
     row_ids: HashSet<String>,
+}
+
+pub(super) struct ScanSummary {
+    pub total: Option<usize>,
+    pub selected: Option<usize>,
 }
 
 impl Report {
@@ -116,24 +122,34 @@ impl Report {
         });
     }
 
-    pub(super) fn to_markdown(&self, scan: bool) -> String {
+    pub(super) fn to_markdown(&self, scanned: Option<ScanSummary>, timeout_secs: u64) -> String {
+        let scan = scanned.is_some();
         let mut md = String::from(if scan {
             "| spec | expect | verdict | result | obligations | ms |\n| --- | --- | --- | --- | ---: | ---: |\n"
         } else {
             "| spec | expect | verdict | result | ms |\n| --- | --- | --- | --- | ---: |\n"
         });
         let (mut pass, mut fail, mut timeout, mut error) = (0, 0, 0, 0);
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
         for row in &self.rows {
             let result = if passes(row) {
                 pass += 1;
                 "pass"
             } else {
                 match row.verdict.as_str() {
-                    "timeout" => timeout += 1,
-                    "error" => error += 1,
-                    _ => fail += 1,
+                    "timeout" => {
+                        timeout += 1;
+                        "timeout"
+                    }
+                    "error" => {
+                        error += 1;
+                        "error"
+                    }
+                    _ => {
+                        fail += 1;
+                        "fail"
+                    }
                 }
-                "fail"
             };
             // Rows without an expectation never ran, so omit elapsed time.
             let ran = !row.expect.is_empty();
@@ -144,11 +160,22 @@ impl Report {
                 result.into(),
             ];
             if scan {
+                if let Some((key, position)) = scan_error(row) {
+                    groups
+                        .entry(key)
+                        .or_default()
+                        .push((row.id.as_str(), position));
+                }
                 let failed = matches!(row.verdict.as_str(), "error" | "timeout");
                 cells.push(if row.obligations.is_empty() && failed {
                     "-".into()
                 } else {
-                    row.obligations.len().to_string()
+                    let mut first_site = distinct_sites();
+                    row.obligations
+                        .iter()
+                        .filter(|ob| first_site(ob))
+                        .count()
+                        .to_string()
                 });
             }
             cells.push(if ran {
@@ -170,7 +197,7 @@ impl Report {
             let mut details = Vec::new();
             if let Some(drift) = &row.ir_drift {
                 details.push(if drift.previous_verdict == row.verdict {
-                    "verdict unchanged, covered code changed".into()
+                    "covered code changed, verdict unchanged".into()
                 } else {
                     format!(
                         "covered code changed, verdict {} → {}",
@@ -179,8 +206,31 @@ impl Report {
                     )
                 });
             }
-            if let Some(e) = &row.error {
-                details.push(format!("{}: {}", e.stage, e.message));
+            if row.verdict == "timeout" && row.playback.is_none() {
+                let stage = row.error.as_ref().map_or("solver", |e| e.stage.as_str());
+                details.push(format!("{stage}: timed out within the --timeout {timeout_secs}s per-spec budget, which also covers discovery and lowering"));
+            } else if let Some(e) = &row.error {
+                let group = scan_error(row).and_then(|(key, _)| groups.get_mut(&key));
+                match group {
+                    Some(names) if names[0].0 != row.id => {}
+                    Some(names) if names.len() > 1 => {
+                        names[1..].sort_unstable();
+                        details.push(format!(
+                            "{}: {}\n\nalso: {}",
+                            e.stage,
+                            e.message,
+                            names[1..]
+                                .iter()
+                                .map(|(name, pos)| match pos {
+                                    Some(pos) => format!("{name} ({pos})"),
+                                    None => name.to_string(),
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                    }
+                    _ => details.push(format!("{}: {}", e.stage, e.message)),
+                }
             }
             if row.verdict == "vacuous" {
                 details.push("premises unsatisfiable".into());
@@ -197,32 +247,62 @@ impl Report {
                 }
                 details.push(site);
             }
+            let input_positions: BTreeMap<_, _> = row
+                .input_order
+                .iter()
+                .enumerate()
+                .map(|(i, name)| (input_name(name), i))
+                .collect();
+            let mut first_site = distinct_sites();
             for ob in &row.obligations {
-                let Some(model) = &ob.model else { continue };
-                let location = match (&ob.path, ob.line, ob.col) {
+                let Some(model) = &ob.model else {
+                    continue;
+                };
+                if scan && !first_site(ob) {
+                    continue;
+                }
+                let (kind, location) = match (&ob.path, ob.line, ob.col) {
                     (Some(path), Some(line), Some(col))
                         if ob.spec.is_none() || ob.kind != "postcondition" =>
                     {
-                        format!("{path}:{line}:{col}")
+                        let kind = if ob.kind == "postcondition" {
+                            "assertion"
+                        } else {
+                            &ob.kind
+                        };
+                        (kind, format!("{path}:{line}:{col}"))
                     }
-                    _ => ob
-                        .spec
-                        .as_deref()
-                        .unwrap_or("<unknown>")
-                        .trim_start_matches(&format!("{}:", row.id))
-                        .to_owned(),
+                    _ => (
+                        ob.kind.as_str(),
+                        ob.spec
+                            .as_deref()
+                            .unwrap_or("<unknown>")
+                            .trim_start_matches(&format!("{}:", row.id))
+                            .to_owned(),
+                    ),
                 };
                 let mut detail = match &ob.predicate {
-                    Some(text) => format!(
-                        "failed {}: {} ({location})",
-                        ob.kind,
-                        predicate_preview(text)
-                    ),
-                    None => format!("failed {} at {location}", ob.kind),
+                    Some(text) if kind != "assertion" => {
+                        format!("failed {kind}: {} ({location})", predicate_preview(text))
+                    }
+                    _ => format!("failed {kind} at {location}"),
                 };
                 if !model.is_empty() {
-                    let mut values: Vec<_> = model.iter().collect();
-                    values.sort_by_key(|(name, _)| name.starts_with("post_"));
+                    let mut values: Vec<_> = model
+                        .iter()
+                        .filter(|(name, value)| {
+                            let local = name.trim_start_matches('*');
+                            let prefix = &name[..name.len() - local.len()];
+                            model.get(&format!("{prefix}input {local}")) != Some(*value)
+                        })
+                        .collect();
+                    values.sort_by_key(|(name, _)| {
+                        let key = input_name(name);
+                        (
+                            input_positions.get(key).copied().unwrap_or(usize::MAX),
+                            name.starts_with("post_"),
+                        )
+                    });
                     detail.push('\n');
                     for (name, value) in values {
                         write!(detail, "\n    {name} = {}", model_value(value)).unwrap();
@@ -242,18 +322,76 @@ impl Report {
             "\n{pass} pass, {fail} fail, {timeout} timeout, {error} error"
         )
         .unwrap();
+        if let Some(summary) = scanned {
+            if self
+                .rows
+                .iter()
+                .all(|row| row.verdict == "error" || row.expect.is_empty())
+            {
+                md.push_str("No function could be checked. ");
+            }
+            if let Some(total) = summary.total {
+                md.push_str("Scanned ");
+                if let Some(selected) = summary.selected {
+                    write!(md, "{selected} of ").unwrap();
+                }
+                write!(
+                    md,
+                    "{total} exported functions; only exported functions and methods are scanned. "
+                )
+                .unwrap();
+            } else {
+                md.push_str("Exported functions and methods are scanned; ");
+            }
+            md.push_str("Use VerifyXxx Go harnesses for internal code.\n");
+        }
         md
     }
 }
 
-fn predicate_preview(text: &str) -> String {
-    let mut lines = text.trim().lines();
-    let mut chars = lines.next().unwrap_or_default().chars();
-    let mut preview: String = chars.by_ref().take(64).collect();
-    if chars.next().is_some() || lines.next().is_some() {
-        preview.push('…');
+fn scan_error(row: &SpecResult) -> Option<((&str, &str), Option<&str>)> {
+    let e = row.error.as_ref()?;
+    if row.verdict != "error" {
+        return None;
     }
-    preview
+    let message = e
+        .message
+        .strip_prefix("func ")
+        .and_then(|context| context.split_once(": "))
+        .map_or(e.message.as_str(), |(_, rest)| rest);
+    let mut reason = message;
+    let mut location = None;
+    if let Some((position, rest)) = message.split_once(": ") {
+        let mut parts = position.rsplitn(3, ':');
+        if parts.next().and_then(|n| n.parse::<usize>().ok()).is_some()
+            && parts.next().and_then(|n| n.parse::<usize>().ok()).is_some()
+            && parts.next().is_some()
+        {
+            reason = rest;
+            location = Some(position);
+        }
+    }
+    if let Some((base, _)) = reason
+        .strip_suffix(')')
+        .and_then(|s| s.rsplit_once(" (reached via "))
+    {
+        reason = base;
+    }
+    Some(((&e.stage, reason), location))
+}
+
+fn distinct_sites<'a>() -> impl FnMut(&'a ReportedObligation) -> bool {
+    let mut seen = HashSet::new();
+    move |ob| {
+        (ob.path.is_none() && ob.line.is_none() && ob.col.is_none())
+            || seen.insert((&ob.kind, &ob.path, ob.line, ob.col, &ob.spec))
+    }
+}
+
+fn input_name(name: &str) -> &str {
+    name.strip_suffix(" (type tag)")
+        .or_else(|| name.strip_suffix(" (payload)"))
+        .unwrap_or(name)
 }
 
 fn model_value(value: &str) -> String {
@@ -302,9 +440,142 @@ mod tests {
         assert_eq!(predicate_preview("(and a\n b)"), "(and a…");
     }
 
+    fn scan_errors() -> super::Report {
+        let mut report = super::Report::default();
+        for (line, name) in [(1, "A.M"), (2, "A.Z"), (3, "A.N")] {
+            let message = format!(
+                "func {name}: example.go:{line}:2: unsupported input (reached via {name} → Helper)"
+            );
+            report.push_unrun(name.into(), "lower", &std::io::Error::other(message), None);
+        }
+        report
+    }
+
+    #[test]
+    fn diagnostics_scan_groups() {
+        let report = scan_errors();
+        let md = report.to_markdown(
+            Some(super::ScanSummary {
+                total: Some(report.rows.len()),
+                selected: None,
+            }),
+            5,
+        );
+        assert!(
+            md.contains("also: A.N (example.go:3:2), A.Z (example.go:2:2)"),
+            "{md}"
+        );
+        assert_eq!(md.matches("unsupported input").count(), 1);
+        assert_eq!(
+            report
+                .to_markdown(None, 5)
+                .matches("unsupported input")
+                .count(),
+            3
+        );
+    }
+
+    #[test]
+    fn diagnostics_scan_summary() {
+        let report = scan_errors();
+        let md = report.to_markdown(
+            Some(super::ScanSummary {
+                total: Some(report.rows.len()),
+                selected: None,
+            }),
+            5,
+        );
+        assert!(md.ends_with("No function could be checked. Scanned 3 exported functions; only exported functions and methods are scanned. Use VerifyXxx Go harnesses for internal code.\n"), "{md}");
+    }
+
     #[test]
     fn formats_only_negative_integer_literals() {
         assert_eq!(model_value("(- 10)"), "-10");
         assert_eq!(model_value("(- (/ 1 2))"), "(- (/ 1 2))");
+    }
+
+    #[test]
+    fn hides_only_unchanged_input_locals() {
+        let row = serde_json::from_value(serde_json::json!({
+            "id":"Example", "expect":"sat", "verdict":"sat", "elapsed_ms":0, "check_safety":true,
+            "obligations":[{"kind":"postcondition", "included":true, "model":{
+                "input k":"0", "k":"0", "input n":"0", "n":"1",
+                "**input p":"2", "**p":"2", "*input q":"3", "*q":"4"
+            }}], "error":null
+        }))
+        .unwrap();
+        let mut report = super::Report::default();
+        report.rows.push(row);
+        let md = report.to_markdown(None, 5);
+        assert!(md.contains("    input k = 0") && md.contains("    n = 1"));
+        assert!(!md.contains("    k = 0"), "{md}");
+        assert!(md.contains("    **input p = 2") && md.contains("    *q = 4"));
+        assert!(!md.contains("    **p = 2"), "{md}");
+    }
+
+    #[test]
+    fn solver_timeout_names_stage_and_budget() {
+        let mut report = super::Report::default();
+        report.rows.push(super::SpecResult {
+            verdict: "timeout".into(),
+            ..Default::default()
+        });
+        let md = report.to_markdown(None, 7);
+        assert!(md.contains("solver: timed out within the --timeout 7s per-spec budget, which also covers discovery and lowering"), "{md}");
+    }
+
+    #[test]
+    fn scan_counts_and_displays_distinct_sites() {
+        let mut obligations = Vec::new();
+        for (line, spec, model) in [
+            (Some(3), "a", None),
+            (Some(3), "a", Some("first")),
+            (Some(3), "a", Some("repeat")),
+            (Some(3), "b", Some("other")),
+            (None, "a", Some("one")),
+            (None, "a", Some("two")),
+        ] {
+            obligations.push(
+                serde_json::from_value(serde_json::json!({
+                    "kind":"bounds", "included":true, "line":line, "spec":spec,
+                    "model":model.map(|v| serde_json::json!({"x":v}))
+                }))
+                .unwrap(),
+            );
+        }
+        let mut report = super::Report::default();
+        report.rows.push(super::SpecResult {
+            id: "Example".into(),
+            expect: "unsat".into(),
+            verdict: "sat".into(),
+            obligations,
+            ..Default::default()
+        });
+        let md = report.to_markdown(
+            Some(super::ScanSummary {
+                total: Some(report.rows.len()),
+                selected: None,
+            }),
+            5,
+        );
+        assert!(md.contains("| Example | unsat | sat | fail | 4 |"), "{md}");
+        assert_eq!(md.matches("failed bounds at").count(), 4);
+        assert!(md.contains("x = first") && !md.contains("x = repeat"));
+    }
+
+    #[test]
+    fn raw_payloads_follow_parameter_order() {
+        let mut report = super::Report::default();
+        report.rows.push(serde_json::from_value(serde_json::json!({
+            "id":"Example", "expect":"sat", "verdict":"sat", "elapsed_ms":0, "check_safety":true,
+            "input_order":["input z (type tag)", "input a"],
+            "obligations":[{"kind":"postcondition", "included":true, "model":{
+                "input z (payload)":"2", "input z (type tag)":"1", "input a":"3"
+            }}], "error":null
+        })).unwrap());
+        let md = report.to_markdown(None, 5);
+        let next = md.find("input a =").unwrap();
+        assert!(md.find("input z (payload) =").unwrap() < next, "{md}");
+        assert!(md.find("input z (type tag) =").unwrap() < next, "{md}");
     }
 }

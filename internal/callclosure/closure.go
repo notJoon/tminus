@@ -2,6 +2,7 @@ package callclosure
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -28,6 +29,7 @@ func (v syntaxVisitor) Visit(node ast.Node) ast.Visitor {
 // Closure owns the immutable reachability, specialization, constant-table,
 // opaque-error, and interface-world facts computed before IR emission.
 type Closure struct {
+	parents         map[*types.Func]*types.Func
 	tables          map[types.Object]*ast.CompositeLit
 	opaque          OpaqueErrors
 	targets         map[types.Type]*types.Func
@@ -43,6 +45,36 @@ type Closure struct {
 	Decls           []types.Object
 	InitOrder       []*types.Initializer
 	nodes           map[types.Object]ast.Node
+}
+
+func (c *Closure) callPath(f *types.Func) []*types.Func {
+	var path []*types.Func
+	for f = f.Origin(); f != nil; f = c.parents[f] {
+		path = append(path, f)
+	}
+	slices.Reverse(path)
+	return path
+}
+
+type callPathError struct {
+	err  error
+	path string
+}
+
+func (e *callPathError) Error() string { return fmt.Sprintf("%s (reached via %s)", e.err, e.path) }
+func (e *callPathError) Unwrap() error { return e.err }
+
+// WithCallPath annotates a failure once, at the deepest failing function.
+func (c *Closure) WithCallPath(f *types.Func, err error) error {
+	var annotated *callPathError
+	if c.parents[f.Origin()] == nil || errors.As(err, &annotated) {
+		return err
+	}
+	var names []string
+	for _, fn := range c.callPath(f) {
+		names = append(names, frontend.FuncName(fn))
+	}
+	return &callPathError{err: err, path: strings.Join(names, " → ")}
 }
 
 // Read-only accessors for IR emission.
@@ -115,6 +147,7 @@ func newSelector(pkg *frontend.Package, explicit map[types.Type][]types.Type) *s
 		instances: map[*types.Func][]specialization{},
 		pkg:       pkg,
 		sel: Closure{
+			parents:     map[*types.Func]*types.Func{},
 			tables:      map[types.Object]*ast.CompositeLit{},
 			targets:     map[types.Type]*types.Func{},
 			contexts:    map[types.Object]*frontend.Package{},
@@ -262,17 +295,23 @@ func (s *selector) resolveOpaques(c *spec.Case) (map[types.Object]bool, error) {
 	return opaque, nil
 }
 
+type interfaceCall struct {
+	selection *types.Selection
+	caller    *types.Func
+}
+
 // specSelector tracks per-spec reachable declarations so a skip_init spec does not
 // suppress package init functions for a later spec that touches the same global.
 type specSelector struct {
 	*selector
+	current      *types.Func
 	pkg          *frontend.Package
 	spec         *spec.Case
 	selected     SpecSelection
 	opaque       map[types.Object]bool
 	marked       map[*types.Func]bool
 	seen         map[types.Object]bool
-	calls        map[*ast.SelectorExpr]*types.Selection
+	calls        map[*ast.SelectorExpr]interfaceCall
 	pendingTypes []types.Type
 	byGlobal     map[types.Object][]types.Object
 	err          error
@@ -296,7 +335,7 @@ func (s *selector) selectSpec(c *spec.Case, explicitNames []*types.TypeName, roo
 		opaque:   opaque,
 		marked:   map[*types.Func]bool{},
 		seen:     map[types.Object]bool{},
-		calls:    map[*ast.SelectorExpr]*types.Selection{},
+		calls:    map[*ast.SelectorExpr]interfaceCall{},
 	}
 
 	if root != nil {
@@ -386,6 +425,7 @@ func (ss *specSelector) selectStepsAndPaths(decls map[string]types.Type) error {
 			return fmt.Errorf("spec %s steps[%d]: unknown function %q", c.ID, i, step.Call)
 		}
 		ss.selected.StepCallees[i] = f
+		ss.sel.parents[f.Origin()] = nil
 		sig := f.Type().(*types.Signature)
 		ss.markContract(f)
 		for j, name := range step.Returns {
@@ -544,7 +584,7 @@ func (ss *specSelector) visitSelector(n *ast.SelectorExpr) {
 		return
 	}
 	if _, ok := sel.Recv().Underlying().(*types.Interface); ok && sel.Kind() == types.MethodVal {
-		ss.calls[n] = sel
+		ss.calls[n] = interfaceCall{sel, ss.current}
 		ss.sel.methods.selectMethod(sel, n)
 	}
 	path := sel.Index()
@@ -596,6 +636,18 @@ func (ss *specSelector) visit(obj types.Object) {
 		}
 	}
 	if decl, ok := node.(*ast.FuncDecl); ok {
+		f := obj.(*types.Func)
+		if _, visited := ss.sel.parents[f]; !visited {
+			ss.sel.parents[f] = ss.current
+		}
+		parent := ss.current
+		ss.current = f
+		defer func() {
+			if ss.err != nil {
+				ss.err = ss.sel.WithCallPath(f, ss.err)
+			}
+			ss.current = parent
+		}()
 		if decl.Type.TypeParams != nil {
 			ss.err = fmt.Errorf("%s: unsupported generic declaration %s", ss.pkg.Fset.PositionFor(decl.Pos(), false), decl.Name)
 			return
@@ -630,7 +682,8 @@ func (ss *specSelector) visit(obj types.Object) {
 
 func (ss *specSelector) expandCalls() (bool, error) {
 	count := len(ss.seen)
-	for _, sel := range ss.calls {
+	for _, call := range ss.calls {
+		sel := call.selection
 		world, _ := ss.sel.worlds.Lookup(sel.Recv())
 		if open, _ := WorldPolicy(world); open {
 			continue
@@ -643,7 +696,9 @@ func (ss *specSelector) expandCalls() (bool, error) {
 			ss.sel.fields.mark(t, indices[:len(indices)-1])
 			f := method.(*types.Func)
 			ss.markContract(f)
+			ss.current = call.caller
 			ss.visit(f)
+			ss.current = nil
 		}
 	}
 	ss.mergeTypes()

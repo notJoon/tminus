@@ -41,8 +41,19 @@ use tminus_ir::ir::TypeId;
 use tminus_ir::{AssumptionId, ObligationId, RawId};
 
 pub use decls::STRING_LEN;
-pub use encode::encode;
+pub use encode::{PredicateChecks, encode, predicate_checks};
 pub use witness::violation_goal;
+
+/// First line of a predicate, truncated for display in diagnostics.
+pub fn predicate_preview(text: &str) -> String {
+    let mut lines = text.trim().lines();
+    let mut chars = lines.next().unwrap_or_default().chars();
+    let mut preview: String = chars.by_ref().take(64).collect();
+    if chars.next().is_some() || lines.next().is_some() {
+        preview.push('…');
+    }
+    preview
+}
 
 /// Configuration controlling how [`encode`] filters obligations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

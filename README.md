@@ -29,16 +29,18 @@ tminus scan [OPTIONS] <PACKAGE_DIR>      # check runtime safety of exported func
 ```
 
 `scan` takes one package directory, not a `./...` pattern or a `.go` file.
-The options below apply to all three.
+`--playback` applies only to Go harnesses verified with `tminus test`.
 
 * `PATH` accepts spec files or directories searched recursively for specs.
-* `--only <ID>` verifies one spec by ID.
+* `--only <ID>` verifies one spec by ID. For `scan`, use `Function` or `Type.Method`.
 * `--timeout <SECS>` sets a per-spec wall-clock budget (default 60). Discovery and lowering time count against each spec that shares them. The remaining budget covers VC generation, SMT encoding, solving, and optional playback. A timeout before spec IDs are available is reported against the input path.
 * `--out <FILE.md>` saves the Markdown printed to stdout.
 * `--json <FILE>` saves the JSON report, including an `ir_hash` for each lowered spec.
 * `--baseline <FILE>` compares matching spec IDs against a previous JSON report.
 * `--playback` replays sat Go-harness counterexamples natively with `go test`.
 * `--raw-model` prints raw solver values in counterexamples.
+
+Exit status is `0` when all results match expectations, `1` for verification failures or individual input errors recorded in the report, and `2` for usage errors (including an invalid `scan` path), an empty selection, an unmatched `--only` ID, or a report file write failure.
 
 ```sh
 tminus test ./testdata/structs --json before.json
@@ -61,8 +63,9 @@ Run `tminus test ./...` to verify active same-package Go harnesses and
 without Go files. Pass one or more directories or recursive patterns, for example
 `tminus test ./internal/frontend ./internal/lower`. Overlapping patterns run each
 discovered package or spec file once, in order of first discovery. Recursive
-discovery skips nested modules, vendor, testdata and directories starting
-with a dot or underscore. You can select any of those directories explicitly.
+discovery skips nested modules, vendor, testdata, directories starting with a
+dot or underscore, and caches marked by `CACHEDIR.TAG` (or `.rustc_info.json`
+in a Cargo `target` directory). You can select any of those directories explicitly.
 The command fails on an empty selection, duplicate spec IDs, input errors, or
 an unexpected verdict. Report and baseline flags work as in a single run.
 
@@ -90,8 +93,8 @@ The usual timeout, JSON report and baseline options also apply.
 Each function gets its own safety harness. The solver searches for a witness
 for each reachable safety obligation within the function's timeout. The report
 places nonzero examples first and includes unsupported functions. The Markdown
-`obligations` column counts generated safety checks. A zero means no checks were
-generated. A dash means the scan failed before a count was available. Findings,
+`obligations` column counts distinct source sites of generated safety checks; the JSON
+report lists every obligation. A zero means no checks were generated. A dash means the scan failed before a count was available. Findings,
 incomplete checks and unsupported functions produce a nonzero exit status.
 
 Inputs can be modeled integers, booleans, strings, scalar arrays, structs made

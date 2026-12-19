@@ -341,7 +341,12 @@ impl Terms {
                 args.swap(0, 1);
                 (if op == Op::Gt { TermOp::Lt } else { TermOp::Le }, Ty::Bool)
             }
-            Op::Not => (TermOp::Not, Ty::Bool),
+            Op::Not => {
+                let [arg] = args.as_slice() else {
+                    return invalid_ir!("Not expects 1 operand");
+                };
+                return Ok(self.not(*arg));
+            }
             other => return unsupported!("eval op {other:?}"),
         };
         Ok(self.fold_op(top, ty, args))

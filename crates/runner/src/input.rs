@@ -43,13 +43,18 @@ pub enum LowerMode {
 }
 
 /// Runs tminus-lower and returns its stdout, or its trimmed stderr on failure.
-fn lower(path: &Path, flag: &str, only: Option<&str>, timeout: Duration) -> io::Result<Vec<u8>> {
-    process::check(lower_output(path, flag, only, timeout)?)
+fn lower(
+    path: &Path,
+    flags: &[&str],
+    only: Option<&str>,
+    timeout: Duration,
+) -> io::Result<Vec<u8>> {
+    process::check(lower_output(path, flags, only, timeout)?)
 }
 
 fn lower_output(
     path: &Path,
-    flag: &str,
+    flags: &[&str],
     only: Option<&str>,
     timeout: Duration,
 ) -> io::Result<std::process::Output> {
@@ -59,7 +64,7 @@ fn lower_output(
             cmd.args(["-spec-id", id]);
         }
         process::output(
-            cmd.arg(flag).arg(path),
+            cmd.args(flags).arg(path),
             &[],
             timeout.saturating_sub(start.elapsed()),
         )
@@ -114,7 +119,7 @@ pub fn discover(patterns: Vec<PathBuf>, timeout: Duration) -> Inputs<(PathBuf, D
     let mut seen = HashSet::new();
     for pattern in patterns {
         let start = Instant::now();
-        let paths = lower(&pattern, "-discover", None, timeout)
+        let paths = lower(&pattern, &["-discover"], None, timeout)
             .and_then(|out| serde_json::from_slice::<Vec<PathBuf>>(&out).map_err(io::Error::other));
         match paths {
             Ok(paths) => {
@@ -179,6 +184,11 @@ impl LowerMode {
         }
     }
 
+    pub fn list(self, path: &Path, timeout: Duration) -> io::Result<Vec<String>> {
+        let raw = lower(path, &["-list", self.flag()], None, timeout)?;
+        Ok(serde_json::from_slice(&raw)?)
+    }
+
     pub fn load<'a>(
         self,
         path: &'a Path,
@@ -199,7 +209,7 @@ impl LowerMode {
         }
         match lower(
             path,
-            self.flag(),
+            &[self.flag()],
             only.filter(|_| self != Self::Spec),
             timeout,
         ) {

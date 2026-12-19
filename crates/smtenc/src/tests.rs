@@ -156,6 +156,38 @@ fn generated_names_avoid_raw_bindings() {
 }
 
 #[test]
+fn witnesses_keep_inputs_and_only_their_own_claim_values() {
+    use tminus_ir::{ModelValue, WitnessScope};
+
+    let mut t = TestVc::new();
+    t.post(t.guard);
+    t.post(t.guard);
+    for (name, scope) in [
+        ("claim", WitnessScope::Claim(1)),
+        ("input", WitnessScope::Input),
+    ] {
+        let term = t.var(name, Ty::Bool);
+        t.vc.model_values.push(ModelValue {
+            name: name.into(),
+            scope,
+            term,
+            active: t.guard,
+            ty: tminus_ir::ir::TypeId(0),
+        });
+    }
+    let query = t.encode().unwrap();
+    let names = |i: usize| {
+        query.witnesses[i]
+            .values
+            .iter()
+            .map(|v| v.name.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(0), ["input"]);
+    assert_eq!(names(1), ["claim", "input"]);
+}
+
+#[test]
 fn model_binding_visibility_uses_roles() {
     let mut t = TestVc::new();
     let snapshot = t.var("snapshot", Ty::Str);

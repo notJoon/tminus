@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"go/types"
 	"io"
 	"os"
 
@@ -29,6 +30,7 @@ func main() {
 type cliOptions struct {
 	specPath string
 	coverage bool
+	list     bool
 	discover string
 	scan     string
 	harness  string
@@ -45,6 +47,7 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 	flags.StringVar(&opt.discover, "discover", "", "discover proof inputs in a directory or ./... pattern")
 	flags.StringVar(&opt.scan, "scan", "", "package directory to scan for safety violations")
 	flags.StringVar(&opt.harness, "harness", "", "package directory containing Go harnesses")
+	flags.BoolVar(&opt.list, "list", false, "list root names without lowering")
 	flags.StringVar(&opt.id, "spec-id", "", "select one verification spec")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -60,8 +63,9 @@ func parseFlags(args []string, stderr io.Writer) (cliOptions, error) {
 		}
 	}
 	// Positional arguments belong to -coverage, and -spec-id to -spec, -scan and -harness.
-	if modes != 1 || (flags.NArg() > 0) != opt.coverage || opt.id != "" && (opt.coverage || opt.discover != "") {
-		return cliOptions{}, errors.New("usage: tminus-lower -spec <spec.json> [-spec-id <id>] | -harness <dir> [-spec-id VerifyXxx] | -scan <dir> [-spec-id <function>] | -discover <pattern> | -coverage <dir>...")
+	invalidList := opt.list && (opt.scan == "" && opt.harness == "" || opt.id != "")
+	if invalidList || modes != 1 || (flags.NArg() > 0) != opt.coverage || opt.id != "" && (opt.coverage || opt.discover != "") {
+		return cliOptions{}, errors.New("usage: tminus-lower -spec <spec.json> [-spec-id <id>] | -harness <dir> [-list | -spec-id VerifyXxx] | -scan <dir> [-list | -spec-id <function>] | -discover <pattern> | -coverage <dir>...")
 	}
 	opt.args = flags.Args()
 	return opt, nil
@@ -82,9 +86,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	case opt.discover != "":
 		return runDiscover(opt.discover, stdout)
 	case opt.scan != "":
-		return scanPackage(opt.scan, opt.id, stdout)
+		return scanPackage(opt.scan, opt.id, opt.list, stdout)
 	case opt.harness != "":
-		return runHarness(opt.harness, opt.id, stdout)
+		return runHarness(opt.harness, opt.id, opt.list, stdout)
 	default:
 		return runSpec(opt.specPath, opt.id, stdout)
 	}
@@ -98,10 +102,21 @@ func runDiscover(pattern string, out io.Writer) error {
 	return json.NewEncoder(out).Encode(paths)
 }
 
-func runHarness(dir, only string, out io.Writer) error {
+func listNames(roots []*types.Func, out io.Writer) error {
+	names := make([]string, len(roots))
+	for i, root := range roots {
+		names[i] = frontend.FuncName(root)
+	}
+	return json.NewEncoder(out).Encode(names)
+}
+
+func runHarness(dir, only string, list bool, out io.Writer) error {
 	pkg, roots, err := frontend.LoadGoProofs(dir, only)
 	if err != nil {
 		return err
+	}
+	if list {
+		return listNames(roots, out)
 	}
 	enc := json.NewEncoder(out)
 	for _, root := range roots {

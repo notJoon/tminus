@@ -11,23 +11,30 @@ import (
 	"github.com/notJoon/tminus/internal/ir"
 )
 
-func checkInputs(fset *token.FileSet, f *types.Func) error {
+func checkInputs(fset *token.FileSet, f *types.Func, mode FuncMode) error {
 	name := frontend.FuncName(f)
 	var pointee types.Type
+	var previous string
 	for _, p := range frontend.RecvAndParams(f) {
 		if p.Name() == "" || p.Name() == "_" {
 			continue
 		}
 		pos := fset.PositionFor(p.Pos(), false)
-		if !scanInput(p.Type(), true) {
-			return fmt.Errorf("%s: %s: unsupported symbolic input %s (%s)", pos, name, p.Name(), p.Type())
+		if reason := scanInput(p.Type(), true, ""); reason != "" {
+			if mode == ModeScan {
+				reason += "; write a VerifyXxx Go harness that constructs this value"
+			}
+			return fmt.Errorf("func %s: %s: unsupported symbolic input %s (%s): %s", name, pos, p.Name(), p.Type(), reason)
 		}
 		if ptr, ok := p.Type().Underlying().(*types.Pointer); ok {
 			// Separate heap objects cannot represent overlapping fields or array windows.
-			if pointee != nil && (!frontend.IsScalar(ptr.Elem()) || !types.Identical(pointee, ptr.Elem())) {
-				return fmt.Errorf("%s: %s: multiple symbolic pointers require the same scalar element type", pos, name)
+			if pointee != nil && !types.Identical(pointee, ptr.Elem()) {
+				return fmt.Errorf("func %s: %s: symbolic pointer inputs %s and %s must point to the same scalar type (%s points to %s, %s points to %s)", name, pos, previous, p.Name(), previous, pointee, p.Name(), ptr.Elem())
 			}
-			pointee = ptr.Elem()
+			if pointee != nil && !frontend.IsScalar(ptr.Elem()) {
+				return fmt.Errorf("func %s: %s: symbolic pointer inputs %s and %s point to %s, which is not a scalar type", name, pos, previous, p.Name(), pointee)
+			}
+			previous, pointee = p.Name(), ptr.Elem()
 		}
 	}
 	return nil
@@ -103,20 +110,40 @@ func (l *lowerer) addScanHarness(f *types.Func, decl *ast.FuncDecl) error {
 	return nil
 }
 
-func scanInput(t types.Type, pointer bool) bool {
+func scanInput(t types.Type, pointer bool, path string) string {
+	var reason string
 	switch u := t.Underlying().(type) {
 	case *types.Struct:
 		for f := range u.Fields() {
-			if !scanInput(f.Type(), false) {
-				return false
+			field := f.Name()
+			if path != "" {
+				field = path + "." + field
+			}
+			if reason := scanInput(f.Type(), false, field); reason != "" {
+				return reason
 			}
 		}
-		return true
+		return ""
 	case *types.Pointer:
-		return pointer && scanInput(u.Elem(), false)
+		if pointer {
+			return scanInput(u.Elem(), false, path)
+		}
+		reason = "only top-level pointer inputs are supported"
 	case *types.Array:
-		return frontend.IsScalar(u.Elem())
+		if frontend.IsScalar(u.Elem()) {
+			return ""
+		}
+		reason = "arrays of non-scalar elements are not inputs"
+	case *types.Slice:
+		reason = "slices are not symbolic inputs"
 	default:
-		return frontend.IsScalar(t)
+		if frontend.IsScalar(t) {
+			return ""
+		}
+		reason = "expected a scalar, scalar array or supported struct"
 	}
+	if path != "" {
+		return fmt.Sprintf("field %s has unsupported type %s (%s)", path, t, reason)
+	}
+	return reason
 }
