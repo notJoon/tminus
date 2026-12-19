@@ -1,0 +1,750 @@
+{
+  "suite_name": "Go stdlib sort verification",
+  "package_dir": "${GOROOT}/src/sort",
+  "implementors": {
+    "Interface": []
+  },
+  "smt_defs": [
+    "(define-fun bits_len_256 ((x Int)) Int (ite (= x 0) 0 (ite (< x 2) 1 (ite (< x 4) 2 (ite (< x 8) 3 (ite (< x 16) 4 (ite (< x 32) 5 (ite (< x 64) 6 (ite (< x 128) 7 8)))))))))",
+    "(define-fun is_pow2_256 ((x Int)) Bool (or (= x 1) (= x 2) (= x 4) (= x 8) (= x 16) (= x 32) (= x 64) (= x 128) (= x 256)))",
+    "(define-fun arr3 ((i Int)) Int (ite (= i 0) 30 (ite (= i 1) 10 20)))",
+    "(define-fun arr4_inv ((i Int)) Int (ite (= i 0) 10 (ite (= i 1) 30 (ite (= i 2) 20 40))))"
+  ],
+  "specs": [
+    {
+      "decls": [
+        {"name": "n", "type": "int"}
+      ],
+      "steps": [
+        {"call": "nextPowerOfTwo", "args": ["n"], "returns": ["r"]}
+      ],
+      "cases": [
+        {
+          "id": "nextPowerOfTwo_bounds",
+          "description": "nextPowerOfTwo(n) is a power of 2 strictly greater than n and at most 2*n for 0 <= n < 256",
+          "preconditions": ["(and (>= pre_n 0) (< pre_n 256))"],
+          "contracts": {"math/bits.Len": ["(= result0 (bits_len_256 arg0))"]},
+          "postconditions": [
+            "(> post_r pre_n)",
+            "(=> (> pre_n 0) (<= post_r (* 2 pre_n)))",
+            "(is_pow2_256 post_r)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "nextPowerOfTwo_double_bound_wrong",
+          "description": "Counterexample: nextPowerOfTwo(n) is not always >= 2*n (e.g. n=3 -> 4 < 6)",
+          "preconditions": ["(and (> pre_n 0) (< pre_n 256))"],
+          "contracts": {"math/bits.Len": ["(= result0 (bits_len_256 arg0))"]},
+          "postconditions": ["(>= post_r (* 2 pre_n))"],
+          "expect": "sat"
+        },
+        {
+          "id": "nextPowerOfTwo_unconstrained_extern_wrong",
+          "description": "Counterexample: without math/bits.Len contract, post_r > pre_n is not provable",
+          "preconditions": ["(and (>= pre_n 0) (< pre_n 256))"],
+          "postconditions": ["(> post_r pre_n)"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "x", "type": "*xorshift"}
+      ],
+      "steps": [
+        {"call": "xorshift.Next", "receiver": "x", "returns": ["r1"]},
+        {"call": "xorshift.Next", "receiver": "x", "returns": ["r2"]}
+      ],
+      "cases": [
+        {
+          "id": "xorshift_zero_bijection",
+          "description": "xorshift64 preserves zero iff input is zero (invertible linear map over GF(2)^64)",
+          "postconditions": ["(= (= post_r1 0) (= post_r2 0))"],
+          "expect": "unsat"
+        },
+        {
+          "id": "xorshift_always_nonzero_wrong",
+          "description": "Counterexample: xorshift.Next returns 0 when initial state is 0",
+          "postconditions": ["(not (= post_r1 0))"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "Interface"}
+      ],
+      "steps": [
+        {"call": "IsSorted", "args": ["d"], "returns": ["ok"]}
+      ],
+      "cases": [
+        {
+          "id": "IsSorted_increasing",
+          "description": "IsSorted returns true on any increasing sequence of length 0..6",
+          "preconditions": ["(not (= pre_d 0))"],
+          "contracts": {
+            "Interface.Len": ["(and (>= result0 0) (<= result0 6))"],
+            "Interface.Less": ["(= result0 (< arg1 arg2))"]
+          },
+          "postconditions": ["post_ok"],
+          "max_loop_unroll": 6,
+          "expect": "unsat"
+        },
+        {
+          "id": "IsSorted_len_le1_always_sorted",
+          "description": "IsSorted returns true whenever Len() <= 1, regardless of Less",
+          "preconditions": ["(not (= pre_d 0))"],
+          "contracts": {
+            "Interface.Len": ["(and (>= result0 0) (<= result0 1))"]
+          },
+          "postconditions": ["post_ok"],
+          "max_loop_unroll": 2,
+          "expect": "unsat"
+        },
+        {
+          "id": "IsSorted_decreasing_ge2",
+          "description": "IsSorted returns false on any strictly decreasing sequence of length 2..6",
+          "preconditions": ["(not (= pre_d 0))"],
+          "contracts": {
+            "Interface.Len": ["(and (>= result0 2) (<= result0 6))"],
+            "Interface.Less": ["(= result0 (> arg1 arg2))"]
+          },
+          "postconditions": ["(not post_ok)"],
+          "max_loop_unroll": 6,
+          "expect": "unsat"
+        },
+        {
+          "id": "IsSorted_single_inversion",
+          "description": "IsSorted detects an interior inversion in [10, 30, 20, 40]",
+          "preconditions": ["(not (= pre_d 0))"],
+          "contracts": {
+            "Interface.Len": ["(= result0 4)"],
+            "Interface.Less": ["(= result0 (< (arr4_inv arg1) (arr4_inv arg2)))"]
+          },
+          "postconditions": ["(not post_ok)"],
+          "max_loop_unroll": 4,
+          "expect": "unsat"
+        },
+        {
+          "id": "IsSorted_unconstrained_less_wrong",
+          "description": "Counterexample: unconstrained Less on length 2 can violate IsSorted",
+          "preconditions": ["(not (= pre_d 0))"],
+          "contracts": {
+            "Interface.Len": ["(= result0 2)"]
+          },
+          "postconditions": ["post_ok"],
+          "max_loop_unroll": 3,
+          "expect": "sat"
+        },
+        {
+          "id": "IsSorted_nil_interface_trap",
+          "description": "Safety trap: calling IsSorted on nil Interface panics on dispatch",
+          "preconditions": ["(= pre_d 0)"],
+          "postconditions": ["true"],
+          "max_loop_unroll": 2,
+          "expect": "sat"
+        },
+        {
+          "id": "IsSorted_loop_exhaustion",
+          "description": "Loop bound counterexample: length 6 exceeds max_loop_unroll 3",
+          "preconditions": ["(not (= pre_d 0))"],
+          "contracts": {
+            "Interface.Len": ["(= result0 6)"],
+            "Interface.Less": ["(= result0 (< arg1 arg2))"]
+          },
+          "postconditions": ["post_ok"],
+          "max_loop_unroll": 3,
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "Interface"},
+        {"name": "a", "type": "int"},
+        {"name": "b", "type": "int"},
+        {"name": "swaps", "type": "*int"}
+      ],
+      "steps": [
+        {"call": "order2", "args": ["d", "a", "b", "swaps"], "returns": ["x", "y"]}
+      ],
+      "cases": [
+        {
+          "id": "order2_returns_permutation",
+          "description": "order2 always returns either (a, b) or (b, a) for any Less",
+          "preconditions": ["(not (= pre_d 0))"],
+          "postconditions": [
+            "(or (and (= post_x pre_a) (= post_y pre_b)) (and (= post_x pre_b) (= post_y pre_a)))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "order2_increasing_orders",
+          "description": "With Less(i, j) <=> i < j, order2 returns (min(a,b), max(a,b))",
+          "preconditions": ["(not (= pre_d 0))"],
+          "contracts": {
+            "Interface.Less": ["(= result0 (< arg1 arg2))"]
+          },
+          "postconditions": [
+            "(<= post_x post_y)",
+            "(or (and (= post_x pre_a) (= post_y pre_b)) (and (= post_x pre_b) (= post_y pre_a)))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "order2_always_unchanged_wrong",
+          "description": "Counterexample: order2 swaps (a, b) when Less(b, a) is true",
+          "preconditions": ["(not (= pre_d 0))", "(> pre_a pre_b)"],
+          "contracts": {
+            "Interface.Less": ["(= result0 (< arg1 arg2))"]
+          },
+          "postconditions": ["(and (= post_x pre_a) (= post_y pre_b))"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "Interface"},
+        {"name": "a", "type": "int"},
+        {"name": "b", "type": "int"},
+        {"name": "c", "type": "int"},
+        {"name": "swaps", "type": "*int"}
+      ],
+      "steps": [
+        {"call": "median", "args": ["d", "a", "b", "c", "swaps"], "returns": ["m"]}
+      ],
+      "cases": [
+        {
+          "id": "median_permutation_invariant",
+          "description": "For all 6 permutations of {0,1,2} over [30,10,20], median returns index 2",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(<= 0 pre_a)", "(<= pre_a 2)",
+            "(<= 0 pre_b)", "(<= pre_b 2)",
+            "(<= 0 pre_c)", "(<= pre_c 2)",
+            "(distinct pre_a pre_b pre_c)"
+          ],
+          "contracts": {
+            "Interface.Less": ["(= result0 (< (arr3 arg1) (arr3 arg2)))"]
+          },
+          "postconditions": ["(= post_m 2)"],
+          "expect": "unsat"
+        },
+        {
+          "id": "median_always_middle_arg_wrong",
+          "description": "Counterexample: median does not always return its second argument b",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(= pre_a 0)", "(= pre_b 1)", "(= pre_c 2)"
+          ],
+          "contracts": {
+            "Interface.Less": ["(= result0 (< (arr3 arg1) (arr3 arg2)))"]
+          },
+          "postconditions": ["(= post_m pre_b)"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "Interface"},
+        {"name": "a", "type": "int"},
+        {"name": "swaps", "type": "*int"}
+      ],
+      "steps": [
+        {"call": "medianAdjacent", "args": ["d", "a", "swaps"], "returns": ["m"]}
+      ],
+      "cases": [
+        {
+          "id": "medianAdjacent_exact",
+          "description": "medianAdjacent(d, 1) selects median of indices {0,1,2} over [30,10,20], which is 2",
+          "preconditions": ["(not (= pre_d 0))", "(= pre_a 1)"],
+          "contracts": {
+            "Interface.Less": ["(= result0 (< (arr3 arg1) (arr3 arg2)))"]
+          },
+          "postconditions": ["(= post_m 2)"],
+          "expect": "unsat"
+        },
+        {
+          "id": "medianAdjacent_wrong",
+          "description": "Counterexample: medianAdjacent(d, 1) does not return 1 on [30,10,20]",
+          "preconditions": ["(not (= pre_d 0))", "(= pre_a 1)"],
+          "contracts": {
+            "Interface.Less": ["(= result0 (< (arr3 arg1) (arr3 arg2)))"]
+          },
+          "postconditions": ["(= post_m 1)"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "Interface"},
+        {"name": "a", "type": "int"},
+        {"name": "b", "type": "int"}
+      ],
+      "steps": [
+        {"call": "choosePivot", "args": ["d", "a", "b"], "returns": ["piv", "hint"]}
+      ],
+      "cases": [
+        {
+          "id": "choosePivot_short_static",
+          "description": "For 1 <= b - a < 8, choosePivot picks static pivot in [a, b) with increasingHint (1)",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(>= pre_a 0)",
+            "(<= pre_a 1000)",
+            "(>= (- pre_b pre_a) 1)",
+            "(< (- pre_b pre_a) 8)"
+          ],
+          "opaque": ["medianAdjacent", "median"],
+          "postconditions": [
+            "(and (<= pre_a post_piv) (< post_piv pre_b))",
+            "(= post_hint 1)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "choosePivot_med3_increasing",
+          "description": "For 8 <= b - a < 50 on increasing order, choosePivot returns pivot in [a, b) and increasingHint (1)",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(>= pre_a 0)",
+            "(<= pre_a 1000)",
+            "(>= (- pre_b pre_a) 8)",
+            "(< (- pre_b pre_a) 50)"
+          ],
+          "opaque": ["medianAdjacent"],
+          "contracts": {
+            "Interface.Less": ["(= result0 (< arg1 arg2))"]
+          },
+          "postconditions": [
+            "(and (<= pre_a post_piv) (< post_piv pre_b))",
+            "(= post_hint 1)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "choosePivot_med3_never_decreasing_hint",
+          "description": "For 8 <= b - a < 50, median-of-3 does at most 3 swaps (< maxSwaps=12), so hint is never decreasingHint (2)",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(>= pre_a 0)",
+            "(<= pre_a 1000)",
+            "(>= (- pre_b pre_a) 8)",
+            "(< (- pre_b pre_a) 50)"
+          ],
+          "opaque": ["medianAdjacent"],
+          "postconditions": [
+            "(and (<= pre_a post_piv) (< post_piv pre_b))",
+            "(not (= post_hint 2))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "choosePivot_med3_decreasing_not_increasing_wrong",
+          "description": "Counterexample: on decreasing order with 8 <= b - a < 50, hint is unknownHint (0), not increasingHint (1)",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(= pre_a 0)",
+            "(= pre_b 16)"
+          ],
+          "opaque": ["medianAdjacent"],
+          "contracts": {
+            "Interface.Less": ["(= result0 (> arg1 arg2))"]
+          },
+          "postconditions": ["(= post_hint 1)"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "Interface"},
+        {"name": "a", "type": "int"},
+        {"name": "b", "type": "int"}
+      ],
+      "steps": [
+        {"call": "partialInsertionSort", "args": ["d", "a", "b"], "returns": ["ok"]}
+      ],
+      "cases": [
+        {
+          "id": "partialInsertionSort_sorted_true",
+          "description": "partialInsertionSort returns true on an already-sorted range of length 1..3",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(= pre_a 0)",
+            "(>= pre_b 1)",
+            "(<= pre_b 3)"
+          ],
+          "contracts": {
+            "Interface.Less": ["(= result0 (< arg1 arg2))"]
+          },
+          "postconditions": ["post_ok"],
+          "max_loop_unroll": 3,
+          "expect": "unsat"
+        },
+        {
+          "id": "partialInsertionSort_short_unsorted_false",
+          "description": "partialInsertionSort returns false on a short (<50) unsorted range without shifting",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(= pre_a 0)",
+            "(>= pre_b 2)",
+            "(<= pre_b 4)"
+          ],
+          "contracts": {
+            "Interface.Less": ["(= result0 (> arg1 arg2))"]
+          },
+          "postconditions": ["(not post_ok)"],
+          "max_loop_unroll": 4,
+          "expect": "unsat"
+        },
+        {
+          "id": "partialInsertionSort_short_unsorted_true_wrong",
+          "description": "Counterexample: partialInsertionSort does not sort a short unsorted range",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(= pre_a 0)",
+            "(= pre_b 4)"
+          ],
+          "contracts": {
+            "Interface.Less": ["(= result0 (> arg1 arg2))"]
+          },
+          "postconditions": ["post_ok"],
+          "max_loop_unroll": 4,
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "Interface"},
+        {"name": "a", "type": "int"},
+        {"name": "b", "type": "int"},
+        {"name": "pivot", "type": "int"}
+      ],
+      "steps": [
+        {"call": "partition", "args": ["d", "a", "b", "pivot"], "returns": ["newpiv", "already"]}
+      ],
+      "cases": [
+        {
+          "id": "partition_sorted_pivot_first",
+          "description": "On increasing data with pivot==a, partition returns newpivot==a and alreadyPartitioned==true",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(>= pre_a 0)",
+            "(<= pre_a 100)",
+            "(= pre_pivot pre_a)",
+            "(>= (- pre_b pre_a) 1)",
+            "(<= (- pre_b pre_a) 5)"
+          ],
+          "contracts": {
+            "Interface.Less": ["(= result0 (< arg1 arg2))"]
+          },
+          "postconditions": [
+            "(= post_newpiv pre_a)",
+            "post_already"
+          ],
+          "max_loop_unroll": 6,
+          "expect": "unsat"
+        },
+        {
+          "id": "partition_sorted_already_false_wrong",
+          "description": "Counterexample: alreadyPartitioned is true (not false) on sorted data with pivot==a",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(= pre_a 0)",
+            "(= pre_b 4)",
+            "(= pre_pivot 0)"
+          ],
+          "contracts": {
+            "Interface.Less": ["(= result0 (< arg1 arg2))"]
+          },
+          "postconditions": ["(not post_already)"],
+          "max_loop_unroll": 6,
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "Interface"},
+        {"name": "a", "type": "int"},
+        {"name": "b", "type": "int"},
+        {"name": "pivot", "type": "int"}
+      ],
+      "steps": [
+        {"call": "partitionEqual", "args": ["d", "a", "b", "pivot"], "returns": ["newpiv"]}
+      ],
+      "cases": [
+        {
+          "id": "partitionEqual_strictly_increasing",
+          "description": "On strictly increasing data with pivot==a, only data[a] equals pivot so newpivot==a+1",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(>= pre_a 0)",
+            "(<= pre_a 100)",
+            "(= pre_pivot pre_a)",
+            "(>= (- pre_b pre_a) 1)",
+            "(<= (- pre_b pre_a) 5)"
+          ],
+          "contracts": {
+            "Interface.Less": ["(= result0 (< arg1 arg2))"]
+          },
+          "postconditions": ["(= post_newpiv (+ pre_a 1))"],
+          "max_loop_unroll": 6,
+          "expect": "unsat"
+        },
+        {
+          "id": "partitionEqual_all_equal",
+          "description": "When all elements compare equal (Less always false), partitionEqual advances newpivot to b",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(>= pre_a 0)",
+            "(<= pre_a 100)",
+            "(= pre_pivot pre_a)",
+            "(>= (- pre_b pre_a) 1)",
+            "(<= (- pre_b pre_a) 5)"
+          ],
+          "contracts": {
+            "Interface.Less": ["(= result0 false)"]
+          },
+          "postconditions": ["(= post_newpiv pre_b)"],
+          "max_loop_unroll": 6,
+          "expect": "unsat"
+        },
+        {
+          "id": "partitionEqual_strictly_increasing_wrong",
+          "description": "Counterexample: on strictly increasing data of len 4, newpivot is a+1 (1), not b (4)",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(= pre_a 0)",
+            "(= pre_b 4)",
+            "(= pre_pivot 0)"
+          ],
+          "contracts": {
+            "Interface.Less": ["(= result0 (< arg1 arg2))"]
+          },
+          "postconditions": ["(= post_newpiv pre_b)"],
+          "max_loop_unroll": 6,
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "Interface"},
+        {"name": "a", "type": "int"},
+        {"name": "b", "type": "int"}
+      ],
+      "steps": [
+        {"call": "insertionSort", "args": ["d", "a", "b"]}
+      ],
+      "cases": [
+        {
+          "id": "insertionSort_sorted_terminates",
+          "description": "insertionSort on an already-sorted range of length <= 5 terminates safely within 4 outer iterations",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(>= pre_a 0)",
+            "(<= pre_a 100)",
+            "(>= (- pre_b pre_a) 0)",
+            "(<= (- pre_b pre_a) 5)"
+          ],
+          "contracts": {
+            "Interface.Less": ["(= result0 (< arg1 arg2))"]
+          },
+          "postconditions": ["true"],
+          "max_loop_unroll": 4,
+          "expect": "unsat"
+        },
+        {
+          "id": "insertionSort_unroll_exhaustion",
+          "description": "Loop bound counterexample: length 6 requires 5 outer iterations, exhausting max_loop_unroll 3",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(= pre_a 0)",
+            "(= pre_b 6)"
+          ],
+          "contracts": {
+            "Interface.Less": ["(= result0 (< arg1 arg2))"]
+          },
+          "postconditions": ["true"],
+          "max_loop_unroll": 3,
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "Interface"}
+      ],
+      "steps": [
+        {"call": "Sort", "args": ["d"]}
+      ],
+      "cases": [
+        {
+          "id": "Sort_len_le1_noop",
+          "description": "Sort returns immediately without error when Len() <= 1",
+          "preconditions": ["(not (= pre_d 0))"],
+          "opaque": ["pdqsort"],
+          "contracts": {
+            "Interface.Len": ["(and (>= result0 0) (<= result0 1))"]
+          },
+          "postconditions": ["true"],
+          "expect": "unsat"
+        },
+        {
+          "id": "Sort_nil_interface_trap",
+          "description": "Safety trap: calling Sort on nil Interface panics on Len() dispatch",
+          "preconditions": ["(= pre_d 0)"],
+          "opaque": ["pdqsort"],
+          "postconditions": ["true"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "Interface"}
+      ],
+      "steps": [
+        {"call": "Reverse", "args": ["d"], "returns": ["rev"]}
+      ],
+      "cases": [
+        {
+          "id": "Reverse_returns_nonnil",
+          "description": "Reverse always returns a non-nil Interface wrapper (&reverse{data})",
+          "postconditions": ["(not (= post_rev 0))"],
+          "expect": "unsat"
+        },
+        {
+          "id": "Reverse_returns_nil_wrong",
+          "description": "Counterexample: Reverse never returns nil, even for nil input",
+          "preconditions": ["(= pre_d 0)"],
+          "postconditions": ["(= post_rev 0)"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "Interface"},
+        {"name": "a", "type": "int"},
+        {"name": "b", "type": "int"}
+      ],
+      "steps": [
+        {"call": "reverseRange", "args": ["d", "a", "b"]}
+      ],
+      "cases": [
+        {
+          "id": "reverseRange_terminates_half_len",
+          "description": "reverseRange on length <= 8 terminates safely in at most 4 loop iterations",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(>= pre_a 0)",
+            "(<= pre_a 100)",
+            "(>= (- pre_b pre_a) 0)",
+            "(<= (- pre_b pre_a) 8)"
+          ],
+          "postconditions": ["true"],
+          "max_loop_unroll": 4,
+          "expect": "unsat"
+        },
+        {
+          "id": "reverseRange_unroll_exhaustion",
+          "description": "Loop bound counterexample: length 8 requires 4 swaps, exhausting max_loop_unroll 3",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(= pre_a 0)",
+            "(= pre_b 8)"
+          ],
+          "postconditions": ["true"],
+          "max_loop_unroll": 3,
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "Interface"},
+        {"name": "a", "type": "int"},
+        {"name": "b", "type": "int"},
+        {"name": "n", "type": "int"}
+      ],
+      "steps": [
+        {"call": "swapRange", "args": ["d", "a", "b", "n"]}
+      ],
+      "cases": [
+        {
+          "id": "swapRange_terminates_in_n",
+          "description": "swapRange for 0 <= n <= 5 terminates safely in at most 5 iterations",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(>= pre_a 0)", "(<= pre_a 100)",
+            "(>= pre_b 0)", "(<= pre_b 100)",
+            "(>= pre_n 0)", "(<= pre_n 5)"
+          ],
+          "postconditions": ["true"],
+          "max_loop_unroll": 5,
+          "expect": "unsat"
+        },
+        {
+          "id": "swapRange_unroll_exhaustion",
+          "description": "Loop bound counterexample: n=5 exhausts max_loop_unroll 4",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(= pre_a 0)",
+            "(= pre_b 10)",
+            "(= pre_n 5)"
+          ],
+          "postconditions": ["true"],
+          "max_loop_unroll": 4,
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "Interface"},
+        {"name": "a", "type": "int"},
+        {"name": "m", "type": "int"},
+        {"name": "b", "type": "int"}
+      ],
+      "steps": [
+        {"call": "rotate", "args": ["d", "a", "m", "b"]}
+      ],
+      "cases": [
+        {
+          "id": "rotate_terminates_small",
+          "description": "rotate on non-degenerate split (a=0, m=2, b=5) terminates safely within loop bound 4",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(= pre_a 0)",
+            "(= pre_m 2)",
+            "(= pre_b 5)"
+          ],
+          "postconditions": ["true"],
+          "max_loop_unroll": 4,
+          "expect": "unsat"
+        },
+        {
+          "id": "rotate_degenerate_unroll_exhaustion",
+          "description": "Counterexample: degenerate rotate (a==m) loops forever since i==0 != j, triggering loop_exhaustion",
+          "preconditions": [
+            "(not (= pre_d 0))",
+            "(= pre_a 0)",
+            "(= pre_m 0)",
+            "(= pre_b 3)"
+          ],
+          "postconditions": ["true"],
+          "max_loop_unroll": 4,
+          "expect": "sat"
+        }
+      ]
+    }
+  ]
+}

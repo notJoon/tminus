@@ -1,0 +1,822 @@
+{
+  "suite_name": "net/netip",
+  "package_dir": "${GOROOT}/src/net/netip",
+  "specs": [
+    {
+      "decls": [
+        {"name": "u", "type": "uint128"}
+      ],
+      "steps": [
+        {"call": "uint128.isZero", "receiver": "u", "returns": ["z"]}
+      ],
+      "cases": [
+        {
+          "id": "uint128_isZero_iff_hi_and_lo_zero",
+          "description": "u.isZero() holds iff both u.hi == 0 and u.lo == 0",
+          "observe": ["u.hi", "u.lo"],
+          "postconditions": [
+            "(= post_z (and (= pre_u.hi 0) (= pre_u.lo 0)))"
+          ]
+        },
+        {
+          "id": "uint128_isZero_lo_only_counterexample",
+          "description": "Counterexample: u.lo == 0 alone does not imply u.isZero() when u.hi != 0",
+          "observe": ["u.hi", "u.lo"],
+          "preconditions": ["(= pre_u.lo 0)"],
+          "postconditions": ["post_z"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "id": "uint128_and_commutative_and_zero_absorbs",
+      "description": "uint128.and is commutative and {0, 0} is an absorbing element",
+      "decls": [
+        {"name": "u", "type": "uint128"},
+        {"name": "m", "type": "uint128"},
+        {"name": "zero", "type": "uint128"}
+      ],
+      "observe": ["zero.hi", "zero.lo"],
+      "preconditions": [
+        "(= pre_zero.hi 0)",
+        "(= pre_zero.lo 0)"
+      ],
+      "steps": [
+        {"call": "uint128.and", "receiver": "u", "args": ["m"], "returns": ["um"]},
+        {"call": "uint128.and", "receiver": "m", "args": ["u"], "returns": ["mu"]},
+        {"call": "uint128.and", "receiver": "u", "args": ["zero"], "returns": ["uz"]}
+      ],
+      "postconditions": [
+        "(= (select post_um 0) (select post_mu 0))",
+        "(= (select post_um 1) (select post_mu 1))",
+        "(= (select post_uz 0) 0)",
+        "(= (select post_uz 1) 0)"
+      ]
+    },
+    {
+      "id": "uint128_or_commutative_and_allones_absorbs",
+      "description": "uint128.or is commutative and {MaxUint64, MaxUint64} is an absorbing element",
+      "decls": [
+        {"name": "u", "type": "uint128"},
+        {"name": "m", "type": "uint128"},
+        {"name": "ones", "type": "uint128"}
+      ],
+      "observe": ["ones.hi", "ones.lo"],
+      "preconditions": [
+        "(= pre_ones.hi 18446744073709551615)",
+        "(= pre_ones.lo 18446744073709551615)"
+      ],
+      "steps": [
+        {"call": "uint128.or", "receiver": "u", "args": ["m"], "returns": ["um"]},
+        {"call": "uint128.or", "receiver": "m", "args": ["u"], "returns": ["mu"]},
+        {"call": "uint128.or", "receiver": "u", "args": ["ones"], "returns": ["uo"]}
+      ],
+      "postconditions": [
+        "(= (select post_um 0) (select post_mu 0))",
+        "(= (select post_um 1) (select post_mu 1))",
+        "(= (select post_uo 0) 18446744073709551615)",
+        "(= (select post_uo 1) 18446744073709551615)"
+      ]
+    },
+    {
+      "decls": [
+        {"name": "u", "type": "uint128"},
+        {"name": "m", "type": "uint128"}
+      ],
+      "steps": [
+        {"call": "uint128.xor", "receiver": "u", "args": ["m"], "returns": ["um"]},
+        {"call": "uint128.xor", "receiver": "m", "args": ["u"], "returns": ["mu"]},
+        {"call": "uint128.xor", "receiver": "u", "args": ["u"], "returns": ["uu"]},
+        {"call": "uint128.or", "receiver": "u", "args": ["m"], "returns": ["or_um"]}
+      ],
+      "cases": [
+        {
+          "id": "uint128_xor_comm_and_self_zero",
+          "description": "uint128.xor is commutative and u.xor(u) == {0, 0}",
+          "postconditions": [
+            "(= (select post_um 0) (select post_mu 0))",
+            "(= (select post_um 1) (select post_mu 1))",
+            "(= (select post_uu 0) 0)",
+            "(= (select post_uu 1) 0)"
+          ]
+        },
+        {
+          "id": "uint128_xor_equals_or_counterexample",
+          "description": "Counterexample: u.xor(m) != u.or(m) when u and m share a set bit",
+          "postconditions": [
+            "(and (= (select post_um 0) (select post_or_um 0)) (= (select post_um 1) (select post_or_um 1)))"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "id": "uint128_not_involution",
+      "description": "uint128.not is an involution: not(not(u)) == u",
+      "decls": [
+        {"name": "u", "type": "uint128"},
+        {"name": "v", "type": "uint128"}
+      ],
+      "observe": ["u.hi", "u.lo", "v.hi", "v.lo"],
+      "steps": [
+        {"call": "uint128.not", "receiver": "u", "returns": ["nu"]},
+        {"call": "uint128.not", "receiver": "v", "returns": ["nv"]}
+      ],
+      "postconditions": [
+        "(=> (and (= pre_v.hi (select post_nu 0)) (= pre_v.lo (select post_nu 1))) (and (= (select post_nv 0) pre_u.hi) (= (select post_nv 1) pre_u.lo)))"
+      ]
+    },
+    {
+      "decls": [
+        {"name": "u", "type": "uint128"}
+      ],
+      "steps": [
+        {"call": "uint128.addOne", "receiver": "u", "returns": ["r"]}
+      ],
+      "cases": [
+        {
+          "id": "uint128_addOne_exact_semantics",
+          "description": "addOne handles normal increment, lo->hi carry, and 128-bit wraparound",
+          "observe": ["u.hi", "u.lo"],
+          "postconditions": [
+            "(=> (< pre_u.lo 18446744073709551615) (and (= (select post_r 0) pre_u.hi) (= (select post_r 1) (+ pre_u.lo 1))))",
+            "(=> (and (= pre_u.lo 18446744073709551615) (< pre_u.hi 18446744073709551615)) (and (= (select post_r 0) (+ pre_u.hi 1)) (= (select post_r 1) 0)))",
+            "(=> (and (= pre_u.lo 18446744073709551615) (= pre_u.hi 18446744073709551615)) (and (= (select post_r 0) 0) (= (select post_r 1) 0)))"
+          ]
+        },
+        {
+          "id": "uint128_addOne_lo_wrap_counterexample",
+          "description": "Counterexample: r.lo == u.lo + 1 fails when u.lo == MaxUint64",
+          "observe": ["u.lo"],
+          "postconditions": [
+            "(= (select post_r 1) (+ pre_u.lo 1))"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "u", "type": "uint128"}
+      ],
+      "steps": [
+        {"call": "uint128.subOne", "receiver": "u", "returns": ["r"]}
+      ],
+      "cases": [
+        {
+          "id": "uint128_subOne_exact_semantics",
+          "description": "subOne handles normal decrement, hi->lo borrow, and 128-bit underflow",
+          "observe": ["u.hi", "u.lo"],
+          "postconditions": [
+            "(=> (> pre_u.lo 0) (and (= (select post_r 0) pre_u.hi) (= (select post_r 1) (- pre_u.lo 1))))",
+            "(=> (and (= pre_u.lo 0) (> pre_u.hi 0)) (and (= (select post_r 0) (- pre_u.hi 1)) (= (select post_r 1) 18446744073709551615)))",
+            "(=> (and (= pre_u.lo 0) (= pre_u.hi 0)) (and (= (select post_r 0) 18446744073709551615) (= (select post_r 1) 18446744073709551615)))"
+          ]
+        },
+        {
+          "id": "uint128_subOne_borrow_counterexample",
+          "description": "Counterexample: r.hi == u.hi fails when u.lo == 0 due to borrow",
+          "observe": ["u.hi"],
+          "postconditions": [
+            "(= (select post_r 0) pre_u.hi)"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "id": "uint128_addOne_subOne_inverse",
+      "description": "subOne(addOne(u)) == u for all 128-bit values including wraparound",
+      "decls": [
+        {"name": "u", "type": "uint128"},
+        {"name": "v", "type": "uint128"}
+      ],
+      "observe": ["u.hi", "u.lo", "v.hi", "v.lo"],
+      "steps": [
+        {"call": "uint128.addOne", "receiver": "u", "returns": ["inc"]},
+        {"call": "uint128.subOne", "receiver": "v", "returns": ["dec"]}
+      ],
+      "postconditions": [
+        "(=> (and (= pre_v.hi (select post_inc 0)) (= pre_v.lo (select post_inc 1))) (and (= (select post_dec 0) pre_u.hi) (= (select post_dec 1) pre_u.lo)))"
+      ]
+    },
+    {
+      "decls": [
+        {"name": "n", "type": "int"}
+      ],
+      "steps": [
+        {"call": "mask6", "args": ["n"], "returns": ["m"]}
+      ],
+      "cases": [
+        {
+          "id": "mask6_valid_range_and_boundaries",
+          "description": "mask6(n) is safe for 0 <= n <= 128 and matches exact boundary masks at 0, 64, 128",
+          "preconditions": [
+            "(>= pre_n 0)",
+            "(<= pre_n 128)"
+          ],
+          "postconditions": [
+            "(=> (= pre_n 0) (and (= (select post_m 0) 0) (= (select post_m 1) 0)))",
+            "(=> (= pre_n 64) (and (= (select post_m 0) 18446744073709551615) (= (select post_m 1) 0)))",
+            "(=> (= pre_n 128) (and (= (select post_m 0) 18446744073709551615) (= (select post_m 1) 18446744073709551615)))",
+            "(=> (<= pre_n 64) (= (select post_m 1) 0))",
+            "(=> (>= pre_n 64) (= (select post_m 0) 18446744073709551615))"
+          ]
+        },
+        {
+          "id": "mask6_out_of_range_shift_panic_counterexample",
+          "description": "Counterexample: mask6(n) panics on negative shift when n < 0 or n > 128",
+          "postconditions": ["true"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "u", "type": "uint128"},
+        {"name": "bit", "type": "uint8"}
+      ],
+      "steps": [
+        {"call": "uint128.bitsClearedFrom", "receiver": "u", "args": ["bit"], "returns": ["cl"]},
+        {"call": "uint128.bitsSetFrom", "receiver": "u", "args": ["bit"], "returns": ["st"]}
+      ],
+      "cases": [
+        {
+          "id": "uint128_bitsCleared_bitsSet_at_0",
+          "description": "At bit=0, bitsClearedFrom yields {0,0} and bitsSetFrom yields {MaxUint64,MaxUint64}",
+          "preconditions": ["(= pre_bit 0)"],
+          "postconditions": [
+            "(= (select post_cl 0) 0)",
+            "(= (select post_cl 1) 0)",
+            "(= (select post_st 0) 18446744073709551615)",
+            "(= (select post_st 1) 18446744073709551615)"
+          ]
+        },
+        {
+          "id": "uint128_bitsCleared_bitsSet_at_64",
+          "description": "At bit=64, bitsClearedFrom clears lo while preserving hi; bitsSetFrom sets lo to MaxUint64 while preserving hi",
+          "observe": ["u.hi"],
+          "preconditions": ["(= pre_bit 64)"],
+          "postconditions": [
+            "(= (select post_cl 0) pre_u.hi)",
+            "(= (select post_cl 1) 0)",
+            "(= (select post_st 0) pre_u.hi)",
+            "(= (select post_st 1) 18446744073709551615)"
+          ]
+        },
+        {
+          "id": "uint128_bitsClearedFrom_oob_counterexample",
+          "description": "Counterexample: bit > 128 triggers negative shift panic in mask6",
+          "preconditions": ["(> pre_bit 128)"],
+          "postconditions": ["true"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "ip", "type": "Addr"}
+      ],
+      "steps": [
+        {"call": "Addr.v4", "receiver": "ip", "args": ["0"], "returns": ["b0"]},
+        {"call": "Addr.v4", "receiver": "ip", "args": ["1"], "returns": ["b1"]},
+        {"call": "Addr.v4", "receiver": "ip", "args": ["2"], "returns": ["b2"]},
+        {"call": "Addr.v4", "receiver": "ip", "args": ["3"], "returns": ["b3"]}
+      ],
+      "cases": [
+        {
+          "id": "Addr_v4_big_endian_reassembly",
+          "description": "Addr.v4(0..3) extracts the low 32 bits of ip.addr.lo in big-endian byte order",
+          "observe": ["ip.addr.lo"],
+          "postconditions": [
+            "(= (+ (* post_b0 16777216) (* post_b1 65536) (* post_b2 256) post_b3) (mod pre_ip.addr.lo 4294967296))"
+          ]
+        },
+        {
+          "id": "Addr_v4_little_endian_counterexample",
+          "description": "Counterexample: Addr.v4(0) is the MSB, not the LSB of ip.addr.lo",
+          "observe": ["ip.addr.lo"],
+          "postconditions": [
+            "(= post_b0 (mod pre_ip.addr.lo 256))"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "ip", "type": "Addr"},
+        {"name": "port", "type": "uint16"},
+        {"name": "ap", "type": "AddrPort"}
+      ],
+      "steps": [
+        {"call": "AddrPortFrom", "args": ["ip", "port"], "returns": ["built"]},
+        {"call": "AddrPort.Addr", "receiver": "ap", "returns": ["got_ip"]},
+        {"call": "AddrPort.Port", "receiver": "ap", "returns": ["got_port"]}
+      ],
+      "cases": [
+        {
+          "id": "AddrPort_constructor_and_accessors",
+          "description": "AddrPortFrom stores ip and port; Addr() and Port() project them back",
+          "observe": ["ip.addr.hi", "ip.addr.lo", "ap.ip.addr.hi", "ap.ip.addr.lo", "ap.port"],
+          "postconditions": [
+            "(= (select post_built 0) pre_ip.addr.hi)",
+            "(= (select post_built 1) pre_ip.addr.lo)",
+            "(= (select post_got_ip 0) pre_ap.ip.addr.hi)",
+            "(= (select post_got_ip 1) pre_ap.ip.addr.lo)",
+            "(= post_got_port pre_ap.port)"
+          ]
+        },
+        {
+          "id": "AddrPort_port_mismatch_counterexample",
+          "description": "Counterexample: AddrPort.Port() does not return ap.port + 1",
+          "observe": ["ap.port"],
+          "postconditions": [
+            "(= post_got_port (+ pre_ap.port 1))"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "p", "type": "Prefix"}
+      ],
+      "steps": [
+        {"call": "Prefix.IsValid", "receiver": "p", "returns": ["valid"]},
+        {"call": "Prefix.Bits", "receiver": "p", "returns": ["bits"]},
+        {"call": "Prefix.isZero", "receiver": "p", "returns": ["zero"]},
+        {"call": "Prefix.Addr", "receiver": "p", "returns": ["addr"]}
+      ],
+      "cases": [
+        {
+          "id": "Prefix_IsValid_Bits_isZero_invariants",
+          "description": "Prefix.IsValid() <=> Prefix.Bits() >= 0; invalid => Bits() == -1; isZero() => !IsValid()",
+          "observe": ["p.bitsPlusOne", "p.ip.addr.hi", "p.ip.addr.lo"],
+          "postconditions": [
+            "(= post_valid (>= post_bits 0))",
+            "(=> (not post_valid) (= post_bits (- 1)))",
+            "(=> post_zero (not post_valid))",
+            "(= (select post_addr 0) pre_p.ip.addr.hi)",
+            "(= (select post_addr 1) pre_p.ip.addr.lo)"
+          ]
+        },
+        {
+          "id": "Prefix_invalid_implies_isZero_counterexample",
+          "description": "Counterexample: !p.IsValid() does not imply p.isZero() when ip is non-zero",
+          "preconditions": [],
+          "postconditions": [
+            "(=> (not post_valid) post_zero)"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "id": "Prefix_Contains_invalid_prefix_always_false",
+      "description": "An invalid Prefix (bitsPlusOne == 0) never contains any Addr",
+      "decls": [
+        {"name": "p", "type": "Prefix"},
+        {"name": "ip", "type": "Addr"}
+      ],
+      "observe": ["p.bitsPlusOne"],
+      "opaque_function": ["Addr.hasZone", "Addr.BitLen", "Addr.Is4"],
+      "preconditions": [
+        "(= pre_p.bitsPlusOne 0)"
+      ],
+      "steps": [
+        {"call": "Prefix.Contains", "receiver": "p", "args": ["ip"], "returns": ["ok"]}
+      ],
+      "postconditions": [
+        "(not post_ok)"
+      ]
+    },
+    {
+      "id": "Prefix_Contains_zoned_ip_always_false",
+      "description": "Prefix.Contains returns false whenever ip has an IPv6 zone",
+      "decls": [
+        {"name": "p", "type": "Prefix"},
+        {"name": "ip", "type": "Addr"}
+      ],
+      "opaque_function": ["Addr.hasZone", "Addr.BitLen", "Addr.Is4"],
+      "contracts": {
+        "Addr.hasZone": ["(= result0 true)"]
+      },
+      "steps": [
+        {"call": "Prefix.Contains", "receiver": "p", "args": ["ip"], "returns": ["ok"]}
+      ],
+      "postconditions": [
+        "(not post_ok)"
+      ]
+    },
+    {
+      "decls": [
+        {"name": "p", "type": "Prefix"},
+        {"name": "ip", "type": "Addr"}
+      ],
+      "steps": [
+        {"call": "Prefix.Contains", "receiver": "p", "args": ["ip"], "returns": ["ok"]}
+      ],
+      "cases": [
+        {
+          "id": "Prefix_Contains_ipv4_reflexive",
+          "description": "Any valid IPv4 prefix contains its own base address",
+          "observe": ["p.bitsPlusOne", "p.ip.addr.lo", "ip.addr.lo"],
+          "opaque_function": ["Addr.hasZone", "Addr.BitLen", "Addr.Is4"],
+          "contracts": {
+            "Addr.hasZone": ["(= result0 false)"],
+            "Addr.BitLen": ["(= result0 32)"],
+            "Addr.Is4": ["(= result0 true)"]
+          },
+          "preconditions": [
+            "(>= pre_p.bitsPlusOne 1)",
+            "(<= pre_p.bitsPlusOne 33)",
+            "(= pre_ip.addr.lo pre_p.ip.addr.lo)"
+          ],
+          "postconditions": ["post_ok"]
+        },
+        {
+          "id": "Prefix_Contains_ipv4_slash0_all_contained",
+          "description": "An IPv4 /0 prefix contains every IPv4-mapped address (0xffff00000000..0xffffffffffff)",
+          "observe": ["p.bitsPlusOne", "p.ip.addr.lo", "ip.addr.lo"],
+          "opaque_function": ["Addr.hasZone", "Addr.BitLen", "Addr.Is4"],
+          "contracts": {
+            "Addr.hasZone": ["(= result0 false)"],
+            "Addr.BitLen": ["(= result0 32)"],
+            "Addr.Is4": ["(= result0 true)"]
+          },
+          "preconditions": [
+            "(= pre_p.bitsPlusOne 1)",
+            "(>= pre_p.ip.addr.lo 281470681743360)",
+            "(<= pre_p.ip.addr.lo 281474976710655)",
+            "(>= pre_ip.addr.lo 281470681743360)",
+            "(<= pre_ip.addr.lo 281474976710655)"
+          ],
+          "postconditions": ["post_ok"]
+        },
+        {
+          "id": "Prefix_Contains_ipv4_slash24_all_contained_counterexample",
+          "description": "Counterexample: an IPv4 /24 prefix does not contain an address with different upper 24 bits",
+          "observe": ["p.bitsPlusOne", "p.ip.addr.hi", "p.ip.addr.lo", "ip.addr.hi", "ip.addr.lo"],
+          "opaque_function": ["Addr.hasZone", "Addr.BitLen", "Addr.Is4"],
+          "contracts": {
+            "Addr.hasZone": ["(= result0 false)"],
+            "Addr.BitLen": ["(= result0 32)"],
+            "Addr.Is4": ["(= result0 true)"]
+          },
+          "preconditions": [
+            "(= pre_p.bitsPlusOne 25)",
+            "(= pre_p.ip.addr.hi 0)",
+            "(= pre_ip.addr.hi 0)",
+            "(>= pre_p.ip.addr.lo 281470681743360)",
+            "(<= pre_p.ip.addr.lo 281474976710655)",
+            "(>= pre_ip.addr.lo 281470681743360)",
+            "(<= pre_ip.addr.lo 281474976710655)"
+          ],
+          "postconditions": ["post_ok"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "id": "Prefix_Contains_ipv4_symmetry",
+      "description": "IPv4 Prefix.Contains is symmetric for equal prefix lengths: Prefix{a,k}.Contains(b) <=> Prefix{b,k}.Contains(a)",
+      "decls": [
+        {"name": "p1", "type": "Prefix"},
+        {"name": "p2", "type": "Prefix"},
+        {"name": "a", "type": "Addr"},
+        {"name": "b", "type": "Addr"}
+      ],
+      "observe": ["p1.bitsPlusOne", "p2.bitsPlusOne", "p1.ip.addr.lo", "p2.ip.addr.lo", "a.addr.lo", "b.addr.lo"],
+      "opaque_function": ["Addr.hasZone", "Addr.BitLen", "Addr.Is4"],
+      "contracts": {
+        "Addr.hasZone": ["(= result0 false)"],
+        "Addr.BitLen": ["(= result0 32)"],
+        "Addr.Is4": ["(= result0 true)"]
+      },
+      "preconditions": [
+        "(>= pre_p1.bitsPlusOne 1)",
+        "(<= pre_p1.bitsPlusOne 33)",
+        "(= pre_p1.bitsPlusOne pre_p2.bitsPlusOne)",
+        "(= pre_p1.ip.addr.lo pre_a.addr.lo)",
+        "(= pre_p2.ip.addr.lo pre_b.addr.lo)"
+      ],
+      "steps": [
+        {"call": "Prefix.Contains", "receiver": "p1", "args": ["b"], "returns": ["ab"]},
+        {"call": "Prefix.Contains", "receiver": "p2", "args": ["a"], "returns": ["ba"]}
+      ],
+      "postconditions": [
+        "(= post_ab post_ba)"
+      ]
+    },
+    {
+      "id": "Prefix_Contains_ipv4_monotonic_in_prefix_len",
+      "description": "A shorter IPv4 prefix on the same base address is a superset of a longer prefix",
+      "decls": [
+        {"name": "p_short", "type": "Prefix"},
+        {"name": "p_long", "type": "Prefix"},
+        {"name": "ip", "type": "Addr"}
+      ],
+      "observe": ["p_short.bitsPlusOne", "p_long.bitsPlusOne", "p_short.ip.addr.hi", "p_short.ip.addr.lo", "p_long.ip.addr.hi", "p_long.ip.addr.lo", "ip.addr.hi", "ip.addr.lo"],
+      "opaque_function": ["Addr.hasZone", "Addr.BitLen", "Addr.Is4"],
+      "contracts": {
+        "Addr.hasZone": ["(= result0 false)"],
+        "Addr.BitLen": ["(= result0 32)"],
+        "Addr.Is4": ["(= result0 true)"]
+      },
+      "preconditions": [
+        "(>= pre_p_short.bitsPlusOne 1)",
+        "(<= pre_p_short.bitsPlusOne pre_p_long.bitsPlusOne)",
+        "(<= pre_p_long.bitsPlusOne 33)",
+        "(= pre_p_short.ip.addr.hi 0)",
+        "(= pre_p_long.ip.addr.hi 0)",
+        "(= pre_ip.addr.hi 0)",
+        "(= pre_p_short.ip.addr.lo pre_p_long.ip.addr.lo)",
+        "(>= pre_p_short.ip.addr.lo 281470681743360)",
+        "(<= pre_p_short.ip.addr.lo 281474976710655)",
+        "(>= pre_ip.addr.lo 281470681743360)",
+        "(<= pre_ip.addr.lo 281474976710655)"
+      ],
+      "steps": [
+        {"call": "Prefix.Contains", "receiver": "p_long", "args": ["ip"], "returns": ["in_long"]},
+        {"call": "Prefix.Contains", "receiver": "p_short", "args": ["ip"], "returns": ["in_short"]}
+      ],
+      "postconditions": [
+        "(=> post_in_long post_in_short)"
+      ]
+    },
+    {
+      "decls": [
+        {"name": "p", "type": "Prefix"},
+        {"name": "ip", "type": "Addr"}
+      ],
+      "steps": [
+        {"call": "Prefix.Contains", "receiver": "p", "args": ["ip"], "returns": ["ok"]}
+      ],
+      "cases": [
+        {
+          "id": "Prefix_Contains_ipv6_reflexive",
+          "description": "Any valid IPv6 prefix contains its own base address",
+          "observe": ["p.bitsPlusOne", "p.ip.addr.hi", "p.ip.addr.lo", "ip.addr.hi", "ip.addr.lo"],
+          "opaque_function": ["Addr.hasZone", "Addr.BitLen", "Addr.Is4"],
+          "contracts": {
+            "Addr.hasZone": ["(= result0 false)"],
+            "Addr.BitLen": ["(= result0 128)"],
+            "Addr.Is4": ["(= result0 false)"]
+          },
+          "preconditions": [
+            "(>= pre_p.bitsPlusOne 1)",
+            "(<= pre_p.bitsPlusOne 129)",
+            "(= pre_ip.addr.hi pre_p.ip.addr.hi)",
+            "(= pre_ip.addr.lo pre_p.ip.addr.lo)"
+          ],
+          "postconditions": ["post_ok"]
+        },
+        {
+          "id": "Prefix_Contains_ipv6_slash0_all_contained",
+          "description": "An IPv6 /0 prefix contains every IPv6 address",
+          "observe": ["p.bitsPlusOne"],
+          "opaque_function": ["Addr.hasZone", "Addr.BitLen", "Addr.Is4"],
+          "contracts": {
+            "Addr.hasZone": ["(= result0 false)"],
+            "Addr.BitLen": ["(= result0 128)"],
+            "Addr.Is4": ["(= result0 false)"]
+          },
+          "preconditions": ["(= pre_p.bitsPlusOne 1)"],
+          "postconditions": ["post_ok"]
+        },
+        {
+          "id": "Prefix_Contains_ipv6_slash64_same_hi_contained",
+          "description": "An IPv6 /64 prefix contains any IPv6 address sharing its upper 64 bits (hi)",
+          "observe": ["p.bitsPlusOne", "p.ip.addr.hi", "ip.addr.hi"],
+          "opaque_function": ["Addr.hasZone", "Addr.BitLen", "Addr.Is4"],
+          "contracts": {
+            "Addr.hasZone": ["(= result0 false)"],
+            "Addr.BitLen": ["(= result0 128)"],
+            "Addr.Is4": ["(= result0 false)"]
+          },
+          "preconditions": [
+            "(= pre_p.bitsPlusOne 65)",
+            "(= pre_ip.addr.hi pre_p.ip.addr.hi)"
+          ],
+          "postconditions": ["post_ok"]
+        },
+        {
+          "id": "Prefix_Contains_ipv6_slash64_requires_lo_counterexample",
+          "description": "Counterexample: IPv6 /64 Contains does not require ip.addr.lo == p.ip.addr.lo",
+          "observe": ["p.bitsPlusOne", "p.ip.addr.hi", "p.ip.addr.lo", "ip.addr.hi", "ip.addr.lo"],
+          "opaque_function": ["Addr.hasZone", "Addr.BitLen", "Addr.Is4"],
+          "contracts": {
+            "Addr.hasZone": ["(= result0 false)"],
+            "Addr.BitLen": ["(= result0 128)"],
+            "Addr.Is4": ["(= result0 false)"]
+          },
+          "preconditions": ["(= pre_p.bitsPlusOne 65)"],
+          "postconditions": [
+            "(=> post_ok (= pre_ip.addr.lo pre_p.ip.addr.lo))"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "id": "Prefix_Contains_ipv6_symmetry",
+      "description": "IPv6 Prefix.Contains is symmetric for equal prefix lengths: Prefix{a,k}.Contains(b) <=> Prefix{b,k}.Contains(a)",
+      "decls": [
+        {"name": "p1", "type": "Prefix"},
+        {"name": "p2", "type": "Prefix"},
+        {"name": "a", "type": "Addr"},
+        {"name": "b", "type": "Addr"}
+      ],
+      "observe": ["p1.bitsPlusOne", "p2.bitsPlusOne", "p1.ip.addr.hi", "p1.ip.addr.lo", "p2.ip.addr.hi", "p2.ip.addr.lo", "a.addr.hi", "a.addr.lo", "b.addr.hi", "b.addr.lo"],
+      "opaque_function": ["Addr.hasZone", "Addr.BitLen", "Addr.Is4"],
+      "contracts": {
+        "Addr.hasZone": ["(= result0 false)"],
+        "Addr.BitLen": ["(= result0 128)"],
+        "Addr.Is4": ["(= result0 false)"]
+      },
+      "preconditions": [
+        "(>= pre_p1.bitsPlusOne 1)",
+        "(<= pre_p1.bitsPlusOne 129)",
+        "(= pre_p1.bitsPlusOne pre_p2.bitsPlusOne)",
+        "(= pre_p1.ip.addr.hi pre_a.addr.hi)",
+        "(= pre_p1.ip.addr.lo pre_a.addr.lo)",
+        "(= pre_p2.ip.addr.hi pre_b.addr.hi)",
+        "(= pre_p2.ip.addr.lo pre_b.addr.lo)"
+      ],
+      "steps": [
+        {"call": "Prefix.Contains", "receiver": "p1", "args": ["b"], "returns": ["ab"]},
+        {"call": "Prefix.Contains", "receiver": "p2", "args": ["a"], "returns": ["ba"]}
+      ],
+      "postconditions": [
+        "(= post_ab post_ba)"
+      ]
+    },
+    {
+      "decls": [
+        {"name": "p", "type": "Prefix"}
+      ],
+      "steps": [
+        {"call": "Prefix.IsSingleIP", "receiver": "p", "returns": ["single"]}
+      ],
+      "cases": [
+        {
+          "id": "Prefix_IsSingleIP_ipv4_iff_32",
+          "description": "For IPv4, Prefix.IsSingleIP() holds iff bits == 32 (bitsPlusOne == 33)",
+          "observe": ["p.bitsPlusOne"],
+          "opaque_function": ["Addr.BitLen"],
+          "contracts": {
+            "Addr.BitLen": ["(= result0 32)"]
+          },
+          "postconditions": [
+            "(= post_single (= pre_p.bitsPlusOne 33))"
+          ]
+        },
+        {
+          "id": "Prefix_IsSingleIP_ipv6_iff_128",
+          "description": "For IPv6, Prefix.IsSingleIP() holds iff bits == 128 (bitsPlusOne == 129)",
+          "observe": ["p.bitsPlusOne"],
+          "opaque_function": ["Addr.BitLen"],
+          "contracts": {
+            "Addr.BitLen": ["(= result0 128)"]
+          },
+          "postconditions": [
+            "(= post_single (= pre_p.bitsPlusOne 129))"
+          ]
+        },
+        {
+          "id": "Prefix_IsSingleIP_ipv4_slash31_counterexample",
+          "description": "Counterexample: IPv4 /31 is not a single IP",
+          "observe": ["p.bitsPlusOne"],
+          "opaque_function": ["Addr.BitLen"],
+          "contracts": {
+            "Addr.BitLen": ["(= result0 32)"]
+          },
+          "preconditions": ["(= pre_p.bitsPlusOne 32)"],
+          "postconditions": ["post_single"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "ip", "type": "Addr"}
+      ],
+      "steps": [
+        {"call": "Addr.Next", "receiver": "ip", "returns": ["nxt"]}
+      ],
+      "cases": [
+        {
+          "id": "Addr_Next_ipv4_overflow_and_step",
+          "description": "IPv4 Addr.Next returns zero Addr on 255.255.255.255 overflow, else increments lo by 1",
+          "observe": ["ip.addr.hi", "ip.addr.lo"],
+          "opaque_function": ["Addr.Is4"],
+          "contracts": {
+            "Addr.Is4": ["(= result0 true)"]
+          },
+          "preconditions": [
+            "(= pre_ip.addr.hi 0)",
+            "(>= pre_ip.addr.lo 281470681743360)",
+            "(<= pre_ip.addr.lo 281474976710655)"
+          ],
+          "postconditions": [
+            "(=> (= (mod pre_ip.addr.lo 4294967296) 4294967295) (and (= (select post_nxt 0) 0) (= (select post_nxt 1) 0)))",
+            "(=> (< (mod pre_ip.addr.lo 4294967296) 4294967295) (and (= (select post_nxt 0) 0) (= (select post_nxt 1) (+ pre_ip.addr.lo 1))))"
+          ]
+        },
+        {
+          "id": "Addr_Next_ipv4_always_increments_counterexample",
+          "description": "Counterexample: IPv4 Addr.Next overflows to zero at 255.255.255.255",
+          "observe": ["ip.addr.hi", "ip.addr.lo"],
+          "opaque_function": ["Addr.Is4"],
+          "contracts": {
+            "Addr.Is4": ["(= result0 true)"]
+          },
+          "preconditions": [
+            "(= pre_ip.addr.hi 0)",
+            "(>= pre_ip.addr.lo 281470681743360)",
+            "(<= pre_ip.addr.lo 281474976710655)"
+          ],
+          "postconditions": [
+            "(= (select post_nxt 1) (+ pre_ip.addr.lo 1))"
+          ],
+          "expect": "sat"
+        },
+        {
+          "id": "Addr_Next_ipv6_overflow_and_carry",
+          "description": "IPv6 Addr.Next returns zero Addr on ffff:...:ffff overflow, else increments 128-bit address",
+          "observe": ["ip.addr.hi", "ip.addr.lo"],
+          "opaque_function": ["Addr.Is4"],
+          "contracts": {
+            "Addr.Is4": ["(= result0 false)"]
+          },
+          "postconditions": [
+            "(=> (and (= pre_ip.addr.hi 18446744073709551615) (= pre_ip.addr.lo 18446744073709551615)) (and (= (select post_nxt 0) 0) (= (select post_nxt 1) 0)))",
+            "(=> (< pre_ip.addr.lo 18446744073709551615) (and (= (select post_nxt 0) pre_ip.addr.hi) (= (select post_nxt 1) (+ pre_ip.addr.lo 1))))",
+            "(=> (and (= pre_ip.addr.lo 18446744073709551615) (< pre_ip.addr.hi 18446744073709551615)) (and (= (select post_nxt 0) (+ pre_ip.addr.hi 1)) (= (select post_nxt 1) 0)))"
+          ]
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "ip", "type": "Addr"}
+      ],
+      "steps": [
+        {"call": "Addr.Prev", "receiver": "ip", "returns": ["prv"]}
+      ],
+      "cases": [
+        {
+          "id": "Addr_Prev_ipv4_underflow_and_step",
+          "description": "IPv4 Addr.Prev returns zero Addr on 0.0.0.0 underflow, else decrements lo by 1",
+          "observe": ["ip.addr.hi", "ip.addr.lo"],
+          "opaque_function": ["Addr.Is4"],
+          "contracts": {
+            "Addr.Is4": ["(= result0 true)"]
+          },
+          "preconditions": [
+            "(= pre_ip.addr.hi 0)",
+            "(>= pre_ip.addr.lo 281470681743360)",
+            "(<= pre_ip.addr.lo 281474976710655)"
+          ],
+          "postconditions": [
+            "(=> (= (mod pre_ip.addr.lo 4294967296) 0) (and (= (select post_prv 0) 0) (= (select post_prv 1) 0)))",
+            "(=> (> (mod pre_ip.addr.lo 4294967296) 0) (and (= (select post_prv 0) 0) (= (select post_prv 1) (- pre_ip.addr.lo 1))))"
+          ]
+        },
+        {
+          "id": "Addr_Prev_ipv4_always_decrements_counterexample",
+          "description": "Counterexample: IPv4 Addr.Prev underflows to zero at 0.0.0.0",
+          "observe": ["ip.addr.hi", "ip.addr.lo"],
+          "opaque_function": ["Addr.Is4"],
+          "contracts": {
+            "Addr.Is4": ["(= result0 true)"]
+          },
+          "preconditions": [
+            "(= pre_ip.addr.hi 0)",
+            "(>= pre_ip.addr.lo 281470681743360)",
+            "(<= pre_ip.addr.lo 281474976710655)"
+          ],
+          "postconditions": [
+            "(= (select post_prv 1) (- pre_ip.addr.lo 1))"
+          ],
+          "expect": "sat"
+        },
+        {
+          "id": "Addr_Prev_ipv6_underflow_and_borrow",
+          "description": "IPv6 Addr.Prev returns zero Addr on :: underflow, else decrements 128-bit address",
+          "observe": ["ip.addr.hi", "ip.addr.lo"],
+          "opaque_function": ["Addr.Is4"],
+          "contracts": {
+            "Addr.Is4": ["(= result0 false)"]
+          },
+          "postconditions": [
+            "(=> (and (= pre_ip.addr.hi 0) (= pre_ip.addr.lo 0)) (and (= (select post_prv 0) 0) (= (select post_prv 1) 0)))",
+            "(=> (> pre_ip.addr.lo 0) (and (= (select post_prv 0) pre_ip.addr.hi) (= (select post_prv 1) (- pre_ip.addr.lo 1))))",
+            "(=> (and (= pre_ip.addr.lo 0) (> pre_ip.addr.hi 0)) (and (= (select post_prv 0) (- pre_ip.addr.hi 1)) (= (select post_prv 1) 18446744073709551615)))"
+          ]
+        }
+      ]
+    }
+  ]
+}

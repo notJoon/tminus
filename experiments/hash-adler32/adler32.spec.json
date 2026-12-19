@@ -1,0 +1,216 @@
+{
+  "suite_name": "hash/adler32",
+  "package_dir": "${GOROOT}/src/hash/adler32",
+  "specs": [
+    {
+      "decls": [
+        {"name": "d", "type": "*digest"}
+      ],
+      "steps": [
+        {"call": "digest.Reset", "receiver": "d"},
+        {"call": "digest.Sum32", "receiver": "d", "returns": ["s"]}
+      ],
+      "cases": [
+        {
+          "id": "Reset_sets_initial_checksum_1",
+          "description": "Reset sets the digest state to 1 (s1=1, s2=0) regardless of prior state",
+          "postconditions": ["(= post_s 1)"],
+          "expect": "unsat"
+        },
+        {
+          "id": "Reset_not_zero_sat",
+          "description": "Counterexample: after Reset, Sum32 is 1 rather than 0",
+          "postconditions": ["(= post_s 0)"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "*digest"}
+      ],
+      "steps": [
+        {"call": "digest.Reset", "receiver": "d"},
+        {"call": "digest.Sum32", "receiver": "d", "returns": ["s1"]},
+        {"call": "digest.Reset", "receiver": "d"},
+        {"call": "digest.Sum32", "receiver": "d", "returns": ["s2"]}
+      ],
+      "cases": [
+        {
+          "id": "Reset_idempotent",
+          "description": "Calling Reset twice yields the same initial checksum 1",
+          "postconditions": ["(= post_s1 1)", "(= post_s2 1)"],
+          "expect": "unsat"
+        },
+        {
+          "id": "Reset_idempotent_wrong_sat",
+          "description": "Counterexample: two Reset calls cannot produce different checksums",
+          "postconditions": ["(distinct post_s1 post_s2)"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d1", "type": "*digest"},
+        {"name": "d2", "type": "*digest"}
+      ],
+      "steps": [
+        {"call": "digest.Sum32", "receiver": "d2", "returns": ["d2_before"]},
+        {"call": "digest.Reset", "receiver": "d1"},
+        {"call": "digest.Sum32", "receiver": "d1", "returns": ["d1_after"]},
+        {"call": "digest.Sum32", "receiver": "d2", "returns": ["d2_after"]}
+      ],
+      "cases": [
+        {
+          "id": "Reset_independent_receivers",
+          "description": "Resetting d1 sets d1 to 1 without modifying distinct digest d2",
+          "postconditions": [
+            "(= post_d1_after 1)",
+            "(= post_d2_before post_d2_after)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Reset_independent_receivers_wrong_sat",
+          "description": "Counterexample: resetting d1 does not reset distinct digest d2 to 1",
+          "postconditions": ["(= post_d2_after 1)"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "*digest"}
+      ],
+      "steps": [
+        {"call": "digest.Size", "receiver": "d", "returns": ["sz"]},
+        {"call": "digest.BlockSize", "receiver": "d", "returns": ["bs"]}
+      ],
+      "cases": [
+        {
+          "id": "Size_and_BlockSize_are_4",
+          "description": "Size and BlockSize both return 4",
+          "postconditions": [
+            "(= post_sz 4)",
+            "(= post_bs 4)",
+            "(= post_sz post_bs)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Size_wrong_sat",
+          "description": "Counterexample: Size is 4, not 8",
+          "postconditions": ["(= post_sz 8)"],
+          "expect": "sat"
+        },
+        {
+          "id": "BlockSize_wrong_sat",
+          "description": "Counterexample: BlockSize is 4, not 64",
+          "postconditions": ["(= post_bs 64)"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "*digest"}
+      ],
+      "steps": [
+        {"call": "digest.Sum32", "receiver": "d", "returns": ["s1"]},
+        {"call": "digest.Size", "receiver": "d", "returns": ["_"]},
+        {"call": "digest.BlockSize", "receiver": "d", "returns": ["_"]},
+        {"call": "digest.Sum32", "receiver": "d", "returns": ["s2"]}
+      ],
+      "cases": [
+        {
+          "id": "ReadOnly_methods_preserve_Sum32_and_uint32_bounds",
+          "description": "Sum32, Size, and BlockSize do not mutate the digest and Sum32 is in uint32 range",
+          "postconditions": [
+            "(= post_s1 post_s2)",
+            "(<= 0 post_s1)",
+            "(<= post_s1 4294967295)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Sum32_symbolic_not_fixed_to_1_sat",
+          "description": "Counterexample: an unreset symbolic digest need not equal 1",
+          "postconditions": ["(= post_s1 1)"],
+          "expect": "sat"
+        },
+        {
+          "id": "Sum32_not_restricted_to_16bit_sat",
+          "description": "Counterexample: digest holds both s1 (low 16 bits) and s2 (high 16 bits), so Sum32 can exceed 65535",
+          "postconditions": ["(< post_s1 65536)"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "*digest"}
+      ],
+      "steps": [
+        {"call": "digest.Sum32", "receiver": "d", "returns": ["s1"]},
+        {"call": "digest.Clone", "receiver": "d", "returns": ["cloned", "err"]},
+        {"call": "digest.Sum32", "receiver": "d", "returns": ["s2"]}
+      ],
+      "cases": [
+        {
+          "id": "Clone_returns_non_nil_cloner_nil_error_and_preserves_state",
+          "description": "Clone returns a non-nil hash.Cloner, a nil error, and leaves the receiver unchanged",
+          "postconditions": [
+            "(not (= post_cloned 0))",
+            "(= post_err 0)",
+            "(= post_s1 post_s2)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Clone_nil_cloner_sat",
+          "description": "Counterexample: Clone never returns a nil hash.Cloner",
+          "postconditions": ["(= post_cloned 0)"],
+          "expect": "sat"
+        },
+        {
+          "id": "Clone_non_nil_error_sat",
+          "description": "Counterexample: Clone never returns a non-nil error",
+          "postconditions": ["(not (= post_err 0))"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "*digest"}
+      ],
+      "steps": [
+        {"call": "digest.Reset", "receiver": "d"},
+        {"call": "digest.Clone", "receiver": "d", "returns": ["c1", "e1"]},
+        {"call": "digest.Clone", "receiver": "d", "returns": ["c2", "e2"]},
+        {"call": "digest.Sum32", "receiver": "d", "returns": ["s"]}
+      ],
+      "cases": [
+        {
+          "id": "Clone_twice_consistent_dynamic_type",
+          "description": "Repeated Clone calls after Reset return the same non-nil concrete type tag, nil errors, and keep state at 1",
+          "postconditions": [
+            "(not (= post_c1 0))",
+            "(= post_c1 post_c2)",
+            "(= post_e1 0)",
+            "(= post_e2 0)",
+            "(= post_s 1)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Clone_twice_distinct_type_tag_sat",
+          "description": "Counterexample: two Clone calls cannot return different dynamic type tags",
+          "postconditions": ["(distinct post_c1 post_c2)"],
+          "expect": "sat"
+        }
+      ]
+    }
+  ]
+}

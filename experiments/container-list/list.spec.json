@@ -1,0 +1,841 @@
+{
+  "suite_name": "container/list stateful and pointer verification",
+  "package_dir": "${GOROOT}/src/container/list",
+  "specs": [
+    {
+      "id": "Init_sets_empty_ring",
+      "description": "List.Init resets length to 0, links sentinel root to itself, and returns the receiver.",
+      "decls": [{"name": "l", "type": "*List"}],
+      "steps": [
+        {"call": "List.Init", "receiver": "l", "returns": ["ret"]},
+        {"call": "List.Len", "receiver": "l", "returns": ["n"]},
+        {"call": "List.Front", "receiver": "l", "returns": ["f"]},
+        {"call": "List.Back", "receiver": "l", "returns": ["b"]}
+      ],
+      "observe": ["l.len", "l.root.next", "l.root.prev"],
+      "postconditions": [
+        "(= post_ret pre_l)",
+        "(= post_n 0)",
+        "(= post_l.len 0)",
+        "(= post_f 0)",
+        "(= post_b 0)",
+        "(not (= post_l.root.next 0))",
+        "(= post_l.root.next post_l.root.prev)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "Init_clears_populated_list",
+      "description": "Calling List.Init on a populated list clears length to 0 and restores the empty sentinel ring.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "v1", "type": "any"},
+        {"name": "v2", "type": "any"}
+      ],
+      "steps": [
+        {"call": "List.PushFront", "receiver": "l", "args": ["v1"]},
+        {"call": "List.PushBack", "receiver": "l", "args": ["v2"], "snapshot": "before_init"},
+        {"call": "List.Init", "receiver": "l", "returns": ["ret"]},
+        {"call": "List.Len", "receiver": "l", "returns": ["n"]},
+        {"call": "List.Front", "receiver": "l", "returns": ["f"]},
+        {"call": "List.Back", "receiver": "l", "returns": ["b"]}
+      ],
+      "observe": ["l.len", "l.root.next", "l.root.prev"],
+      "postconditions": [
+        "(= before_init_l.len 2)",
+        "(= post_ret pre_l)",
+        "(= post_n 0)",
+        "(= post_f 0)",
+        "(= post_b 0)",
+        "(= post_l.root.next post_l.root.prev)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "Init_returns_different_pointer_false",
+      "description": "Counterexample: List.Init returns its receiver, not a fresh *List.",
+      "decls": [{"name": "l", "type": "*List"}],
+      "steps": [
+        {"call": "List.Init", "receiver": "l", "returns": ["ret"]}
+      ],
+      "postconditions": [
+        "(not (= post_ret pre_l))"
+      ],
+      "expect": "sat"
+    },
+    {
+      "id": "Front_uninitialized_nonzero_len_nonnil_false",
+      "description": "Counterexample: an uninitialized List with corrupted nonzero len still has nil root.next, so Front() returns nil.",
+      "decls": [{"name": "l", "type": "*List"}],
+      "preconditions": [
+        "(not (= pre_l.len 0))"
+      ],
+      "steps": [
+        {"call": "List.Front", "receiver": "l", "returns": ["f"]}
+      ],
+      "observe": ["l.len"],
+      "postconditions": [
+        "(not (= post_f 0))"
+      ],
+      "expect": "sat"
+    },
+    {
+      "id": "PushFront_on_zero_list_lazyInit",
+      "description": "PushFront on a fresh zero-initialized List lazily initializes and inserts one element.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "v", "type": "any"}
+      ],
+      "steps": [
+        {"call": "List.PushFront", "receiver": "l", "args": ["v"], "returns": ["e"]},
+        {"call": "List.Len", "receiver": "l", "returns": ["n"]},
+        {"call": "List.Front", "receiver": "l", "returns": ["f"]},
+        {"call": "List.Back", "receiver": "l", "returns": ["b"]}
+      ],
+      "observe": ["l.root.next", "l.root.prev", "l.root.next.list", "l.root.next.Value"],
+      "postconditions": [
+        "(= post_n 1)",
+        "(not (= post_e 0))",
+        "(= post_f post_e)",
+        "(= post_b post_e)",
+        "(= post_l.root.next post_e)",
+        "(= post_l.root.prev post_e)",
+        "(= post_l.root.next.list pre_l)",
+        "(= post_l.root.next.Value pre_v)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "PushBack_on_zero_list_lazyInit",
+      "description": "PushBack on a fresh zero-initialized List lazily initializes and inserts one element.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "v", "type": "any"}
+      ],
+      "steps": [
+        {"call": "List.PushBack", "receiver": "l", "args": ["v"], "returns": ["e"]},
+        {"call": "List.Len", "receiver": "l", "returns": ["n"]},
+        {"call": "List.Front", "receiver": "l", "returns": ["f"]},
+        {"call": "List.Back", "receiver": "l", "returns": ["b"]}
+      ],
+      "observe": ["l.root.next", "l.root.prev", "l.root.prev.list", "l.root.prev.Value"],
+      "postconditions": [
+        "(= post_n 1)",
+        "(not (= post_e 0))",
+        "(= post_f post_e)",
+        "(= post_b post_e)",
+        "(= post_l.root.next post_e)",
+        "(= post_l.root.prev post_e)",
+        "(= post_l.root.prev.list pre_l)",
+        "(= post_l.root.prev.Value pre_v)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "PushFront_PushBack_three_elements_ring_invariants",
+      "description": "PushFront(v1), PushBack(v2), PushFront(v3) produces [v3, v1, v2] with distinct pointers and intact doubly-linked sentinel ring.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "v1", "type": "any"},
+        {"name": "v2", "type": "any"},
+        {"name": "v3", "type": "any"}
+      ],
+      "steps": [
+        {"call": "List.PushFront", "receiver": "l", "args": ["v1"], "returns": ["e1"]},
+        {"call": "List.PushBack", "receiver": "l", "args": ["v2"], "returns": ["e2"]},
+        {"call": "List.PushFront", "receiver": "l", "args": ["v3"], "returns": ["e3"]},
+        {"call": "List.Len", "receiver": "l", "returns": ["n"]},
+        {"call": "List.Front", "receiver": "l", "returns": ["f"]},
+        {"call": "List.Back", "receiver": "l", "returns": ["b"]}
+      ],
+      "observe": [
+        "l.root.next",
+        "l.root.next.prev",
+        "l.root.next.next",
+        "l.root.next.next.next",
+        "l.root.prev",
+        "l.root.prev.next",
+        "l.root.prev.prev",
+        "l.root.prev.prev.prev",
+        "l.root.next.Value",
+        "l.root.next.next.Value",
+        "l.root.prev.Value"
+      ],
+      "postconditions": [
+        "(= post_n 3)",
+        "(= post_f post_e3)",
+        "(= post_b post_e2)",
+        "(not (= post_e1 post_e2))",
+        "(not (= post_e2 post_e3))",
+        "(not (= post_e1 post_e3))",
+        "(= post_l.root.next post_e3)",
+        "(= post_l.root.next.next post_e1)",
+        "(= post_l.root.next.next.next post_e2)",
+        "(= post_l.root.prev post_e2)",
+        "(= post_l.root.prev.prev post_e1)",
+        "(= post_l.root.prev.prev.prev post_e3)",
+        "(= post_l.root.next.prev post_l.root.prev.next)",
+        "(= post_l.root.next.Value pre_v3)",
+        "(= post_l.root.next.next.Value pre_v1)",
+        "(= post_l.root.prev.Value pre_v2)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "PushFront_twice_back_is_second_false",
+      "description": "Counterexample: after PushFront(v1) then PushFront(v2), Back() is e1, not e2.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "v1", "type": "any"},
+        {"name": "v2", "type": "any"}
+      ],
+      "steps": [
+        {"call": "List.PushFront", "receiver": "l", "args": ["v1"], "returns": ["e1"]},
+        {"call": "List.PushFront", "receiver": "l", "args": ["v2"], "returns": ["e2"]},
+        {"call": "List.Back", "receiver": "l", "returns": ["b"]}
+      ],
+      "postconditions": [
+        "(= post_b post_e2)"
+      ],
+      "expect": "sat"
+    },
+    {
+      "id": "Element_Next_Prev_in_two_element_list",
+      "description": "In a valid 2-element list [e1, e2], Next/Prev traverse between e1 and e2 and return nil at the sentinel root.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "e1", "type": "*Element"},
+        {"name": "e2", "type": "*Element"}
+      ],
+      "steps": [
+        {"call": "List.Init", "receiver": "l"},
+        {"set_field": "e2.prev", "field_value": "e2"},
+        {"set_field": "e2.next", "field_value": "e2"},
+        {"set_field": "e2.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e2"]},
+        {"set_field": "e1.prev", "field_value": "e1"},
+        {"set_field": "e1.next", "field_value": "e1"},
+        {"set_field": "e1.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e1"]},
+        {"set_field": "l.len", "field_value": "2"},
+        {"call": "Element.Next", "receiver": "e1", "returns": ["e1_next"]},
+        {"call": "Element.Prev", "receiver": "e1", "returns": ["e1_prev"]},
+        {"call": "Element.Next", "receiver": "e2", "returns": ["e2_next"]},
+        {"call": "Element.Prev", "receiver": "e2", "returns": ["e2_prev"]}
+      ],
+      "postconditions": [
+        "(= post_e1_next pre_e2)",
+        "(= post_e1_prev 0)",
+        "(= post_e2_next 0)",
+        "(= post_e2_prev pre_e1)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "Element_Next_Prev_detached_is_nil",
+      "description": "Next and Prev return nil for an element with nil list pointer even if next/prev are non-nil.",
+      "decls": [
+        {"name": "e1", "type": "*Element"},
+        {"name": "e2", "type": "*Element"}
+      ],
+      "steps": [
+        {"set_field": "e1.next", "field_value": "e2"},
+        {"set_field": "e1.prev", "field_value": "e2"},
+        {"call": "Element.Next", "receiver": "e1", "returns": ["n"]},
+        {"call": "Element.Prev", "receiver": "e1", "returns": ["p"]}
+      ],
+      "postconditions": [
+        "(= post_n 0)",
+        "(= post_p 0)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "Element_Next_wraps_around_false",
+      "description": "Counterexample: Element.Next on the back element returns nil, not the front element.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "e1", "type": "*Element"},
+        {"name": "e2", "type": "*Element"}
+      ],
+      "steps": [
+        {"call": "List.Init", "receiver": "l"},
+        {"set_field": "e2.prev", "field_value": "e2"},
+        {"set_field": "e2.next", "field_value": "e2"},
+        {"set_field": "e2.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e2"]},
+        {"set_field": "e1.prev", "field_value": "e1"},
+        {"set_field": "e1.next", "field_value": "e1"},
+        {"set_field": "e1.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e1"]},
+        {"set_field": "l.len", "field_value": "2"},
+        {"call": "Element.Next", "receiver": "e2", "returns": ["e2_next"]}
+      ],
+      "postconditions": [
+        "(= post_e2_next pre_e1)"
+      ],
+      "expect": "sat"
+    },
+    {
+      "id": "Remove_front_updates_links_and_clears_element",
+      "description": "Removing e1 from [e1, e2] returns e1.Value, decrements len to 1, makes e2 sole element, and zeroes e1 pointers.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "e1", "type": "*Element"},
+        {"name": "e2", "type": "*Element"}
+      ],
+      "steps": [
+        {"call": "List.Init", "receiver": "l"},
+        {"set_field": "e2.prev", "field_value": "e2"},
+        {"set_field": "e2.next", "field_value": "e2"},
+        {"set_field": "e2.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e2"]},
+        {"set_field": "e1.prev", "field_value": "e1"},
+        {"set_field": "e1.next", "field_value": "e1"},
+        {"set_field": "e1.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e1"]},
+        {"set_field": "l.len", "field_value": "2", "snapshot": "before_rm"},
+        {"call": "List.Remove", "receiver": "l", "args": ["e1"], "returns": ["val"]},
+        {"call": "List.Len", "receiver": "l", "returns": ["n"]},
+        {"call": "List.Front", "receiver": "l", "returns": ["f"]},
+        {"call": "List.Back", "receiver": "l", "returns": ["b"]},
+        {"call": "Element.Prev", "receiver": "e2", "returns": ["e2_prev"]},
+        {"call": "Element.Next", "receiver": "e2", "returns": ["e2_next"]}
+      ],
+      "observe": ["l.len", "e1.next", "e1.prev", "e1.list", "e1.Value"],
+      "postconditions": [
+        "(= post_val before_rm_e1.Value)",
+        "(= post_n 1)",
+        "(= post_l.len 1)",
+        "(= post_f pre_e2)",
+        "(= post_b pre_e2)",
+        "(= post_e2_prev 0)",
+        "(= post_e2_next 0)",
+        "(= post_e1.next 0)",
+        "(= post_e1.prev 0)",
+        "(= post_e1.list 0)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "Remove_twice_is_idempotent",
+      "description": "Removing the same element twice only removes it once; the second Remove is a safe no-op.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "e1", "type": "*Element"},
+        {"name": "e2", "type": "*Element"}
+      ],
+      "steps": [
+        {"call": "List.Init", "receiver": "l"},
+        {"set_field": "e2.prev", "field_value": "e2"},
+        {"set_field": "e2.next", "field_value": "e2"},
+        {"set_field": "e2.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e2"]},
+        {"set_field": "e1.prev", "field_value": "e1"},
+        {"set_field": "e1.next", "field_value": "e1"},
+        {"set_field": "e1.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e1"]},
+        {"set_field": "l.len", "field_value": "2"},
+        {"call": "List.Remove", "receiver": "l", "args": ["e1"], "returns": ["v1"]},
+        {"call": "List.Remove", "receiver": "l", "args": ["e1"], "returns": ["v2"]},
+        {"call": "List.Len", "receiver": "l", "returns": ["n"]},
+        {"call": "List.Front", "receiver": "l", "returns": ["f"]}
+      ],
+      "observe": ["e1.list"],
+      "postconditions": [
+        "(= post_v1 post_v2)",
+        "(= post_n 1)",
+        "(= post_f pre_e2)",
+        "(= post_e1.list 0)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "Remove_foreign_element_is_noop",
+      "description": "Calling l.Remove(e) when e belongs to another list leaves both lists unchanged and returns e.Value.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "other", "type": "*List"},
+        {"name": "e", "type": "*Element"}
+      ],
+      "steps": [
+        {"call": "List.Init", "receiver": "l"},
+        {"call": "List.Init", "receiver": "other"},
+        {"set_field": "e.prev", "field_value": "e"},
+        {"set_field": "e.next", "field_value": "e"},
+        {"set_field": "e.list", "field_value": "other"},
+        {"call": "List.MoveToFront", "receiver": "other", "args": ["e"]},
+        {"set_field": "other.len", "field_value": "1"},
+        {"call": "List.Remove", "receiver": "l", "args": ["e"], "returns": ["val"]},
+        {"call": "List.Len", "receiver": "l", "returns": ["ln"]},
+        {"call": "List.Len", "receiver": "other", "returns": ["on"]}
+      ],
+      "observe": ["e.list", "e.Value"],
+      "postconditions": [
+        "(= post_val pre_e.Value)",
+        "(= post_ln 0)",
+        "(= post_on 1)",
+        "(= post_e.list pre_other)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "Remove_corrupted_nil_prev_nil_deref_trap",
+      "description": "Safety trap counterexample: if e.list == l with nil e.prev, List.Remove dereferences nil in l.remove.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "e", "type": "*Element"}
+      ],
+      "steps": [
+        {"call": "List.Init", "receiver": "l"},
+        {"set_field": "e.list", "field_value": "l"},
+        {"call": "List.Remove", "receiver": "l", "args": ["e"]}
+      ],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "MoveToFront_and_MoveToBack_reorder_two_elements",
+      "description": "MoveToFront(e2) turns [e1, e2] into [e2, e1] and MoveToBack(e2) restores [e1, e2] while preserving len.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "e1", "type": "*Element"},
+        {"name": "e2", "type": "*Element"}
+      ],
+      "steps": [
+        {"call": "List.Init", "receiver": "l"},
+        {"set_field": "e2.prev", "field_value": "e2"},
+        {"set_field": "e2.next", "field_value": "e2"},
+        {"set_field": "e2.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e2"]},
+        {"set_field": "e1.prev", "field_value": "e1"},
+        {"set_field": "e1.next", "field_value": "e1"},
+        {"set_field": "e1.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e1"]},
+        {"set_field": "l.len", "field_value": "2"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e2"], "snapshot": "after_front"},
+        {"call": "List.MoveToBack", "receiver": "l", "args": ["e2"]},
+        {"call": "List.Front", "receiver": "l", "returns": ["f"]},
+        {"call": "List.Back", "receiver": "l", "returns": ["b"]},
+        {"call": "List.Len", "receiver": "l", "returns": ["n"]},
+        {"call": "Element.Next", "receiver": "e1", "returns": ["e1_next"]},
+        {"call": "Element.Prev", "receiver": "e2", "returns": ["e2_prev"]}
+      ],
+      "observe": ["l.root.next", "l.root.prev", "l.len"],
+      "postconditions": [
+        "(= after_front_l.root.next pre_e2)",
+        "(= after_front_l.root.prev pre_e1)",
+        "(= after_front_l.len 2)",
+        "(= post_f pre_e1)",
+        "(= post_b pre_e2)",
+        "(= post_n 2)",
+        "(= post_e1_next pre_e2)",
+        "(= post_e2_prev pre_e1)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "MoveToFront_already_front_is_noop",
+      "description": "Calling MoveToFront on the current Front element leaves [e1, e2] unchanged.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "e1", "type": "*Element"},
+        {"name": "e2", "type": "*Element"}
+      ],
+      "steps": [
+        {"call": "List.Init", "receiver": "l"},
+        {"set_field": "e2.prev", "field_value": "e2"},
+        {"set_field": "e2.next", "field_value": "e2"},
+        {"set_field": "e2.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e2"]},
+        {"set_field": "e1.prev", "field_value": "e1"},
+        {"set_field": "e1.next", "field_value": "e1"},
+        {"set_field": "e1.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e1"]},
+        {"set_field": "l.len", "field_value": "2"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e1"]},
+        {"call": "List.Front", "receiver": "l", "returns": ["f"]},
+        {"call": "List.Back", "receiver": "l", "returns": ["b"]},
+        {"call": "Element.Next", "receiver": "e1", "returns": ["e1_next"]}
+      ],
+      "postconditions": [
+        "(= post_f pre_e1)",
+        "(= post_b pre_e2)",
+        "(= post_e1_next pre_e2)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "MoveToFront_foreign_element_is_noop",
+      "description": "Calling l.MoveToFront(e) when e belongs to another list leaves both lists unmodified.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "other", "type": "*List"},
+        {"name": "e1", "type": "*Element"},
+        {"name": "eForeign", "type": "*Element"}
+      ],
+      "steps": [
+        {"call": "List.Init", "receiver": "l"},
+        {"call": "List.Init", "receiver": "other"},
+        {"set_field": "e1.prev", "field_value": "e1"},
+        {"set_field": "e1.next", "field_value": "e1"},
+        {"set_field": "e1.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e1"]},
+        {"set_field": "l.len", "field_value": "1"},
+        {"set_field": "eForeign.prev", "field_value": "eForeign"},
+        {"set_field": "eForeign.next", "field_value": "eForeign"},
+        {"set_field": "eForeign.list", "field_value": "other"},
+        {"call": "List.MoveToFront", "receiver": "other", "args": ["eForeign"]},
+        {"set_field": "other.len", "field_value": "1"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["eForeign"]},
+        {"call": "List.Front", "receiver": "l", "returns": ["lf"]},
+        {"call": "List.Front", "receiver": "other", "returns": ["of"]}
+      ],
+      "observe": ["eForeign.list"],
+      "postconditions": [
+        "(= post_lf pre_e1)",
+        "(= post_of pre_eForeign)",
+        "(= post_eForeign.list pre_other)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "MoveToFront_keeps_old_front_false",
+      "description": "Counterexample: MoveToFront(e2) on [e1, e2] changes Front() from e1 to e2.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "e1", "type": "*Element"},
+        {"name": "e2", "type": "*Element"}
+      ],
+      "steps": [
+        {"call": "List.Init", "receiver": "l"},
+        {"set_field": "e2.prev", "field_value": "e2"},
+        {"set_field": "e2.next", "field_value": "e2"},
+        {"set_field": "e2.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e2"]},
+        {"set_field": "e1.prev", "field_value": "e1"},
+        {"set_field": "e1.next", "field_value": "e1"},
+        {"set_field": "e1.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e1"]},
+        {"set_field": "l.len", "field_value": "2"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e2"]},
+        {"call": "List.Front", "receiver": "l", "returns": ["f"]}
+      ],
+      "postconditions": [
+        "(= post_f pre_e1)"
+      ],
+      "expect": "sat"
+    },
+    {
+      "id": "MoveBefore_and_MoveAfter_three_elements",
+      "description": "In [e1, e2, e3], MoveBefore(e3, e1) yields [e3, e1, e2] and MoveAfter(e3, e2) restores [e1, e2, e3].",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "e1", "type": "*Element"},
+        {"name": "e2", "type": "*Element"},
+        {"name": "e3", "type": "*Element"}
+      ],
+      "steps": [
+        {"call": "List.Init", "receiver": "l"},
+        {"set_field": "e3.prev", "field_value": "e3"},
+        {"set_field": "e3.next", "field_value": "e3"},
+        {"set_field": "e3.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e3"]},
+        {"set_field": "e2.prev", "field_value": "e2"},
+        {"set_field": "e2.next", "field_value": "e2"},
+        {"set_field": "e2.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e2"]},
+        {"set_field": "e1.prev", "field_value": "e1"},
+        {"set_field": "e1.next", "field_value": "e1"},
+        {"set_field": "e1.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e1"]},
+        {"set_field": "l.len", "field_value": "3"},
+        {"call": "List.MoveBefore", "receiver": "l", "args": ["e3", "e1"], "snapshot": "mid"},
+        {"call": "List.MoveAfter", "receiver": "l", "args": ["e3", "e2"]},
+        {"call": "List.Front", "receiver": "l", "returns": ["f"]},
+        {"call": "List.Back", "receiver": "l", "returns": ["b"]},
+        {"call": "Element.Next", "receiver": "e1", "returns": ["e1_next"]},
+        {"call": "Element.Next", "receiver": "e2", "returns": ["e2_next"]},
+        {"call": "Element.Next", "receiver": "e3", "returns": ["e3_next"]}
+      ],
+      "observe": ["l.root.next", "l.root.prev", "e3.next", "e1.next", "l.len"],
+      "postconditions": [
+        "(= mid_l.root.next pre_e3)",
+        "(= mid_e3.next pre_e1)",
+        "(= mid_e1.next pre_e2)",
+        "(= mid_l.root.prev pre_e2)",
+        "(= post_f pre_e1)",
+        "(= post_e1_next pre_e2)",
+        "(= post_e2_next pre_e3)",
+        "(= post_e3_next 0)",
+        "(= post_b pre_e3)",
+        "(= post_l.len 3)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "MoveBefore_self_is_noop",
+      "description": "MoveBefore(e1, e1) is a no-op and preserves list links.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "e1", "type": "*Element"},
+        {"name": "e2", "type": "*Element"}
+      ],
+      "steps": [
+        {"call": "List.Init", "receiver": "l"},
+        {"set_field": "e2.prev", "field_value": "e2"},
+        {"set_field": "e2.next", "field_value": "e2"},
+        {"set_field": "e2.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e2"]},
+        {"set_field": "e1.prev", "field_value": "e1"},
+        {"set_field": "e1.next", "field_value": "e1"},
+        {"set_field": "e1.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e1"]},
+        {"set_field": "l.len", "field_value": "2"},
+        {"call": "List.MoveBefore", "receiver": "l", "args": ["e1", "e1"]},
+        {"call": "List.Front", "receiver": "l", "returns": ["f"]},
+        {"call": "List.Back", "receiver": "l", "returns": ["b"]},
+        {"call": "Element.Next", "receiver": "e1", "returns": ["e1_next"]}
+      ],
+      "postconditions": [
+        "(= post_f pre_e1)",
+        "(= post_b pre_e2)",
+        "(= post_e1_next pre_e2)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "InsertBefore_and_InsertAfter_valid_mark",
+      "description": "InsertBefore and InsertAfter around e1 produce [eb, e1, ea] with length 3 and matching values.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "e1", "type": "*Element"},
+        {"name": "vb", "type": "any"},
+        {"name": "va", "type": "any"}
+      ],
+      "steps": [
+        {"call": "List.Init", "receiver": "l"},
+        {"set_field": "e1.prev", "field_value": "e1"},
+        {"set_field": "e1.next", "field_value": "e1"},
+        {"set_field": "e1.list", "field_value": "l"},
+        {"call": "List.MoveToFront", "receiver": "l", "args": ["e1"]},
+        {"set_field": "l.len", "field_value": "1"},
+        {"call": "List.InsertBefore", "receiver": "l", "args": ["vb", "e1"], "returns": ["eb"]},
+        {"call": "List.InsertAfter", "receiver": "l", "args": ["va", "e1"], "returns": ["ea"]},
+        {"call": "List.Len", "receiver": "l", "returns": ["n"]},
+        {"call": "List.Front", "receiver": "l", "returns": ["f"]},
+        {"call": "List.Back", "receiver": "l", "returns": ["b"]},
+        {"call": "Element.Prev", "receiver": "e1", "returns": ["p"]},
+        {"call": "Element.Next", "receiver": "e1", "returns": ["nx"]}
+      ],
+      "observe": ["l.root.next.Value", "l.root.prev.Value", "l.root.next.list", "l.root.prev.list"],
+      "postconditions": [
+        "(= post_n 3)",
+        "(= post_f post_eb)",
+        "(= post_b post_ea)",
+        "(= post_p post_eb)",
+        "(= post_nx post_ea)",
+        "(= post_l.root.next.Value pre_vb)",
+        "(= post_l.root.prev.Value pre_va)",
+        "(= post_l.root.next.list pre_l)",
+        "(= post_l.root.prev.list pre_l)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "InsertBefore_foreign_mark_returns_nil",
+      "description": "InsertBefore with a mark not belonging to l returns nil and leaves l unmodified.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "mark", "type": "*Element"},
+        {"name": "v", "type": "any"}
+      ],
+      "steps": [
+        {"call": "List.Init", "receiver": "l"},
+        {"call": "List.InsertBefore", "receiver": "l", "args": ["v", "mark"], "returns": ["ret"]},
+        {"call": "List.Len", "receiver": "l", "returns": ["n"]}
+      ],
+      "postconditions": [
+        "(= post_ret 0)",
+        "(= post_n 0)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "InsertAfter_foreign_mark_nonnil_false",
+      "description": "Counterexample: InsertAfter with a mark not belonging to l returns nil, not a new element.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "mark", "type": "*Element"},
+        {"name": "v", "type": "any"}
+      ],
+      "steps": [
+        {"call": "List.Init", "receiver": "l"},
+        {"call": "List.InsertAfter", "receiver": "l", "args": ["v", "mark"], "returns": ["ret"]}
+      ],
+      "postconditions": [
+        "(not (= post_ret 0))"
+      ],
+      "expect": "sat"
+    },
+    {
+      "id": "InsertBefore_corrupted_nil_prev_nil_deref_trap",
+      "description": "Safety trap counterexample: if mark.list == l with nil mark.prev, InsertBefore dereferences nil at.next in l.insert.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "mark", "type": "*Element"},
+        {"name": "v", "type": "any"}
+      ],
+      "steps": [
+        {"call": "List.Init", "receiver": "l"},
+        {"set_field": "mark.list", "field_value": "l"},
+        {"call": "List.InsertBefore", "receiver": "l", "args": ["v", "mark"]}
+      ],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "PushBackList_copies_distinct_list",
+      "description": "PushBackList appends copies of other's elements in order without aliasing elements or mutating other.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "other", "type": "*List"},
+        {"name": "v1", "type": "any"},
+        {"name": "v2", "type": "any"},
+        {"name": "v3", "type": "any"}
+      ],
+      "steps": [
+        {"call": "List.PushBack", "receiver": "l", "args": ["v1"]},
+        {"call": "List.PushBack", "receiver": "other", "args": ["v2"]},
+        {"call": "List.PushBack", "receiver": "other", "args": ["v3"]},
+        {"call": "List.PushBackList", "receiver": "l", "args": ["other"]},
+        {"call": "List.Len", "receiver": "l", "returns": ["ln"]},
+        {"call": "List.Len", "receiver": "other", "returns": ["on"]}
+      ],
+      "observe": [
+        "l.root.next.Value",
+        "l.root.next.next.Value",
+        "l.root.prev.Value",
+        "l.root.prev",
+        "other.root.prev"
+      ],
+      "postconditions": [
+        "(= post_ln 3)",
+        "(= post_on 2)",
+        "(= post_l.root.next.Value pre_v1)",
+        "(= post_l.root.next.next.Value pre_v2)",
+        "(= post_l.root.prev.Value pre_v3)",
+        "(not (= post_l.root.prev post_other.root.prev))"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "PushFrontList_copies_in_order",
+      "description": "PushFrontList prepends copies of other's elements preserving their order.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "other", "type": "*List"},
+        {"name": "v1", "type": "any"},
+        {"name": "v2", "type": "any"},
+        {"name": "v3", "type": "any"}
+      ],
+      "steps": [
+        {"call": "List.PushBack", "receiver": "l", "args": ["v1"]},
+        {"call": "List.PushBack", "receiver": "other", "args": ["v2"]},
+        {"call": "List.PushBack", "receiver": "other", "args": ["v3"]},
+        {"call": "List.PushFrontList", "receiver": "l", "args": ["other"]},
+        {"call": "List.Len", "receiver": "l", "returns": ["ln"]},
+        {"call": "List.Len", "receiver": "other", "returns": ["on"]}
+      ],
+      "observe": [
+        "l.root.next.Value",
+        "l.root.next.next.Value",
+        "l.root.prev.Value"
+      ],
+      "postconditions": [
+        "(= post_ln 3)",
+        "(= post_on 2)",
+        "(= post_l.root.next.Value pre_v2)",
+        "(= post_l.root.next.next.Value pre_v3)",
+        "(= post_l.root.prev.Value pre_v1)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "PushBackList_self_aliasing_doubles_list",
+      "description": "Calling l.PushBackList(l) safely duplicates [v1, v2] into [v1, v2, v1, v2] without infinite loop.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "v1", "type": "any"},
+        {"name": "v2", "type": "any"}
+      ],
+      "steps": [
+        {"call": "List.PushBack", "receiver": "l", "args": ["v1"]},
+        {"call": "List.PushBack", "receiver": "l", "args": ["v2"]},
+        {"call": "List.PushBackList", "receiver": "l", "args": ["l"]},
+        {"call": "List.Len", "receiver": "l", "returns": ["n"]}
+      ],
+      "observe": [
+        "l.root.next.Value",
+        "l.root.next.next.Value",
+        "l.root.prev.prev.Value",
+        "l.root.prev.Value"
+      ],
+      "postconditions": [
+        "(= post_n 4)",
+        "(= post_l.root.next.Value pre_v1)",
+        "(= post_l.root.next.next.Value pre_v2)",
+        "(= post_l.root.prev.prev.Value pre_v1)",
+        "(= post_l.root.prev.Value pre_v2)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "PushFrontList_self_aliasing_doubles_list",
+      "description": "Calling l.PushFrontList(l) safely duplicates [v1, v2] into [v1, v2, v1, v2] without infinite loop.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "v1", "type": "any"},
+        {"name": "v2", "type": "any"}
+      ],
+      "steps": [
+        {"call": "List.PushBack", "receiver": "l", "args": ["v1"]},
+        {"call": "List.PushBack", "receiver": "l", "args": ["v2"]},
+        {"call": "List.PushFrontList", "receiver": "l", "args": ["l"]},
+        {"call": "List.Len", "receiver": "l", "returns": ["n"]}
+      ],
+      "observe": [
+        "l.root.next.Value",
+        "l.root.next.next.Value",
+        "l.root.prev.prev.Value",
+        "l.root.prev.Value"
+      ],
+      "postconditions": [
+        "(= post_n 4)",
+        "(= post_l.root.next.Value pre_v1)",
+        "(= post_l.root.next.next.Value pre_v2)",
+        "(= post_l.root.prev.prev.Value pre_v1)",
+        "(= post_l.root.prev.Value pre_v2)"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "PushBackList_aliases_elements_false",
+      "description": "Counterexample: PushBackList allocates new Element copies rather than sharing other's Element pointers.",
+      "decls": [
+        {"name": "l", "type": "*List"},
+        {"name": "other", "type": "*List"},
+        {"name": "v", "type": "any"}
+      ],
+      "steps": [
+        {"call": "List.PushBack", "receiver": "other", "args": ["v"]},
+        {"call": "List.PushBackList", "receiver": "l", "args": ["other"]}
+      ],
+      "observe": ["l.root.prev", "other.root.prev"],
+      "postconditions": [
+        "(= post_l.root.prev post_other.root.prev)"
+      ],
+      "expect": "sat"
+    }
+  ]
+}

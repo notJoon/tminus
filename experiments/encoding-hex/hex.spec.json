@@ -1,0 +1,293 @@
+{
+  "suite_name": "Go stdlib encoding/hex verification",
+  "package_dir": "${GOROOT}/src/encoding/hex",
+  "implementors": {
+    "io.Writer": [],
+    "io.Reader": [],
+    "io.WriteCloser": []
+  },
+  "specs": [
+    {
+      "decls": [
+        { "name": "n", "type": "int" }
+      ],
+      "steps": [
+        { "call": "EncodedLen", "args": ["n"], "returns": ["r"] }
+      ],
+      "cases": [
+        {
+          "id": "EncodedLen_exact_no_overflow",
+          "description": "Within [-MaxInt/2 - 1, MaxInt/2], EncodedLen(n) == 2*n without overflow",
+          "preconditions": [
+            "(<= (- 4611686018427387904) pre_n)",
+            "(<= pre_n 4611686018427387903)"
+          ],
+          "postconditions": [
+            "(= post_r (* 2 pre_n))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "EncodedLen_nonneg_even_when_bounded",
+          "description": "For 0 <= n <= MaxInt/2, EncodedLen(n) is non-negative and even",
+          "preconditions": [
+            "(<= 0 pre_n)",
+            "(<= pre_n 4611686018427387903)"
+          ],
+          "postconditions": [
+            "(<= 0 post_r)",
+            "(= (mod post_r 2) 0)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "EncodedLen_overflow_wraps_negative",
+          "description": "Counterexample: n >= 0 does NOT guarantee EncodedLen(n) >= 0 due to int64 wrap-around",
+          "preconditions": [
+            "(<= 0 pre_n)"
+          ],
+          "postconditions": [
+            "(<= 0 post_r)"
+          ],
+          "expect": "sat"
+        },
+        {
+          "id": "EncodedLen_boundary_min_overflow",
+          "description": "At n = 2^62 (4611686018427387904), n*2 wraps to MinInt (-2^63)",
+          "preconditions": [
+            "(= pre_n 4611686018427387904)"
+          ],
+          "postconditions": [
+            "(= post_r (- 9223372036854775808))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "EncodedLen_max_int_wraps_neg2",
+          "description": "At n = MaxInt (9223372036854775807), n*2 wraps to -2",
+          "preconditions": [
+            "(= pre_n 9223372036854775807)"
+          ],
+          "postconditions": [
+            "(= post_r (- 2))"
+          ],
+          "expect": "unsat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        { "name": "x", "type": "int" }
+      ],
+      "steps": [
+        { "call": "DecodedLen", "args": ["x"], "returns": ["r"] }
+      ],
+      "cases": [
+        {
+          "id": "DecodedLen_exact_trunc_zero",
+          "description": "For all 64-bit ints, DecodedLen(x) is division by 2 truncated toward zero",
+          "postconditions": [
+            "(= post_r (ite (>= pre_x 0) (div pre_x 2) (- (div (- pre_x) 2))))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "DecodedLen_nonneg_bounds",
+          "description": "For x >= 0, 0 <= DecodedLen(x) <= x and 2*DecodedLen(x) <= x <= 2*DecodedLen(x) + 1",
+          "preconditions": [
+            "(<= 0 pre_x)"
+          ],
+          "postconditions": [
+            "(<= 0 post_r)",
+            "(<= post_r pre_x)",
+            "(<= (* 2 post_r) pre_x)",
+            "(<= pre_x (+ (* 2 post_r) 1))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "DecodedLen_min_int_no_overflow",
+          "description": "At x = MinInt (-2^63), DecodedLen(x) == -2^62 without signed division overflow",
+          "preconditions": [
+            "(= pre_x (- 9223372036854775808))"
+          ],
+          "postconditions": [
+            "(= post_r (- 4611686018427387904))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "DecodedLen_not_euclidean_div_for_negative",
+          "description": "Counterexample: Go truncation toward zero differs from SMT Euclidean div on odd negative ints (e.g. -1)",
+          "postconditions": [
+            "(= post_r (div pre_x 2))"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        { "name": "n", "type": "int" },
+        { "name": "x", "type": "int" }
+      ],
+      "steps": [
+        { "call": "EncodedLen", "args": ["n"], "returns": ["enc"] },
+        { "call": "DecodedLen", "args": ["x"], "returns": ["dec"] }
+      ],
+      "cases": [
+        {
+          "id": "EncodedLen_DecodedLen_roundtrip_even",
+          "description": "For bounded non-negative n with x = 2*n, EncodedLen(n) == x and DecodedLen(x) == n",
+          "preconditions": [
+            "(<= 0 pre_n)",
+            "(<= pre_n 4611686018427387903)",
+            "(= pre_x (* 2 pre_n))"
+          ],
+          "postconditions": [
+            "(= post_enc pre_x)",
+            "(= post_dec pre_n)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "DecodedLen_EncodedLen_odd_lossy",
+          "description": "Counterexample: for odd x >= 0 with n = x/2, EncodedLen(DecodedLen(x)) != x",
+          "preconditions": [
+            "(<= 0 pre_x)",
+            "(= (mod pre_x 2) 1)",
+            "(= pre_n (div pre_x 2))"
+          ],
+          "postconditions": [
+            "(= post_enc pre_x)"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        { "name": "b", "type": "byte" }
+      ],
+      "steps": [
+        { "call": "toChar", "args": ["b"], "returns": ["r"] }
+      ],
+      "cases": [
+        {
+          "id": "toChar_exact_contract",
+          "description": "toChar preserves printable ASCII [32, 126] and maps all other bytes to '.' (46)",
+          "postconditions": [
+            "(= post_r (ite (and (<= 32 pre_b) (<= pre_b 126)) pre_b 46))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "toChar_output_always_printable",
+          "description": "toChar output is always in printable ASCII [32, 126]",
+          "postconditions": [
+            "(<= 32 post_r)",
+            "(<= post_r 126)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "toChar_del_127_not_preserved",
+          "description": "Counterexample: upper boundary off-by-one — DEL (127) maps to '.' (46), not 127",
+          "preconditions": [
+            "(<= 32 pre_b)",
+            "(<= pre_b 127)"
+          ],
+          "postconditions": [
+            "(= post_r pre_b)"
+          ],
+          "expect": "sat"
+        },
+        {
+          "id": "toChar_ctrl_31_not_preserved",
+          "description": "Counterexample: lower boundary off-by-one — US (31) maps to '.' (46), not 31",
+          "preconditions": [
+            "(<= 31 pre_b)",
+            "(<= pre_b 126)"
+          ],
+          "postconditions": [
+            "(= post_r pre_b)"
+          ],
+          "expect": "sat"
+        },
+        {
+          "id": "toChar_not_injective_on_dot",
+          "description": "Counterexample: toChar(b) == '.' does not imply b == '.'",
+          "postconditions": [
+            "(=> (= post_r 46) (= pre_b 46))"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        { "name": "w", "type": "io.Writer" }
+      ],
+      "steps": [
+        { "call": "NewEncoder", "args": ["w"], "returns": ["enc"] }
+      ],
+      "cases": [
+        {
+          "id": "NewEncoder_returns_nonnil",
+          "description": "NewEncoder always returns a non-nil io.Writer even when w is nil",
+          "postconditions": [
+            "(not (= post_enc 0))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "NewEncoder_not_nil_when_w_nil",
+          "description": "Counterexample: claiming NewEncoder(nil) returns nil is false",
+          "preconditions": [
+            "(= pre_w 0)"
+          ],
+          "postconditions": [
+            "(= post_enc 0)"
+          ],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        { "name": "r", "type": "io.Reader" }
+      ],
+      "steps": [
+        { "call": "NewDecoder", "args": ["r"], "returns": ["dec"] }
+      ],
+      "cases": [
+        {
+          "id": "NewDecoder_returns_nonnil",
+          "description": "NewDecoder always returns a non-nil io.Reader even when r is nil",
+          "postconditions": [
+            "(not (= post_dec 0))"
+          ],
+          "expect": "unsat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        { "name": "w", "type": "io.Writer" }
+      ],
+      "steps": [
+        { "call": "Dumper", "args": ["w"], "returns": ["d"] }
+      ],
+      "cases": [
+        {
+          "id": "Dumper_returns_nonnil",
+          "description": "Dumper always returns a non-nil io.WriteCloser even when w is nil",
+          "postconditions": [
+            "(not (= post_d 0))"
+          ],
+          "expect": "unsat"
+        }
+      ]
+    }
+  ]
+}

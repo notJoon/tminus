@@ -1,0 +1,398 @@
+{
+  "suite_name": "encoding/binary",
+  "package_dir": "${GOROOT}/src/encoding/binary",
+  "specs": [
+    {
+      "decls": [{"name": "le", "type": "littleEndian"}],
+      "steps": [{"call": "littleEndian.String", "receiver": "le", "returns": ["s"]}],
+      "cases": [
+        {
+          "id": "LittleEndian_String_exact",
+          "description": "littleEndian.String() returns \"LittleEndian\"",
+          "postconditions": ["(= post_s \"LittleEndian\")"]
+        },
+        {
+          "id": "LittleEndian_String_wrong",
+          "description": "Counterexample: littleEndian.String() is not \"BigEndian\"",
+          "postconditions": ["(= post_s \"BigEndian\")"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [{"name": "le", "type": "littleEndian"}],
+      "steps": [{"call": "littleEndian.GoString", "receiver": "le", "returns": ["s"]}],
+      "cases": [
+        {
+          "id": "LittleEndian_GoString_exact",
+          "description": "littleEndian.GoString() returns \"binary.LittleEndian\"",
+          "postconditions": ["(= post_s \"binary.LittleEndian\")"]
+        }
+      ]
+    },
+    {
+      "decls": [{"name": "be", "type": "bigEndian"}],
+      "steps": [{"call": "bigEndian.String", "receiver": "be", "returns": ["s"]}],
+      "cases": [
+        {
+          "id": "BigEndian_String_exact",
+          "description": "bigEndian.String() returns \"BigEndian\"",
+          "postconditions": ["(= post_s \"BigEndian\")"]
+        },
+        {
+          "id": "BigEndian_String_wrong",
+          "description": "Counterexample: bigEndian.String() is not \"LittleEndian\"",
+          "postconditions": ["(= post_s \"LittleEndian\")"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [{"name": "be", "type": "bigEndian"}],
+      "steps": [{"call": "bigEndian.GoString", "receiver": "be", "returns": ["s"]}],
+      "cases": [
+        {
+          "id": "BigEndian_GoString_exact",
+          "description": "bigEndian.GoString() returns \"binary.BigEndian\"",
+          "postconditions": ["(= post_s \"binary.BigEndian\")"]
+        }
+      ]
+    },
+    {
+      "decls": [{"name": "ne", "type": "nativeEndian"}],
+      "steps": [{"call": "nativeEndian.String", "receiver": "ne", "returns": ["s"]}],
+      "cases": [
+        {
+          "id": "NativeEndian_String_exact",
+          "description": "nativeEndian.String() overrides embedded littleEndian and returns \"NativeEndian\"",
+          "postconditions": ["(= post_s \"NativeEndian\")"]
+        },
+        {
+          "id": "NativeEndian_String_not_LittleEndian",
+          "description": "Counterexample: nativeEndian.String() does not return \"LittleEndian\"",
+          "postconditions": ["(= post_s \"LittleEndian\")"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [{"name": "ne", "type": "nativeEndian"}],
+      "steps": [{"call": "nativeEndian.GoString", "receiver": "ne", "returns": ["s"]}],
+      "cases": [
+        {
+          "id": "NativeEndian_GoString_exact",
+          "description": "nativeEndian.GoString() returns \"binary.NativeEndian\"",
+          "postconditions": ["(= post_s \"binary.NativeEndian\")"]
+        }
+      ]
+    },
+    {
+      "id": "Sizeof_nil_type_traps",
+      "description": "Calling sizeof(nil) triggers a nil-interface dereference safety trap",
+      "decls": [{"name": "t", "type": "reflect.Type"}],
+      "preconditions": ["(= pre_t 0)"],
+      "recursion_depth": 0,
+      "max_loop_unroll": 4,
+      "steps": [{"call": "sizeof", "args": ["t"], "returns": ["s"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "Sizeof_platform_int_kinds_rejected",
+      "description": "sizeof rejects platform-dependent integer kinds Int(2), Uint(7), Uintptr(12) with -1",
+      "decls": [{"name": "t", "type": "reflect.Type"}],
+      "preconditions": ["(distinct pre_t 0)"],
+      "recursion_depth": 0,
+      "max_loop_unroll": 4,
+      "contracts": {
+        "(reflect.Type).Kind": ["(or (= result0 2) (= result0 7) (= result0 12))"]
+      },
+      "steps": [{"call": "sizeof", "args": ["t"], "returns": ["s"]}],
+      "postconditions": ["(= post_s -1)"]
+    },
+    {
+      "id": "Sizeof_non_fixed_kinds_rejected",
+      "description": "sizeof rejects Invalid(0), Chan(18)..Slice(23), String(24), UnsafePointer(26) with -1",
+      "decls": [{"name": "t", "type": "reflect.Type"}],
+      "preconditions": ["(distinct pre_t 0)"],
+      "recursion_depth": 0,
+      "max_loop_unroll": 4,
+      "contracts": {
+        "(reflect.Type).Kind": [
+          "(or (= result0 0) (and (>= result0 18) (<= result0 24)) (= result0 26))"
+        ]
+      },
+      "steps": [{"call": "sizeof", "args": ["t"], "returns": ["s"]}],
+      "postconditions": ["(= post_s -1)"]
+    },
+    {
+      "id": "Sizeof_int_kind_not_nonnegative",
+      "description": "Counterexample: reflect.Int (Kind 2) is not a fixed-size type so sizeof returns -1, not >= 0",
+      "decls": [{"name": "t", "type": "reflect.Type"}],
+      "preconditions": ["(distinct pre_t 0)"],
+      "recursion_depth": 0,
+      "max_loop_unroll": 4,
+      "contracts": {
+        "(reflect.Type).Kind": ["(= result0 2)"]
+      },
+      "steps": [{"call": "sizeof", "args": ["t"], "returns": ["s"]}],
+      "postconditions": ["(>= post_s 0)"],
+      "expect": "sat"
+    },
+    {
+      "id": "Sizeof_fixed_scalars_return_size",
+      "description": "For all fixed-size scalar kinds (Bool, Int8..64, Uint8..64, Float32..64, Complex64..128) with Size in [1, 16], sizeof returns Size in [1, 16]",
+      "decls": [{"name": "t", "type": "reflect.Type"}],
+      "preconditions": ["(distinct pre_t 0)"],
+      "recursion_depth": 0,
+      "max_loop_unroll": 4,
+      "contracts": {
+        "(reflect.Type).Kind": [
+          "(or (= result0 1) (and (>= result0 3) (<= result0 6)) (and (>= result0 8) (<= result0 11)) (and (>= result0 13) (<= result0 16)))"
+        ],
+        "(reflect.Type).Size": ["(and (>= result0 1) (<= result0 16))"]
+      },
+      "steps": [{"call": "sizeof", "args": ["t"], "returns": ["s"]}],
+      "postconditions": ["(and (>= post_s 1) (<= post_s 16))"]
+    },
+    {
+      "id": "Sizeof_scalar_size_signed_overflow",
+      "description": "Counterexample: int(t.Size()) wraps negative if uintptr Size >= 2^63",
+      "decls": [{"name": "t", "type": "reflect.Type"}],
+      "preconditions": ["(distinct pre_t 0)"],
+      "recursion_depth": 0,
+      "max_loop_unroll": 4,
+      "contracts": {
+        "(reflect.Type).Kind": ["(= result0 11)"]
+      },
+      "steps": [{"call": "sizeof", "args": ["t"], "returns": ["s"]}],
+      "postconditions": ["(>= post_s 0)"],
+      "expect": "sat"
+    },
+    {
+      "id": "Sizeof_array_multiplies_elem_and_len",
+      "description": "For reflect.Array (Kind 17) with elem size 8 and Len in [0, 1000], sizeof returns a multiple of 8 in [0, 8000]",
+      "decls": [{"name": "t", "type": "reflect.Type"}],
+      "preconditions": ["(distinct pre_t 0)"],
+      "recursion_depth": 0,
+      "max_loop_unroll": 4,
+      "contracts": {
+        "(reflect.Type).Kind": ["(= result0 17)"],
+        "(reflect.Type).Len": ["(and (>= result0 0) (<= result0 1000))"],
+        "sizeof": ["(= result0 8)"]
+      },
+      "steps": [{"call": "sizeof", "args": ["t"], "returns": ["s"]}],
+      "postconditions": ["(and (>= post_s 0) (<= post_s 8000) (= (mod post_s 8) 0))"]
+    },
+    {
+      "id": "Sizeof_array_unsupported_elem_returns_neg1",
+      "description": "For reflect.Array (Kind 17) whose element sizeof is -1, sizeof returns -1",
+      "decls": [{"name": "t", "type": "reflect.Type"}],
+      "preconditions": ["(distinct pre_t 0)"],
+      "recursion_depth": 0,
+      "max_loop_unroll": 4,
+      "contracts": {
+        "(reflect.Type).Kind": ["(= result0 17)"],
+        "sizeof": ["(= result0 -1)"]
+      },
+      "steps": [{"call": "sizeof", "args": ["t"], "returns": ["s"]}],
+      "postconditions": ["(= post_s -1)"]
+    },
+    {
+      "id": "Sizeof_array_mul_overflow",
+      "description": "Counterexample: sizeof(array) does not guard s * t.Len() against signed 64-bit integer overflow",
+      "decls": [{"name": "t", "type": "reflect.Type"}],
+      "preconditions": ["(distinct pre_t 0)"],
+      "recursion_depth": 0,
+      "max_loop_unroll": 4,
+      "contracts": {
+        "(reflect.Type).Kind": ["(= result0 17)"],
+        "(reflect.Type).Len": ["(>= result0 0)"],
+        "sizeof": ["(= result0 8)"]
+      },
+      "steps": [{"call": "sizeof", "args": ["t"], "returns": ["s"]}],
+      "postconditions": ["(>= post_s 0)"],
+      "expect": "sat"
+    },
+    {
+      "id": "Sizeof_empty_struct_is_zero",
+      "description": "For reflect.Struct (Kind 25) with 0 fields, sizeof returns 0",
+      "decls": [{"name": "t", "type": "reflect.Type"}],
+      "preconditions": ["(distinct pre_t 0)"],
+      "recursion_depth": 0,
+      "max_loop_unroll": 4,
+      "contracts": {
+        "(reflect.Type).Kind": ["(= result0 25)"],
+        "(reflect.Type).NumField": ["(= result0 0)"]
+      },
+      "steps": [{"call": "sizeof", "args": ["t"], "returns": ["s"]}],
+      "postconditions": ["(= post_s 0)"]
+    },
+    {
+      "id": "Sizeof_struct_sums_fields",
+      "description": "For reflect.Struct (Kind 25) with 3 fields each of size 4, sizeof returns 12",
+      "decls": [{"name": "t", "type": "reflect.Type"}],
+      "preconditions": ["(distinct pre_t 0)"],
+      "recursion_depth": 0,
+      "max_loop_unroll": 4,
+      "contracts": {
+        "(reflect.Type).Kind": ["(= result0 25)"],
+        "(reflect.Type).NumField": ["(= result0 3)"],
+        "sizeof": ["(= result0 4)"]
+      },
+      "steps": [{"call": "sizeof", "args": ["t"], "returns": ["s"]}],
+      "postconditions": ["(= post_s 12)"]
+    },
+    {
+      "id": "Sizeof_struct_unsupported_field_returns_neg1",
+      "description": "For reflect.Struct (Kind 25) with an unsupported field (sizeof == -1), sizeof short-circuits to -1",
+      "decls": [{"name": "t", "type": "reflect.Type"}],
+      "preconditions": ["(distinct pre_t 0)"],
+      "recursion_depth": 0,
+      "max_loop_unroll": 4,
+      "contracts": {
+        "(reflect.Type).Kind": ["(= result0 25)"],
+        "(reflect.Type).NumField": ["(= result0 2)"],
+        "sizeof": ["(= result0 -1)"]
+      },
+      "steps": [{"call": "sizeof", "args": ["t"], "returns": ["s"]}],
+      "postconditions": ["(= post_s -1)"]
+    },
+    {
+      "id": "Sizeof_struct_wrong_sum",
+      "description": "Counterexample: 3 fields of size 4 sum to 12, not 8",
+      "decls": [{"name": "t", "type": "reflect.Type"}],
+      "preconditions": ["(distinct pre_t 0)"],
+      "recursion_depth": 0,
+      "max_loop_unroll": 4,
+      "contracts": {
+        "(reflect.Type).Kind": ["(= result0 25)"],
+        "(reflect.Type).NumField": ["(= result0 3)"],
+        "sizeof": ["(= result0 4)"]
+      },
+      "steps": [{"call": "sizeof", "args": ["t"], "returns": ["s"]}],
+      "postconditions": ["(= post_s 8)"],
+      "expect": "sat"
+    },
+    {
+      "id": "Decoder_bool_empty_buf_oob",
+      "description": "decoder.bool on empty buffer triggers slice index out-of-bounds safety trap",
+      "decls": [{"name": "d", "type": "*decoder"}],
+      "observe": ["d.offset"],
+      "preconditions": ["(= pre_d.offset 0)"],
+      "steps": [{"call": "decoder.bool", "receiver": "d", "returns": ["v"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "Decoder_uint8_empty_buf_oob",
+      "description": "decoder.uint8 on empty buffer triggers slice index out-of-bounds safety trap",
+      "decls": [{"name": "d", "type": "*decoder"}],
+      "observe": ["d.offset"],
+      "preconditions": ["(= pre_d.offset 0)"],
+      "steps": [{"call": "decoder.uint8", "receiver": "d", "returns": ["v"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "Decoder_uint16_empty_buf_oob",
+      "description": "decoder.uint16 on empty buffer triggers slice reslice out-of-bounds safety trap",
+      "decls": [{"name": "d", "type": "*decoder"}],
+      "observe": ["d.offset"],
+      "preconditions": ["(= pre_d.offset 0)"],
+      "steps": [{"call": "decoder.uint16", "receiver": "d", "returns": ["v"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "Decoder_uint32_empty_buf_oob",
+      "description": "decoder.uint32 on empty buffer triggers slice reslice out-of-bounds safety trap",
+      "decls": [{"name": "d", "type": "*decoder"}],
+      "observe": ["d.offset"],
+      "preconditions": ["(= pre_d.offset 0)"],
+      "steps": [{"call": "decoder.uint32", "receiver": "d", "returns": ["v"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "Decoder_uint64_empty_buf_oob",
+      "description": "decoder.uint64 on empty buffer triggers slice reslice out-of-bounds safety trap",
+      "decls": [{"name": "d", "type": "*decoder"}],
+      "observe": ["d.offset"],
+      "preconditions": ["(= pre_d.offset 0)"],
+      "steps": [{"call": "decoder.uint64", "receiver": "d", "returns": ["v"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "Decoder_int64_empty_buf_oob",
+      "description": "decoder.int64 delegates to uint64 and triggers slice reslice out-of-bounds safety trap on empty buffer",
+      "decls": [{"name": "d", "type": "*decoder"}],
+      "observe": ["d.offset"],
+      "preconditions": ["(= pre_d.offset 0)"],
+      "steps": [{"call": "decoder.int64", "receiver": "d", "returns": ["v"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "Encoder_bool_empty_buf_oob",
+      "description": "encoder.bool on empty buffer triggers slice write out-of-bounds safety trap",
+      "decls": [{"name": "e", "type": "*encoder"}, {"name": "v", "type": "bool"}],
+      "observe": ["e.offset"],
+      "preconditions": ["(= pre_e.offset 0)"],
+      "steps": [{"call": "encoder.bool", "receiver": "e", "args": ["v"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "Encoder_uint8_empty_buf_oob",
+      "description": "encoder.uint8 on empty buffer triggers slice write out-of-bounds safety trap",
+      "decls": [{"name": "e", "type": "*encoder"}, {"name": "v", "type": "uint8"}],
+      "observe": ["e.offset"],
+      "preconditions": ["(= pre_e.offset 0)"],
+      "steps": [{"call": "encoder.uint8", "receiver": "e", "args": ["v"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "Encoder_uint16_empty_buf_oob",
+      "description": "encoder.uint16 on empty buffer triggers slice reslice out-of-bounds safety trap",
+      "decls": [{"name": "e", "type": "*encoder"}, {"name": "v", "type": "uint16"}],
+      "observe": ["e.offset"],
+      "preconditions": ["(= pre_e.offset 0)"],
+      "steps": [{"call": "encoder.uint16", "receiver": "e", "args": ["v"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "Encoder_uint32_empty_buf_oob",
+      "description": "encoder.uint32 on empty buffer triggers slice reslice out-of-bounds safety trap",
+      "decls": [{"name": "e", "type": "*encoder"}, {"name": "v", "type": "uint32"}],
+      "observe": ["e.offset"],
+      "preconditions": ["(= pre_e.offset 0)"],
+      "steps": [{"call": "encoder.uint32", "receiver": "e", "args": ["v"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "Encoder_uint64_empty_buf_oob",
+      "description": "encoder.uint64 on empty buffer triggers slice reslice out-of-bounds safety trap",
+      "decls": [{"name": "e", "type": "*encoder"}, {"name": "v", "type": "uint64"}],
+      "observe": ["e.offset"],
+      "preconditions": ["(= pre_e.offset 0)"],
+      "steps": [{"call": "encoder.uint64", "receiver": "e", "args": ["v"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    },
+    {
+      "id": "Encoder_int32_empty_buf_oob",
+      "description": "encoder.int32 delegates to uint32 and triggers slice reslice out-of-bounds safety trap on empty buffer",
+      "decls": [{"name": "e", "type": "*encoder"}, {"name": "v", "type": "int32"}],
+      "observe": ["e.offset"],
+      "preconditions": ["(= pre_e.offset 0)"],
+      "steps": [{"call": "encoder.int32", "receiver": "e", "args": ["v"]}],
+      "postconditions": ["true"],
+      "expect": "sat"
+    }
+  ]
+}
