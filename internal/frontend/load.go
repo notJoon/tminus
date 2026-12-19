@@ -271,10 +271,6 @@ func stdlibRoot(dir string) string {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return ""
 	}
-	// If dir shares the literal goRoot prefix, return goRoot so sourceRelPath works without symlink mismatch.
-	if r, err := filepath.Rel(filepath.Join(goRoot, "src"), absDir); err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) {
-		return goRoot
-	}
 	return realRoot
 }
 
@@ -512,6 +508,14 @@ func sourceRelPath(root, path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", fmt.Errorf("resolve source %s: %w", path, err)
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	abs, err = filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
 	}
 	rel, err := filepath.Rel(root, abs)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {

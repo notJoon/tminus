@@ -17,6 +17,17 @@ func TestLoadProductionStdlibAndInternalImports(t *testing.T) {
 		t.Fatal(err)
 	}
 	goRoot := strings.TrimSpace(string(out))
+	link := filepath.Join(t.TempDir(), "hex")
+	if err := os.Symlink(filepath.Join(goRoot, "src", "encoding", "hex"), link); err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := LoadProduction(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path := pkg.Fset.File(pkg.Files[0].Pos()).Name(); !strings.HasPrefix(path, "src/encoding/hex/") {
+		t.Fatalf("symlinked package source path %q", path)
+	}
 	for _, rel := range []string{"encoding/hex", "strconv", "net/http"} {
 		t.Run(rel, func(t *testing.T) {
 			pkg, err := LoadProduction(filepath.Join(goRoot, "src", rel))

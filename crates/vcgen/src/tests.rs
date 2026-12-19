@@ -17,6 +17,31 @@ fn check(wire: Value) -> tminus_ir::CheckedProgram {
 }
 
 #[test]
+fn only_normal_initialization_enters_the_harness() {
+    let mut wire = quotient_json();
+    let init = wire["global_init"].as_u64().unwrap() as usize;
+    let harness = wire["specs"][0]["harness"].as_u64().unwrap() as usize;
+    wire["specs"][0]["allow_panic"] = json!(true);
+    wire["funcs"][harness]["body"] =
+        json!([{"kind":"assert","stmt":0,"cond":{"kind":"const","type":1,"bool":false}}]);
+    for (body, expected) in [
+        (
+            json!([{"kind":"return","stmt":0,"vals":[]}]),
+            tminus_ir::ObligationKind::Postcondition,
+        ),
+        (
+            json!([{"kind":"trap","stmt":0,"trap":"no_panic","cond":{"kind":"const","type":1,"bool":true}}]),
+            tminus_ir::ObligationKind::Trap(tminus_ir::ir::TrapKind::Panic),
+        ),
+    ] {
+        wire["funcs"][init]["body"] = body;
+        let vc = generate(&check(wire.clone()), 0).unwrap();
+        assert_eq!(vc.obligations.len(), 1);
+        assert_eq!(vc.obligations[0].kind, expected);
+    }
+}
+
+#[test]
 fn assigning_a_slice_on_a_symbolic_branch_merges_the_length() {
     let mut wire = quotient_json();
     let types = wire["types"].as_array_mut().unwrap();
@@ -245,7 +270,7 @@ fn internal_unsupported_trap_stops_execution() {
         obligations: vec![],
         call_counts: HashMap::new(),
         opaque: HashMap::new(),
-        explicit_panic: FALSE,
+        explicit_panic: None,
     };
     let func = &program.funcs[0];
     let mut frame = Frame::new(FuncId(0), func, vec![], TRUE, None, &mut exec.storage).unwrap();

@@ -120,6 +120,14 @@ impl Frame {
         terms.and(self.path, live)
     }
 
+    /// Both fallthrough and an explicit return complete the call, unless unwinding failed.
+    pub fn normal_exit(&self, terms: &mut Terms) -> TermId {
+        let failed = terms.or(self.panicked, self.exhausted);
+        let failed = terms.or(failed, self.unsupported);
+        let normal = terms.not(failed);
+        terms.and(self.path, normal)
+    }
+
     pub fn to_origin(&self, o: &StmtOrigin) -> Origin {
         Origin {
             func: self.func,
@@ -253,7 +261,8 @@ pub(crate) struct Storage {
 #[derive(Clone, Debug)]
 pub(crate) struct Object {
     pub input: bool,
-    pub backing: bool,
+    /// Allocation extent for a slice-only backing object, in elements.
+    pub backing_capacity: Option<TermId>,
     pub ty: TypeId,
     pub data: ObjectData,
 }
@@ -269,17 +278,23 @@ impl Storage {
         self.objects.push(Object {
             ty,
             input: false,
-            backing: false,
+            backing_capacity: None,
             data: ObjectData::Owned(val),
         });
         self.objects.len() - 1
     }
 
-    pub fn alloc_backing(&mut self, elem_ty: TypeId, val: Val, input: bool) -> usize {
+    pub fn alloc_backing(
+        &mut self,
+        elem_ty: TypeId,
+        val: Val,
+        capacity: TermId,
+        input: bool,
+    ) -> usize {
         self.objects.push(Object {
             ty: elem_ty,
             input,
-            backing: true,
+            backing_capacity: Some(capacity),
             data: ObjectData::Owned(val),
         });
         self.objects.len() - 1
@@ -303,7 +318,7 @@ impl Storage {
         self.objects.push(Object {
             ty,
             input: false,
-            backing: false,
+            backing_capacity: None,
             data: ObjectData::Field {
                 parent,
                 index: field as usize,

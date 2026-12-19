@@ -33,11 +33,7 @@ func Suite(pkg *frontend.Package, suite *spec.Suite) (*ir.Program, error) {
 	if err != nil {
 		return nil, err
 	}
-	sel, err := callclosure.Build(pkg, suite)
-	if err != nil {
-		return nil, err
-	}
-	return lowerSelected(pkg, suite, sel, nil, ModeFunction)
+	return lowerEntry(pkg, suite, nil, ModeFunction)
 }
 
 // FuncMode selects how Func lowers a single function declaration.
@@ -68,11 +64,42 @@ func Func(pkg *frontend.Package, f *types.Func, mode FuncMode) (*ir.Program, err
 	default:
 		return nil, fmt.Errorf("invalid FuncMode %d", mode)
 	}
-	sel, err := callclosure.BuildFunc(pkg, f, mode == ModeGoProof)
-	if err != nil {
+	return lowerEntry(pkg, &spec.Suite{Specs: []spec.Case{{ID: frontend.FuncName(f)}}}, f, mode)
+}
+
+func lowerEntry(pkg *frontend.Package, selection *spec.Suite, root *types.Func, mode FuncMode) (*ir.Program, error) {
+	suite := selection
+	var sel callclosure.Closure
+	var err error
+	if root == nil {
+		sel, err = callclosure.Build(pkg, selection)
+	} else {
+		suite = &spec.Suite{}
+		sel, err = callclosure.BuildFunc(pkg, root, mode == ModeGoProof)
+	}
+	if err == nil {
+		var program *ir.Program
+		program, err = lowerSelected(pkg, suite, sel, root, mode)
+		if err == nil {
+			return program, nil
+		}
+	}
+	if root != nil && mode != ModeGoProof {
 		return nil, err
 	}
-	return lowerSelected(pkg, &spec.Suite{}, sel, f, mode)
+	stateless, retryErr := callclosure.BuildAfterInit(pkg, selection, root, mode == ModeGoProof)
+	if retryErr != nil {
+		return nil, err
+	}
+	program, retryErr := lowerSelected(pkg, suite, stateless, root, mode)
+	if retryErr != nil {
+		return nil, err
+	}
+	// Extern calls already carry an explicit normal-return assumption through IR, reports and playback.
+	program.Funcs[program.GlobalInit].Body = ir.Block{ir.Call{Callee: ir.Callee{
+		Kind: ir.CalleeExtern, Name: "successful package initialization (" + err.Error() + ")",
+	}}}
+	return program, nil
 }
 
 func lowerSelected(pkg *frontend.Package, suite *spec.Suite, sel callclosure.Closure, root *types.Func, mode FuncMode) (*ir.Program, error) {
@@ -93,6 +120,9 @@ func lowerSelected(pkg *frontend.Package, suite *spec.Suite, sel callclosure.Clo
 		dispatchIDs: make(map[dispatchKey]ir.FuncID),
 	}
 
+	if mode == ModeScan || mode == ModeGoProof {
+		l.types.distinctBasicIDs = true // input storage aliasing depends on Go element type identity
+	}
 	if err := l.registerFiles(); err != nil {
 		return nil, err
 	}
@@ -196,138 +226,11 @@ func (l *lowerer) lowerDecls() error {
 		}
 	}
 	if l.mode == ModeScan || l.mode == ModeGoProof {
-		if err := l.checkGlobalPointerOverlap(); err != nil {
+		if err := l.checkGlobalInputOverlap(); err != nil {
 			return err
 		}
 	}
 	return l.lowerGlobalInit()
-}
-
-func (l *lowerer) checkGlobalPointerOverlap() error {
-	if l.root == nil || len(l.globalIDs) == 0 {
-		return nil
-	}
-	name := frontend.FuncName(l.root)
-	for _, p := range frontend.RecvAndParams(l.root) {
-		if p.Name() == "" || p.Name() == "_" {
-			continue
-		}
-		ptr, ok := p.Type().Underlying().(*types.Pointer)
-		if !ok {
-			continue
-		}
-		pos := l.posOf(p.Pos())
-		for g := range l.globalIDs {
-			if types.Identical(ptr.Elem(), g.Type()) {
-				continue
-			}
-			if typeContainsElem(g.Type(), ptr.Elem()) || typeContainsElem(ptr.Elem(), g.Type()) {
-				return fmt.Errorf("func %s: %s: symbolic pointer input %s (%s) may overlap package variable %s (%s)", name, pos, p.Name(), p.Type(), g.Name(), g.Type())
-			}
-		}
-	}
-	return nil
-}
-
-// isMutableGlobal reports whether a package variable may be modified after package
-// initialization (exported vars, assigned/addressed vars, or escaped slice globals).
-func isMutableGlobal(pkg *frontend.Package, v *types.Var) bool {
-	if v.Exported() {
-		return true
-	}
-	info := pkg.Info
-	_, isSlice := v.Type().Underlying().(*types.Slice)
-	mutable := false
-	isRootVar := func(e ast.Expr) bool {
-		for {
-			switch x := ast.Unparen(e).(type) {
-			case *ast.Ident:
-				return info.Uses[x] == v
-			case *ast.SelectorExpr:
-				if info.Selections[x] == nil {
-					return info.Uses[x.Sel] == v
-				}
-				e = x.X
-			case *ast.IndexExpr:
-				e = x.X
-			default:
-				return false
-			}
-		}
-	}
-	for _, file := range pkg.Files {
-		ast.Inspect(file, func(n ast.Node) bool {
-			if mutable {
-				return false
-			}
-			switch x := n.(type) {
-			case *ast.AssignStmt:
-				for _, lhs := range x.Lhs {
-					if isRootVar(lhs) {
-						mutable = true
-						return false
-					}
-				}
-			case *ast.IncDecStmt:
-				if isRootVar(x.X) {
-					mutable = true
-					return false
-				}
-			case *ast.RangeStmt:
-				if (x.Key != nil && isRootVar(x.Key)) || (x.Value != nil && isRootVar(x.Value)) {
-					mutable = true
-					return false
-				}
-			case *ast.UnaryExpr:
-				if x.Op == token.AND && isRootVar(x.X) {
-					mutable = true
-					return false
-				}
-			case *ast.SelectorExpr:
-				if info.Selections[x] != nil && isRootVar(x.X) {
-					if addr, _ := frontend.RecvMode(info, x); addr {
-						mutable = true
-						return false
-					}
-				}
-			case *ast.CallExpr:
-				if isSlice {
-					name := frontend.BuiltinName(info, x.Fun)
-					if name == "len" || name == "cap" {
-						return false
-					}
-					for _, arg := range x.Args {
-						if isRootVar(arg) {
-							mutable = true
-							return false
-						}
-					}
-				}
-			case *ast.IndexExpr:
-				if isSlice && isRootVar(x.X) {
-					// Read-only indexing of a slice global; inspect index only.
-					ast.Inspect(x.Index, func(sub ast.Node) bool {
-						if id, ok := sub.(*ast.Ident); ok && info.Uses[id] == v {
-							mutable = true
-							return false
-						}
-						return true
-					})
-					return false
-				}
-			case *ast.Ident:
-				if isSlice && info.Uses[x] == v {
-					mutable = true
-					return false
-				}
-			}
-			return true
-		})
-		if mutable {
-			return true
-		}
-	}
-	return false
 }
 
 func (l *lowerer) lowerGlobalInit() error {

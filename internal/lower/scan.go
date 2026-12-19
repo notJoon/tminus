@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 
 	"github.com/notJoon/tminus/internal/evalorder"
 	"github.com/notJoon/tminus/internal/frontend"
@@ -14,7 +15,6 @@ import (
 type sliceParam struct {
 	name string
 	elem types.Type
-	pos  token.Position
 }
 
 func checkInputs(fset *token.FileSet, f *types.Func, mode FuncMode) error {
@@ -44,9 +44,9 @@ func checkInputs(fset *token.FileSet, f *types.Func, mode FuncMode) error {
 			}
 			previous, pointee, ptrPos = p.Name(), ptr.Elem(), pos
 		}
-		collectSliceElems(p.Type(), p.Name(), pos, func(sp sliceParam) {
-			slices = append(slices, sp)
-		})
+		for _, elem := range sliceElements(p.Type()) {
+			slices = append(slices, sliceParam{p.Name(), elem})
+		}
 	}
 	if pointee != nil {
 		for _, sp := range slices {
@@ -58,16 +58,20 @@ func checkInputs(fset *token.FileSet, f *types.Func, mode FuncMode) error {
 	return nil
 }
 
-func collectSliceElems(t types.Type, name string, pos token.Position, fn func(sliceParam)) {
+func sliceElements(t types.Type) []types.Type {
 	switch u := t.Underlying().(type) {
 	case *types.Slice:
-		fn(sliceParam{name: name, elem: u.Elem(), pos: pos})
+		return []types.Type{u.Elem()}
 	case *types.Pointer:
-		collectSliceElems(u.Elem(), name, pos, fn)
+		return sliceElements(u.Elem())
 	case *types.Struct:
+		var elems []types.Type
 		for f := range u.Fields() {
-			collectSliceElems(f.Type(), name, pos, fn)
+			elems = append(elems, sliceElements(f.Type())...)
 		}
+		return elems
+	default:
+		return nil
 	}
 }
 
@@ -86,6 +90,185 @@ func typeContainsElem(t, elem types.Type) bool {
 		return typeContainsElem(u.Elem(), elem)
 	}
 	return false
+}
+
+// Input pointers can select whole globals and pointer values held in globals. Input
+// slices can select whole arrays and live slice backings. Reject other reachable
+// storage overlaps before projection erases fields or Go type distinctions.
+func (l *lowerer) checkGlobalInputOverlap() error {
+	for _, p := range frontend.RecvAndParams(l.root) {
+		if p.Name() == "" || p.Name() == "_" {
+			continue
+		}
+		ptr, _ := p.Type().Underlying().(*types.Pointer)
+		elems := sliceElements(p.Type())
+		if ptr == nil && len(elems) == 0 {
+			continue
+		}
+		for _, decl := range l.sel.Decls {
+			g, ok := decl.(*types.Var)
+			if !ok || g.Name() == "_" {
+				continue
+			}
+			if unmodeledGlobalOverlap(g.Type(), ptr, elems) {
+				return fmt.Errorf("func %s: %s: symbolic input %s (%s) may overlap unmodeled storage of package variable %s (%s)", frontend.FuncName(l.root), l.posOf(p.Pos()), p.Name(), p.Type(), g.Name(), g.Type())
+			}
+		}
+	}
+	return nil
+}
+
+func unmodeledGlobalOverlap(global types.Type, ptr *types.Pointer, elems []types.Type) bool {
+	if ptr != nil && !types.Identical(ptr.Elem(), global) {
+		stored, ok := global.Underlying().(*types.Pointer)
+		if (!ok || !types.Identical(ptr.Elem(), stored.Elem())) && reachableOverlap(global, ptr.Elem()) {
+			return true
+		}
+	}
+	// Scalar arrays and slices use the executor's typed backing candidates.
+	switch u := global.Underlying().(type) {
+	case *types.Basic:
+		if frontend.IsScalar(global) {
+			return false
+		}
+	case *types.Array:
+		if frontend.IsScalar(u.Elem()) {
+			return false
+		}
+	case *types.Slice:
+		if frontend.IsScalar(u.Elem()) {
+			return false
+		}
+	}
+	return slices.ContainsFunc(elems, func(elem types.Type) bool { return reachableOverlap(global, elem) })
+}
+
+func reachableOverlap(global, input types.Type) bool {
+	seen := make(map[types.Type]bool)
+	var visit func(types.Type) bool
+	visit = func(t types.Type) bool {
+		if seen[t] {
+			return false
+		}
+		seen[t] = true
+		if typeContainsElem(input, t) {
+			return true
+		}
+		switch u := t.Underlying().(type) {
+		case *types.Pointer:
+			return visit(u.Elem())
+		case *types.Array:
+			return visit(u.Elem())
+		case *types.Slice:
+			return visit(u.Elem())
+		case *types.Struct:
+			for field := range u.Fields() {
+				if visit(field.Type()) {
+					return true
+				}
+			}
+		case *types.Basic:
+			return u.Kind() == types.UnsafePointer
+		default:
+			return true // reference contents cannot be enumerated
+		}
+		return false
+	}
+	return visit(global)
+}
+
+// A scan can reuse initialized state only while no use can write or expose its storage.
+func isMutableGlobal(pkg *frontend.Package, v *types.Var) bool {
+	if v.Exported() {
+		return true
+	}
+	sliceTy, slice := v.Type().Underlying().(*types.Slice)
+	if slice {
+		if !frontend.IsScalar(sliceTy.Elem()) {
+			return true
+		}
+		// A read-only header can still refer to storage owned by another variable.
+		for _, init := range pkg.Info.InitOrder {
+			if slices.Contains(init.Lhs, v) {
+				switch rhs := ast.Unparen(init.Rhs).(type) {
+				case *ast.CompositeLit:
+				case *ast.CallExpr:
+					if frontend.BuiltinName(pkg.Info, rhs.Fun) != "make" {
+						return true
+					}
+				default:
+					return true
+				}
+			}
+		}
+	} else if !selfContained(v.Type()) {
+		return true
+	}
+	for _, file := range pkg.Files {
+		mutable := false
+		ast.PreorderStack(file, nil, func(n ast.Node, parents []ast.Node) bool {
+			id, ok := n.(*ast.Ident)
+			if ok && pkg.Info.Uses[id] == v {
+				mutable = mutable || globalUseMayWrite(pkg.Info, id, parents, slice)
+			}
+			return !mutable
+		})
+		if mutable {
+			return true
+		}
+	}
+	return false
+}
+
+func selfContained(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Array:
+		return selfContained(u.Elem())
+	case *types.Struct:
+		for f := range u.Fields() {
+			if !selfContained(f.Type()) {
+				return false
+			}
+		}
+		return true
+	default:
+		return frontend.IsScalar(t)
+	}
+}
+
+func globalUseMayWrite(info *types.Info, use ast.Node, parents []ast.Node, sharesBacking bool) bool {
+	for i := len(parents) - 1; i >= 0; i-- {
+		parent := parents[i]
+		switch x := parent.(type) {
+		case *ast.ParenExpr:
+		case *ast.SelectorExpr:
+			if addr, _ := frontend.RecvMode(info, x); addr {
+				return true
+			}
+		case *ast.IndexExpr:
+			if x.X != use {
+				return sharesBacking
+			}
+			sharesBacking = false // indexing reads a scalar slice element
+		case *ast.SliceExpr:
+			return x.X == use || sharesBacking
+		case *ast.UnaryExpr:
+			return x.Op == token.AND || sharesBacking
+		case *ast.AssignStmt:
+			return sharesBacking || slices.ContainsFunc(x.Lhs, func(lhs ast.Expr) bool { return lhs == use })
+		case *ast.IncDecStmt:
+			return true
+		case *ast.RangeStmt:
+			return use == x.Key || use == x.Value || sharesBacking
+		case *ast.CallExpr:
+			name := frontend.BuiltinName(info, x.Fun)
+			return sharesBacking && name != "len" && name != "cap"
+		default:
+			return sharesBacking
+		}
+		use = parent
+	}
+	return sharesBacking
 }
 
 func (l *lowerer) addScanHarness(f *types.Func, decl *ast.FuncDecl) error {

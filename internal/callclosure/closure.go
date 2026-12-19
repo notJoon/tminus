@@ -110,6 +110,7 @@ type selector struct {
 	sel          Closure
 	initFuncs    []types.Object
 	initializers map[types.Object]*types.Initializer
+	effectful    map[*types.Initializer]bool
 	all          map[types.Object]bool
 	externs      map[string]*types.Func
 	contracts    map[string]*types.Func
@@ -119,22 +120,41 @@ type selector struct {
 // Build computes the closure of every spec in suite, following each spec's
 // dependencies before merging its declarations.
 func Build(pkg *frontend.Package, suite *spec.Suite) (Closure, error) {
-	return build(pkg, suite, nil, false)
+	return build(pkg, suite, nil, false, false)
 }
 
 // BuildFunc computes the closure of root alone. With goProofInputs, the
 // receiver and parameters of root are marked as symbolic Go proof inputs.
 func BuildFunc(pkg *frontend.Package, root *types.Func, goProofInputs bool) (Closure, error) {
-	return build(pkg, &spec.Suite{Specs: []spec.Case{{ID: frontend.FuncName(root)}}}, root, goProofInputs)
+	return build(pkg, &spec.Suite{Specs: []spec.Case{{ID: frontend.FuncName(root)}}}, root, goProofInputs, false)
 }
 
-func build(pkg *frontend.Package, suite *spec.Suite, root *types.Func, goProofInputs bool) (Closure, error) {
+// BuildAfterInit selects a proof starting after successful initialization. The
+// caller must report this premise. Only roots independent of global storage qualify.
+func BuildAfterInit(pkg *frontend.Package, suite *spec.Suite, root *types.Func, goProofInputs bool) (Closure, error) {
+	sel, err := build(pkg, suite, root, goProofInputs, true)
+	if err != nil {
+		return Closure{}, err
+	}
+	for _, d := range sel.Decls {
+		if _, ok := d.(*types.Var); ok {
+			return Closure{}, fmt.Errorf("proof depends on package variable %s", d.Name())
+		}
+	}
+	return sel, nil
+}
+
+func build(pkg *frontend.Package, suite *spec.Suite, root *types.Func, goProofInputs, afterInit bool) (Closure, error) {
 	explicit, explicitNames, err := configuredWorld(pkg, suite)
 	if err != nil {
 		return Closure{}, err
 	}
 	s := newSelector(pkg, explicit)
 	s.indexPackage()
+	if afterInit {
+		s.effectful = nil
+		s.initFuncs = nil
+	}
 	if goProofInputs {
 		s.sel.callees = make(map[*types.Func]map[*types.Func]bool)
 		for _, p := range frontend.RecvAndParams(root) {
@@ -172,6 +192,7 @@ func newSelector(pkg *frontend.Package, explicit map[types.Type][]types.Type) *s
 			nodes:       map[types.Object]ast.Node{},
 		},
 		initializers: map[types.Object]*types.Initializer{},
+		effectful:    map[*types.Initializer]bool{},
 		all:          map[types.Object]bool{},
 		contracts:    map[string]*types.Func{},
 	}
@@ -201,7 +222,7 @@ func (s *selector) finalize() Closure {
 		return cmp.Or(cmp.Compare(a.Pos(), b.Pos()), cmp.Compare(a.Name(), b.Name()))
 	})
 	for _, init := range s.pkg.Info.InitOrder {
-		if slices.ContainsFunc(init.Lhs, func(v *types.Var) bool { return s.all[v] }) {
+		if s.effectful[init] || slices.ContainsFunc(init.Lhs, func(v *types.Var) bool { return s.all[v] }) {
 			s.sel.InitOrder = append(s.sel.InitOrder, init)
 		}
 	}
@@ -266,6 +287,12 @@ func (s *selector) indexPackage() {
 		}
 	}
 	for _, init := range info.InitOrder {
+		if _, loaded := s.sel.nodes[init.Lhs[0]]; !loaded {
+			continue
+		}
+		if !discardableInitializer(info, init.Rhs) {
+			s.effectful[init] = true
+		}
 		for _, v := range init.Lhs {
 			s.initializers[v] = init
 		}
@@ -351,6 +378,19 @@ func (s *selector) selectSpec(c *spec.Case, explicitNames []*types.TypeName, roo
 		calls:    map[*ast.SelectorExpr]interfaceCall{},
 	}
 
+	// Variable initialization is a package entry point, even for a root with no globals.
+	for _, init := range s.pkg.Info.InitOrder {
+		if s.effectful[init] {
+			ss.inspect(init.Rhs)
+		}
+	}
+	if !c.SkipInit {
+		for _, f := range s.initFuncs {
+			if !onlyUpdatesGlobals(s.pkg.Info, s.sel.nodes[f].(*ast.FuncDecl).Body) {
+				ss.visit(f)
+			}
+		}
+	}
 	if root != nil {
 		ss.visit(root)
 	}
@@ -696,19 +736,7 @@ func (ss *specSelector) visit(obj types.Object) {
 		for _, f := range ss.byGlobal[obj] {
 			ss.visit(f)
 		}
-		for _, init := range ss.pkg.Info.InitOrder {
-			if initMayHaveSideEffects(ss.pkg, init.Rhs) {
-				for _, v := range init.Lhs {
-					if !ss.all[v] {
-						ss.all[v] = true
-					}
-					if v.Name() != "_" {
-						ss.visit(v)
-					}
-				}
-				ss.inspect(init.Rhs)
-			}
-		}
+
 	}
 }
 
@@ -803,37 +831,69 @@ func markContractFields(fields FieldUses, f *types.Func, names map[string]bool) 
 	}
 }
 
-func initMayHaveSideEffects(pkg *frontend.Package, expr ast.Expr) bool {
-	if expr == nil {
-		return false
+// Only omit an unused initializer if evaluating it is total and has no visible effects.
+func discardableInitializer(info *types.Info, e ast.Expr) bool {
+	if info.Types[e].Value != nil {
+		return true
 	}
-	info := pkg.Info
-	var hasEffects bool
-	ast.Inspect(expr, func(n ast.Node) bool {
-		if hasEffects {
+	switch x := ast.Unparen(e).(type) {
+	case *ast.Ident, *ast.FuncLit:
+		return true
+	case *ast.BinaryExpr:
+		switch x.Op {
+		case token.ADD, token.SUB, token.MUL, token.AND, token.OR, token.XOR, token.AND_NOT:
+			return discardableInitializer(info, x.X) && discardableInitializer(info, x.Y)
+		}
+	case *ast.CompositeLit:
+		if m, ok := info.TypeOf(x).Underlying().(*types.Map); ok && !frontend.IsScalar(m.Key()) {
 			return false
 		}
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		if info.Types[call.Fun].IsType() {
-			return true
-		}
-		switch frontend.BuiltinName(info, call.Fun) {
-		case "len", "cap", "min", "max", "make", "new", "complex", "real", "imag":
-			return true
-		}
-		if f, _ := frontend.CalleeFunc(info, call.Fun); f != nil && f.Pkg() != nil {
-			if (f.Pkg().Path() == "errors" && f.Name() == "New") ||
-				(f.Pkg().Path() == "fmt" && f.Name() == "Errorf") {
-				return true
+		for _, elt := range x.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				if !discardableInitializer(info, kv.Key) {
+					return false
+				}
+				elt = kv.Value
+			}
+			if !discardableInitializer(info, elt) {
+				return false
 			}
 		}
-		hasEffects = true
+		return true
+	}
+	return false
+}
+
+// Such an init can matter only when one of its assigned globals is selected.
+func onlyUpdatesGlobals(info *types.Info, body *ast.BlockStmt) bool {
+	if body == nil {
 		return false
-	})
-	return hasEffects
+	}
+	for _, stmt := range body.List {
+		switch x := stmt.(type) {
+		case *ast.IncDecStmt:
+			if _, ok := ast.Unparen(x.X).(*ast.Ident); !ok {
+				return false
+			}
+		case *ast.AssignStmt:
+			if x.Tok != token.ASSIGN {
+				return false
+			}
+			for _, lhs := range x.Lhs {
+				if _, ok := ast.Unparen(lhs).(*ast.Ident); !ok {
+					return false
+				}
+			}
+			for _, rhs := range x.Rhs {
+				if !discardableInitializer(info, rhs) {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // Index globals referenced by each init, following calls to package functions.

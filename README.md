@@ -101,7 +101,10 @@ Inputs can be modeled integers, booleans, strings, scalar arrays, structs made
 of these types, and pointers to these values. Pointers can be nil or share a
 modeled object. Multiple pointer inputs must point to the same scalar type.
 Blank (`_`) and unnamed parameters receive zero values and generate no symbolic
-inputs. Named slice, interface and nested pointer inputs produce a diagnostic.
+inputs. Slices of scalar elements can share overlapping windows, including with
+package arrays and slices. Scans reject mutable package state and storage
+overlaps the executor cannot represent. Interface and nested pointer inputs
+produce a diagnostic.
 A leading `tm.Assume(d != 0)` in the target function restricts its
 scan inputs. Entry premises accept expressions over inputs without function
 calls or address-taking. At ordinary Go runtime a false premise panics.

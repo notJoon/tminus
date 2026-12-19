@@ -77,7 +77,9 @@ impl Executor<'_> {
                     _ => invalid_ir!("invalid {op:?} operand"),
                 }
             }
-            Op::Panicked if frame.func == self.spec.harness => Ok(Val::Scalar(self.explicit_panic)),
+            Op::Panicked if frame.func == self.spec.harness => {
+                Ok(Val::Scalar(self.explicit_panic.unwrap_or(FALSE)))
+            }
             Op::Panicked => invalid_ir!("panicked outside harness"),
             Op::TypeIs | Op::TypeAssert => self.eval_type_test(frame, op, args, ty, origin),
             Op::Convert if matches!(self.program.underlying(ty)?, Type::Interface { .. }) => {

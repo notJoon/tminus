@@ -28,10 +28,11 @@ type effects struct {
 // tracking local address captures, expression read/call effects, and potential
 // memory writes across source functions, copy, and interface dispatchers.
 type Analyzer struct {
-	pkg       *frontend.Package
-	worlds    WorldLookup
-	addressed map[types.Object]bool
-	cache     map[ast.Expr]effects
+	pkg            *frontend.Package
+	worlds         WorldLookup
+	addressed      map[types.Object]bool
+	cache          map[ast.Expr]effects
+	packageStorage bool
 }
 
 // New constructs an Analyzer for body, scanning address captures upfront.
@@ -41,6 +42,16 @@ func New(pkg *frontend.Package, worlds WorldLookup, body *ast.BlockStmt) *Analyz
 		worlds:    worlds,
 		addressed: make(map[types.Object]bool),
 		cache:     make(map[ast.Expr]effects),
+	}
+	for source := range pkg.Sources {
+		scope := source.Scope()
+		if slices.ContainsFunc(scope.Names(), func(name string) bool {
+			_, ok := scope.Lookup(name).(*types.Var)
+			return ok
+		}) {
+			a.packageStorage = true
+			break
+		}
 	}
 	a.scanAddressed(body)
 	return a
@@ -234,23 +245,31 @@ func (a *Analyzer) CheckReceiver(recvSel *ast.SelectorExpr, args []ast.Expr) err
 func (a *Analyzer) CheckAssign(targets, rhs []ast.Expr) error {
 	info := a.pkg.Info
 	var operands []ast.Expr
-	for _, lhs := range targets {
-		switch x := ast.Unparen(lhs).(type) {
+	// Follow the address calculation down to each value that the lowerer snapshots.
+	var destination func(ast.Expr)
+	destination = func(e ast.Expr) {
+		switch x := ast.Unparen(e).(type) {
 		case *ast.StarExpr:
 			operands = append(operands, x.X)
 		case *ast.SelectorExpr:
-			if info.Selections[x] == nil {
-				continue
-			}
-			if _, ptr := info.TypeOf(x.X).Underlying().(*types.Pointer); ptr {
-				operands = append(operands, x.X)
+			if sel := info.Selections[x]; sel != nil {
+				if sel.Indirect() {
+					operands = append(operands, x.X)
+				}
+				destination(x.X)
 			}
 		case *ast.IndexExpr:
-			if _, ptr := info.TypeOf(x.X).Underlying().(*types.Pointer); ptr {
+			switch info.TypeOf(x.X).Underlying().(type) {
+			case *types.Slice, *types.Pointer:
 				operands = append(operands, x.X)
+			default:
+				destination(x.X)
 			}
 			operands = append(operands, x.Index)
 		}
+	}
+	for _, lhs := range targets {
+		destination(lhs)
 	}
 	if len(operands) == 0 {
 		return nil
@@ -265,9 +284,9 @@ func (a *Analyzer) CheckAssign(targets, rhs []ast.Expr) error {
 		if id, ok := ast.Unparen(read).(*ast.Ident); ok {
 			local = info.Uses[id]
 		}
-		readsGlobal := a.readsGlobal(read)
+		// An addressable read can alias state reached by a callee without any arguments.
 		for j, other := range operands {
-			if i != j && (i < left || j < left) && (a.callMayWrite(other, local) || readsGlobal && a.effects(other).calls > 0) {
+			if i != j && (i < left || j < left) && (a.callMayWrite(other, local) || a.packageStorage && a.effects(other).calls > 0) {
 				return fmt.Errorf("%s: unsupported assignment evaluation order", a.pos(read))
 			}
 		}
@@ -325,31 +344,6 @@ func (a *Analyzer) typeCanReach(ty types.Type, local types.Object, seen map[type
 	default:
 		return false
 	}
-}
-
-func (a *Analyzer) readsGlobal(e ast.Expr) bool {
-	info := a.pkg.Info
-	found := false
-	ast.Inspect(e, func(n ast.Node) bool {
-		if found {
-			return false
-		}
-		switch x := n.(type) {
-		case *ast.UnaryExpr:
-			if x.Op == token.AND {
-				if _, ok := ast.Unparen(x.X).(*ast.Ident); ok {
-					return false
-				}
-			}
-		case *ast.Ident:
-			if v, ok := info.Uses[x].(*types.Var); ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
-				found = true
-				return false
-			}
-		}
-		return true
-	})
-	return found
 }
 
 func (a *Analyzer) callMayWrite(e ast.Expr, local types.Object) bool {

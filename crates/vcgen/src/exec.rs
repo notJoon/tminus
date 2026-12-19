@@ -79,7 +79,7 @@ fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationCondi
         obligations: Vec::new(),
         call_counts: HashMap::new(),
         opaque,
-        explicit_panic: FALSE,
+        explicit_panic: None,
     };
 
     for g in &program.globals {
@@ -91,21 +91,24 @@ fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationCondi
     let mut entry_path = TRUE;
     if !program.func(program.global_init)?.body.is_empty() {
         let init = exec.run_func(program.global_init, Vec::new(), TRUE, None)?;
-        entry_path = init.active(&mut exec.terms);
+        entry_path = init.normal_exit(&mut exec.terms);
     }
 
-    let harness = exec.run_func(spec.harness, Vec::new(), entry_path, None)?;
-    if !harness.results.is_empty() {
-        return invalid_ir!("harness {} must not return values", spec.id);
-    }
+    if entry_path != FALSE {
+        exec.explicit_panic = Some(FALSE);
+        let harness = exec.run_func(spec.harness, Vec::new(), entry_path, None)?;
+        if !harness.results.is_empty() {
+            return invalid_ir!("harness {} must not return values", spec.id);
+        }
 
-    for id in spec.contracts.keys() {
-        let name = program.contract_name(*id)?;
-        if !exec.reports.applied_contracts.contains_key(id) {
-            return invalid_ir!(
-                "spec {} contracts[{name}]: no predicate applied at an abstract call",
-                spec.id
-            );
+        for id in spec.contracts.keys() {
+            let name = program.contract_name(*id)?;
+            if !exec.reports.applied_contracts.contains_key(id) {
+                return invalid_ir!(
+                    "spec {} contracts[{name}]: no predicate applied at an abstract call",
+                    spec.id
+                );
+            }
         }
     }
 
@@ -136,7 +139,8 @@ pub(crate) struct Executor<'a> {
     obligations: Vec<Obligation>,
     pub call_counts: HashMap<ActiveCall, usize>,
     pub opaque: HashMap<&'a str, CallAssumptionKind>,
-    pub explicit_panic: TermId,
+    /// Set only while executing the harness and its callees.
+    pub explicit_panic: Option<TermId>,
 }
 
 impl<'a> Executor<'a> {
@@ -390,7 +394,7 @@ impl<'a> Executor<'a> {
             } => {
                 let predicate = self.eval_bool(frame, cond, "Assert")?;
                 let guard = if self.spec.allow_panic {
-                    let guard = self.terms.or(active, self.explicit_panic);
+                    let guard = self.terms.or(active, self.explicit_panic.unwrap_or(FALSE));
                     let stopped = self.terms.or(frame.exhausted, frame.unsupported);
                     let live = self.terms.not(stopped);
                     self.terms.and(guard, live)
@@ -578,8 +582,10 @@ impl<'a> Executor<'a> {
         if trap.panics() {
             let panic = self.terms.and(active, condition);
             frame.panicked = self.terms.or(frame.panicked, panic);
-            if trap == TrapKind::Panic {
-                self.explicit_panic = self.terms.or(self.explicit_panic, panic);
+            if trap == TrapKind::Panic
+                && let Some(seen) = &mut self.explicit_panic
+            {
+                *seen = self.terms.or(*seen, panic);
                 if self.spec.allow_panic {
                     return;
                 }
@@ -633,14 +639,14 @@ impl<'a> Executor<'a> {
                     self.storage
                         .objects
                         .get(i)
-                        .is_some_and(|o| !o.backing && o.ty == ty)
+                        .is_some_and(|o| o.backing_capacity.is_none() && o.ty == ty)
                 })
                 .ok_or_else(|| IrError::InvalidIr("invalid object ID".into()))?;
             return Ok(vec![(i, TRUE)]);
         }
         let mut candidates = Vec::new();
         for (i, obj) in self.storage.objects.iter().enumerate() {
-            if !obj.backing && obj.ty == ty {
+            if obj.backing_capacity.is_none() && obj.ty == ty {
                 let obj_id = self.terms.math_int(i + 1);
                 candidates.push((i, self.terms.eq(id, obj_id)));
             }

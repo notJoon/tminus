@@ -2456,6 +2456,7 @@ func VerifyEvalOrderGlobalIndexRejected() {
 	EvalOrderGlobalIndex()
 	tm.Assert(true)
 }
+
 "#,
     )
     .unwrap();
@@ -2603,6 +2604,15 @@ func VerifySideEffectInit() {
         String::from_utf8_lossy(&test_p1_3.stdout)
     );
 
+    let skip_init = init_dir.0.join("skip.spec.json");
+    fs::write(&skip_init, r#"{"package_dir":".","files":["initfx.go"],"specs":[{"id":"Effects","skip_init":true,"steps":[{"call":"CheckX"}],"postconditions":["true"],"expect":"sat"}]}"#).unwrap();
+    let out = cli(&[skip_init.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
     let panic_dir = TempDirGuard::temporary("panic-init");
     fs::write(
         panic_dir.0.join("go.mod"),
@@ -2616,14 +2626,13 @@ func VerifySideEffectInit() {
         panic_dir.0.join("panicinit.go"),
         r#"package panicinit
 
-var y = failInit()
+var _ = failInit()
 
 func failInit() int {
 	panic("init-boom")
 }
 
 func NeverReached(s []byte) byte {
-	_ = y
 	return s[0]
 }
 "#,
@@ -2642,4 +2651,98 @@ func NeverReached(s []byte) byte {
     let obls = prows[0]["obligations"].as_array().unwrap();
     assert_eq!(obls.len(), 1, "expected only init panic, got: {obls:?}");
     assert_eq!(obls[0]["kind"], "no_panic");
+
+    fs::write(
+        panic_dir.0.join("panicinit.go"),
+        "package panicinit\nvar divisor int\nvar _ = 1/divisor\nfunc Constant() int {return 0}",
+    )
+    .unwrap();
+    let out = cli(&[
+        "scan",
+        panic_dir.0.to_str().unwrap(),
+        "--json",
+        panic_report.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(panic_report).unwrap()).unwrap();
+    assert_eq!(rows[0]["obligations"][0]["kind"], "div_zero", "{}", rows[0]);
+
+    fs::write(panic_dir.0.join("panicinit.go"), "package panicinit\nvar x int\nvar _ = func() int {x=2; return 1}()\nfunc Constant() int {return 0}").unwrap();
+    fs::write(
+        panic_dir.0.join("init_tminus_test.go"),
+        r#"package panicinit
+import "github.com/notJoon/tminus/tm"
+func VerifyStateless() { tm.Assert(Constant()==0) }
+func VerifyStateful() { tm.Assert(x==0) }
+"#,
+    )
+    .unwrap();
+    let report = panic_dir.0.join("entry.json");
+    let out = cli(&[
+        "test",
+        panic_dir.0.to_str().unwrap(),
+        "--json",
+        report.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(row("VerifyStateless")["verdict"], "unsat");
+    assert_eq!(row("VerifyStateless")["conditional"], true);
+    assert!(
+        row("VerifyStateless")["assumptions"][0]["target"]
+            .as_str()
+            .unwrap()
+            .contains("successful package initialization")
+    );
+    assert_eq!(row("VerifyStateful")["error"]["stage"], "lower");
+    let out = cli(&["scan", panic_dir.0.to_str().unwrap(), "--only", "Constant"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("lower:"));
+}
+
+#[test]
+fn symbolic_input_storage_agrees_with_go() {
+    let dir = TempDirGuard::temporary("input-storage");
+    let report = dir.0.join("results.json");
+    let pkg = "internal/semantics/inputstorage";
+    for mode in ["scan", "test"] {
+        let out = cli(&[mode, pkg, "--json", report.to_str().unwrap()]);
+        assert_eq!(out.status.code(), Some(1));
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+        let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+        if mode == "scan" {
+            for name in ["ConsistentWindow", "DistinctBacking", "WordTypes"] {
+                assert_eq!(row(name)["verdict"], "unsat", "{}", row(name));
+            }
+            for name in ["CheckExposed", "CheckBytes"] {
+                assert!(
+                    row(name)["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("mutable package variable"),
+                    "{}",
+                    row(name)
+                );
+            }
+        } else {
+            for name in [
+                "VerifyGlobalSlice",
+                "VerifyGlobalArray",
+                "VerifyGlobalPointee",
+            ] {
+                assert_eq!(row(name)["verdict"], "sat", "{}", row(name));
+                assert_eq!(row(name)["conditional"], false);
+            }
+            assert_eq!(row("VerifyGlobalWindowBound")["verdict"], "unsat");
+            assert!(
+                row("VerifySliceAssignmentOrder")["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("unsupported assignment evaluation order")
+            );
+        }
+    }
 }
