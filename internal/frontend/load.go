@@ -244,38 +244,38 @@ func resolveLoadInputs(cfg loadConfig) (names []string, root, goRoot string, err
 }
 
 func stdlibRoot(dir string) string {
-	modRoot, err := moduleRoot(dir)
+	cmd := exec.Command("go", "env", "GOROOT")
+	cmd.Env = append(cmd.Environ(), offlineGoEnv...)
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}
-	data, err := os.ReadFile(filepath.Join(modRoot, "go.mod"))
+	goRoot := strings.TrimSpace(string(out))
+	if goRoot == "" || !filepath.IsAbs(goRoot) {
+		return ""
+	}
+	realRoot, err := filepath.EvalSymlinks(goRoot)
 	if err != nil {
 		return ""
 	}
-	var modPath string
-	for line := range strings.SplitSeq(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if rest, ok := strings.CutPrefix(line, "module "); ok {
-			modPath = strings.TrimSpace(rest)
-			break
-		}
-	}
-	var candidate string
-	switch {
-	case modPath == "std" && filepath.Base(modRoot) == "src":
-		candidate = filepath.Dir(modRoot)
-	case modPath == "cmd" && filepath.Base(modRoot) == "cmd" && filepath.Base(filepath.Dir(modRoot)) == "src":
-		candidate = filepath.Dir(filepath.Dir(modRoot))
-	default:
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
 		return ""
 	}
-	if _, err := os.Stat(filepath.Join(candidate, "bin", "go")); err == nil {
-		return candidate
+	realDir, err := filepath.EvalSymlinks(absDir)
+	if err != nil {
+		return ""
 	}
-	if _, err := os.Stat(filepath.Join(candidate, "bin", "go.exe")); err == nil {
-		return candidate
+	realSrc := filepath.Join(realRoot, "src")
+	rel, err := filepath.Rel(realSrc, realDir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
 	}
-	return ""
+	// If dir shares the literal goRoot prefix, return goRoot so sourceRelPath works without symlink mismatch.
+	if r, err := filepath.Rel(filepath.Join(goRoot, "src"), absDir); err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+		return goRoot
+	}
+	return realRoot
 }
 
 func gcImporter(fset *token.FileSet, exports map[string]exportInfo) types.Importer {
@@ -426,10 +426,9 @@ func importExports(dir string, files []*ast.File, goRoot string, harness bool) (
 		return nil, err
 	}
 
-	mod, goBin := "-mod=readonly", "go"
+	mod := "-mod=readonly"
 	if goRoot != "" {
 		mod = "-mod=vendor"
-		goBin = filepath.Join(goRoot, "bin", "go")
 	}
 	args := []string{"list", mod, "-e", "-export"}
 	jsonFlag := "-json=ImportPath,Export,Error"
@@ -440,7 +439,7 @@ func importExports(dir string, files []*ast.File, goRoot string, harness bool) (
 	args = append(args, jsonFlag, "--")
 	args = append(args, paths...)
 
-	cmd := exec.Command(goBin, args...)
+	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
 	// Keep go list's PWD consistent with the module path even through symlinks.
 	cmd.Env = append(cmd.Environ(), offlineGoEnv...)

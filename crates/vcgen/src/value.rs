@@ -280,7 +280,7 @@ impl<'a> Executor<'a> {
                 self.storage.objects[fresh].input = input_only;
                 let mut ptr = self.terms.math_int(0);
                 for (j, obj) in self.storage.objects.iter().enumerate() {
-                    if obj.ty == *elem && (!input_only || obj.input) {
+                    if !obj.backing && obj.ty == *elem && (!input_only || obj.input) {
                         let sel = self.terms.fresh_var(Ty::Bool);
                         let obj_id = self.terms.math_int(j + 1);
                         ptr = self.terms.ite(sel, obj_id, ptr);
@@ -305,7 +305,8 @@ impl<'a> Executor<'a> {
                     Ty::Bool | Ty::Str => raw,
                     _ => return unsupported!("non-scalar slice element"),
                 };
-                let obj_idx = self.storage.alloc(id, Val::Array(arr));
+                let is_input = matches!(choice, Choice::Input { .. });
+                let fresh_idx = self.storage.alloc_backing(*elem, Val::Array(arr), is_input);
                 let non_nil = self.terms.fresh_var(Ty::Bool);
                 let raw_len = self.terms.fresh_var(GO_INT);
                 let raw_cap = self.terms.fresh_var(GO_INT);
@@ -321,12 +322,45 @@ impl<'a> Executor<'a> {
                 });
                 let len = self.terms.ite(non_nil, raw_len, zero);
                 let cap = self.terms.ite(non_nil, raw_cap, zero);
-                Ok(Val::Slice(SliceHeader::new(
-                    &mut self.terms,
-                    vec![(obj_idx, non_nil)],
-                    len,
-                    cap,
-                )))
+                if is_input {
+                    let mut candidates = Vec::new();
+                    for (j, obj) in self.storage.objects.iter().enumerate() {
+                        if obj.backing && obj.input && term_ty(self.program, obj.ty)? == elem_ty {
+                            candidates.push(j);
+                        }
+                    }
+                    let mut backing = Vec::with_capacity(candidates.len());
+                    let mut remaining = non_nil;
+                    for (pos, &obj_idx) in candidates.iter().enumerate() {
+                        if pos + 1 == candidates.len() {
+                            backing.push((obj_idx, remaining));
+                        } else {
+                            let pick = self.terms.fresh_var(Ty::Bool);
+                            let chosen = self.terms.and(remaining, pick);
+                            backing.push((obj_idx, chosen));
+                            let not_pick = self.terms.not(pick);
+                            remaining = self.terms.and(remaining, not_pick);
+                        }
+                    }
+                    let raw_offset = self.terms.fresh_var(GO_INT);
+                    self.assume_domain(raw_offset, ctx.origin.clone())?;
+                    let offset_nonneg = self.terms.le(zero, raw_offset);
+                    self.assumptions.push(Assumption {
+                        term: offset_nonneg,
+                        origin: ctx.origin.clone(),
+                    });
+                    let offset = self.terms.ite(non_nil, raw_offset, zero);
+                    Ok(Val::Slice(SliceHeader::with_offset(
+                        backing, offset, len, cap,
+                    )))
+                } else {
+                    Ok(Val::Slice(SliceHeader::new(
+                        &mut self.terms,
+                        vec![(fresh_idx, non_nil)],
+                        len,
+                        cap,
+                    )))
+                }
             }
             Type::Slice { .. } if matches!(choice, Choice::Component) && ctx.call.is_none() => {
                 self.zero_val(id)

@@ -696,6 +696,19 @@ func (ss *specSelector) visit(obj types.Object) {
 		for _, f := range ss.byGlobal[obj] {
 			ss.visit(f)
 		}
+		for _, init := range ss.pkg.Info.InitOrder {
+			if initMayHaveSideEffects(ss.pkg, init.Rhs) {
+				for _, v := range init.Lhs {
+					if !ss.all[v] {
+						ss.all[v] = true
+					}
+					if v.Name() != "_" {
+						ss.visit(v)
+					}
+				}
+				ss.inspect(init.Rhs)
+			}
+		}
 	}
 }
 
@@ -788,6 +801,39 @@ func markContractFields(fields FieldUses, f *types.Func, names map[string]bool) 
 	for i := range sig.Results().Len() {
 		mark(sig.Results().At(i), fmt.Sprintf("result%d", i))
 	}
+}
+
+func initMayHaveSideEffects(pkg *frontend.Package, expr ast.Expr) bool {
+	if expr == nil {
+		return false
+	}
+	info := pkg.Info
+	var hasEffects bool
+	ast.Inspect(expr, func(n ast.Node) bool {
+		if hasEffects {
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if info.Types[call.Fun].IsType() {
+			return true
+		}
+		switch frontend.BuiltinName(info, call.Fun) {
+		case "len", "cap", "min", "max", "make", "new", "complex", "real", "imag":
+			return true
+		}
+		if f, _ := frontend.CalleeFunc(info, call.Fun); f != nil && f.Pkg() != nil {
+			if (f.Pkg().Path() == "errors" && f.Name() == "New") ||
+				(f.Pkg().Path() == "fmt" && f.Name() == "Errorf") {
+				return true
+			}
+		}
+		hasEffects = true
+		return false
+	})
+	return hasEffects
 }
 
 // Index globals referenced by each init, following calls to package functions.

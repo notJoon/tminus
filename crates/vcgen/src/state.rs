@@ -253,6 +253,7 @@ pub(crate) struct Storage {
 #[derive(Clone, Debug)]
 pub(crate) struct Object {
     pub input: bool,
+    pub backing: bool,
     pub ty: TypeId,
     pub data: ObjectData,
 }
@@ -268,6 +269,17 @@ impl Storage {
         self.objects.push(Object {
             ty,
             input: false,
+            backing: false,
+            data: ObjectData::Owned(val),
+        });
+        self.objects.len() - 1
+    }
+
+    pub fn alloc_backing(&mut self, elem_ty: TypeId, val: Val, input: bool) -> usize {
+        self.objects.push(Object {
+            ty: elem_ty,
+            input,
+            backing: true,
             data: ObjectData::Owned(val),
         });
         self.objects.len() - 1
@@ -291,6 +303,7 @@ impl Storage {
         self.objects.push(Object {
             ty,
             input: false,
+            backing: false,
             data: ObjectData::Field {
                 parent,
                 index: field as usize,

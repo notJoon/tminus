@@ -6,7 +6,6 @@ import (
 	"go/ast"
 	"go/types"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -23,12 +22,11 @@ var offlineGoEnv = []string{"GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOT
 
 func listPackageFiles(dir string) (*packageFiles, error) {
 	goRoot := stdlibRoot(dir)
-	mod, goBin := "-mod=readonly", "go"
+	mod := "-mod=readonly"
 	if goRoot != "" {
 		mod = "-mod=vendor"
-		goBin = filepath.Join(goRoot, "bin", "go")
 	}
-	cmd := exec.Command(goBin, "list", mod, "-e", "-json=GoFiles,CgoFiles,TestGoFiles,IgnoredGoFiles,Error", ".")
+	cmd := exec.Command("go", "list", mod, "-e", "-json=GoFiles,CgoFiles,TestGoFiles,IgnoredGoFiles,Error", ".")
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), offlineGoEnv...)
 	if goRoot != "" {

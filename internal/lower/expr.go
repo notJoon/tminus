@@ -588,9 +588,8 @@ func (fb *funcBuilder) stringIndex(e *ast.IndexExpr) (ir.Operand, error) {
 	length := fb.emitEval(e, ir.OpLen, idxTy, str)
 	zero := ir.Const{Type: idxTy, Int: big.NewInt(0)}
 	if rawTy, ok := fb.l.types.base(fb.operandType(idx)).(ir.IntType); ok && !rawTy.Signed && rawTy.Bits == 64 {
-		// uint64 values above MaxInt64 exceed any Go string length.
-		u64 := fb.l.types.uint64Type()
-		maxInt := ir.Const{Type: u64, Int: big.NewInt(1<<63 - 1)}
+		// uint64 (including named uint64) values above MaxInt64 exceed any Go string length.
+		maxInt := ir.Const{Type: fb.operandType(idx), Int: big.NewInt(1<<63 - 1)}
 		tooBig := fb.emitEval(e, ir.OpGt, boolTy, idx, maxInt)
 		fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapBounds, Cond: tooBig})
 		idx = fb.emitEval(e.Index, ir.OpConvert, idxTy, idx)

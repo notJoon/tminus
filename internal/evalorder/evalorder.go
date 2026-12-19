@@ -265,8 +265,9 @@ func (a *Analyzer) CheckAssign(targets, rhs []ast.Expr) error {
 		if id, ok := ast.Unparen(read).(*ast.Ident); ok {
 			local = info.Uses[id]
 		}
+		readsGlobal := a.readsGlobal(read)
 		for j, other := range operands {
-			if i != j && (i < left || j < left) && a.callMayWrite(other, local) {
+			if i != j && (i < left || j < left) && (a.callMayWrite(other, local) || readsGlobal && a.effects(other).calls > 0) {
 				return fmt.Errorf("%s: unsupported assignment evaluation order", a.pos(read))
 			}
 		}
@@ -324,6 +325,31 @@ func (a *Analyzer) typeCanReach(ty types.Type, local types.Object, seen map[type
 	default:
 		return false
 	}
+}
+
+func (a *Analyzer) readsGlobal(e ast.Expr) bool {
+	info := a.pkg.Info
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		switch x := n.(type) {
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				if _, ok := ast.Unparen(x.X).(*ast.Ident); ok {
+					return false
+				}
+			}
+		case *ast.Ident:
+			if v, ok := info.Uses[x].(*types.Var); ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
+				found = true
+				return false
+			}
+		}
+		return true
+	})
+	return found
 }
 
 func (a *Analyzer) callMayWrite(e ast.Expr, local types.Object) bool {

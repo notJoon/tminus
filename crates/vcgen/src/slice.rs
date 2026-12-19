@@ -29,9 +29,18 @@ impl SliceHeader {
     }
 
     pub fn new(terms: &mut Terms, backing: Vec<(usize, TermId)>, len: TermId, cap: TermId) -> Self {
+        Self::with_offset(backing, terms.int_lit(0.into(), GO_INT), len, cap)
+    }
+
+    pub fn with_offset(
+        backing: Vec<(usize, TermId)>,
+        offset: TermId,
+        len: TermId,
+        cap: TermId,
+    ) -> Self {
         Self {
             backing,
-            offset: terms.int_lit(0.into(), GO_INT),
+            offset,
             len,
             cap,
         }

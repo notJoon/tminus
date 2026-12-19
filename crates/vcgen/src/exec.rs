@@ -85,13 +85,16 @@ fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationCondi
     for g in &program.globals {
         let zero = exec.zero_val(g.ty)?;
         let obj = exec.storage.alloc(g.ty, zero);
+        exec.storage.objects[obj].input = true;
         exec.global_objects.push(obj);
     }
+    let mut entry_path = TRUE;
     if !program.func(program.global_init)?.body.is_empty() {
-        exec.run_func(program.global_init, Vec::new(), TRUE, None)?;
+        let init = exec.run_func(program.global_init, Vec::new(), TRUE, None)?;
+        entry_path = init.active(&mut exec.terms);
     }
 
-    let harness = exec.run_func(spec.harness, Vec::new(), TRUE, None)?;
+    let harness = exec.run_func(spec.harness, Vec::new(), entry_path, None)?;
     if !harness.results.is_empty() {
         return invalid_ir!("harness {} must not return values", spec.id);
     }
@@ -626,13 +629,18 @@ impl<'a> Executor<'a> {
             let i = usize::try_from(n)
                 .ok()
                 .and_then(|n| n.checked_sub(1))
-                .filter(|&i| self.storage.objects.get(i).is_some_and(|o| o.ty == ty))
+                .filter(|&i| {
+                    self.storage
+                        .objects
+                        .get(i)
+                        .is_some_and(|o| !o.backing && o.ty == ty)
+                })
                 .ok_or_else(|| IrError::InvalidIr("invalid object ID".into()))?;
             return Ok(vec![(i, TRUE)]);
         }
         let mut candidates = Vec::new();
         for (i, obj) in self.storage.objects.iter().enumerate() {
-            if obj.ty == ty {
+            if !obj.backing && obj.ty == ty {
                 let obj_id = self.terms.math_int(i + 1);
                 candidates.push((i, self.terms.eq(id, obj_id)));
             }

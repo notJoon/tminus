@@ -11,10 +11,18 @@ import (
 	"github.com/notJoon/tminus/internal/ir"
 )
 
+type sliceParam struct {
+	name string
+	elem types.Type
+	pos  token.Position
+}
+
 func checkInputs(fset *token.FileSet, f *types.Func, mode FuncMode) error {
 	name := frontend.FuncName(f)
 	var pointee types.Type
 	var previous string
+	var slices []sliceParam
+	var ptrPos token.Position
 	for _, p := range frontend.RecvAndParams(f) {
 		if p.Name() == "" || p.Name() == "_" {
 			continue
@@ -34,10 +42,50 @@ func checkInputs(fset *token.FileSet, f *types.Func, mode FuncMode) error {
 			if pointee != nil && !frontend.IsScalar(ptr.Elem()) {
 				return fmt.Errorf("func %s: %s: symbolic pointer inputs %s and %s point to %s, which is not a scalar type", name, pos, previous, p.Name(), pointee)
 			}
-			previous, pointee = p.Name(), ptr.Elem()
+			previous, pointee, ptrPos = p.Name(), ptr.Elem(), pos
+		}
+		collectSliceElems(p.Type(), p.Name(), pos, func(sp sliceParam) {
+			slices = append(slices, sp)
+		})
+	}
+	if pointee != nil {
+		for _, sp := range slices {
+			if typeContainsElem(pointee, sp.elem) {
+				return fmt.Errorf("func %s: %s: symbolic pointer input %s (%s) may alias slice input %s ([]%s)", name, ptrPos, previous, types.NewPointer(pointee), sp.name, sp.elem)
+			}
 		}
 	}
 	return nil
+}
+
+func collectSliceElems(t types.Type, name string, pos token.Position, fn func(sliceParam)) {
+	switch u := t.Underlying().(type) {
+	case *types.Slice:
+		fn(sliceParam{name: name, elem: u.Elem(), pos: pos})
+	case *types.Pointer:
+		collectSliceElems(u.Elem(), name, pos, fn)
+	case *types.Struct:
+		for f := range u.Fields() {
+			collectSliceElems(f.Type(), name, pos, fn)
+		}
+	}
+}
+
+func typeContainsElem(t, elem types.Type) bool {
+	if types.Identical(t.Underlying(), elem.Underlying()) {
+		return true
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Struct:
+		for f := range u.Fields() {
+			if typeContainsElem(f.Type(), elem) {
+				return true
+			}
+		}
+	case *types.Array:
+		return typeContainsElem(u.Elem(), elem)
+	}
+	return false
 }
 
 func (l *lowerer) addScanHarness(f *types.Func, decl *ast.FuncDecl) error {

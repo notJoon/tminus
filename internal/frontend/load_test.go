@@ -17,8 +17,6 @@ func TestLoadProductionStdlibAndInternalImports(t *testing.T) {
 		t.Fatal(err)
 	}
 	goRoot := strings.TrimSpace(string(out))
-	// Even with a stale GOROOT env var, loading a GOROOT package should use its own toolchain and vendor mode.
-	t.Setenv("GOROOT", filepath.Join(t.TempDir(), "stale-goroot"))
 	for _, rel := range []string{"encoding/hex", "strconv", "net/http"} {
 		t.Run(rel, func(t *testing.T) {
 			pkg, err := LoadProduction(filepath.Join(goRoot, "src", rel))
@@ -31,6 +29,38 @@ func TestLoadProductionStdlibAndInternalImports(t *testing.T) {
 				t.Fatalf("unexpected source path %q, want prefix %q", got, wantPrefix)
 			}
 		})
+	}
+}
+
+func TestStdlibRootDoesNotExecuteRepoBinary(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "executed")
+	fakeBinDir := filepath.Join(dir, "bin")
+	pkgDir := filepath.Join(dir, "src", "fake")
+	if err := os.MkdirAll(fakeBinDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "src", "go.mod"), []byte("module std\n\ngo 1.27\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "fake.go"), []byte("package fake\nfunc F() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\ntouch " + marker + "\nexit 99\n"
+	if err := os.WriteFile(filepath.Join(fakeBinDir, "go"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := stdlibRoot(pkgDir); got != "" {
+		t.Fatalf("stdlibRoot(%s) = %q, want empty for untrusted repo", pkgDir, got)
+	}
+	if _, err := LoadProduction(pkgDir); err != nil {
+		t.Fatalf("LoadProduction(%s): %v", pkgDir, err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("untrusted repo binary %s was executed", filepath.Join(fakeBinDir, "go"))
 	}
 }
 
