@@ -45,6 +45,9 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 			}
 			return vals[0], nil
 		}
+		if s, ok := callclosure.ConstStringIndexValue(fb.l.pkg.Info, e.X); ok {
+			return fb.constStringIndex(e, s)
+		}
 	}
 	switch e := expr.(type) {
 	case *ast.Ident, *ast.StarExpr, *ast.SelectorExpr, *ast.IndexExpr:
@@ -527,6 +530,47 @@ func (fb *funcBuilder) indexPlace(e *ast.IndexExpr) (loweredPlace, error) {
 	}
 	idx, err := fb.evalExpr(e.Index)
 	return loweredPlace{ir.Index{Base: base, Index: idx}, array.Len()}, err
+}
+
+func (fb *funcBuilder) constStringIndex(e *ast.IndexExpr, s string) (ir.Operand, error) {
+	idx, err := fb.evalExpr(e.Index)
+	if err != nil {
+		return nil, err
+	}
+	byteTy, err := fb.l.types.lower(fb.l.pkg.Info.TypeOf(e))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", fb.l.pos(e), err)
+	}
+	boolTy := fb.l.types.boolType()
+	if len(s) == 0 {
+		fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapBounds, Cond: ir.Const{Type: boolTy, Bool: true}})
+		return ir.Const{Type: byteTy, Int: big.NewInt(0)}, nil
+	}
+	if c, isConst := idx.(ir.Const); isConst {
+		if c.Int == nil || c.Int.Sign() < 0 || c.Int.Cmp(big.NewInt(int64(len(s)))) >= 0 {
+			fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapBounds, Cond: ir.Const{Type: boolTy, Bool: true}})
+			return ir.Const{Type: byteTy, Int: big.NewInt(0)}, nil
+		}
+		return ir.Const{Type: byteTy, Int: big.NewInt(int64(s[c.Int.Int64()]))}, nil
+	}
+	u64 := fb.l.types.uint64Type()
+	uIdx := fb.emitEval(e, ir.OpConvert, u64, idx)
+	bad := fb.emitEval(e, ir.OpGe, boolTy, uIdx, ir.Const{Type: u64, Int: big.NewInt(int64(len(s)))})
+	fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapBounds, Cond: bad})
+	arrTy, err := fb.l.types.lower(types.NewArray(types.Typ[types.Byte], int64(len(s))))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", fb.l.pos(e), err)
+	}
+	arr := fb.tempLocal(arrTy)
+	idxTy := fb.l.types.int64Type()
+	for i := range len(s) {
+		if s[i] == 0 {
+			continue
+		}
+		p := ir.Index{Base: arr, Index: ir.Const{Type: idxTy, Int: big.NewInt(int64(i))}}
+		fb.emit(ir.Assign{Origin: fb.at(e), Dst: p, Src: ir.Const{Type: byteTy, Int: big.NewInt(int64(s[i]))}})
+	}
+	return fb.load(e, byteTy, ir.Index{Base: arr, Index: idx}), nil
 }
 
 // arraySlice handles two-index slices on arrays, array pointers, and slices.

@@ -236,3 +236,21 @@ func VerifyBuiltinNewWrongSat(x int) {
 	p := new(x)
 	tm.Assert(*p == 0)
 }
+
+const hexDigits = "0123456789abcdef"
+
+func VerifyConstStringIndex(i uint8) {
+	tm.Assume(i < 16)
+	b := hexDigits[i]
+	if i < 10 {
+		tm.Assert(b == '0'+i)
+	} else {
+		tm.Assert(b == 'a'+(i-10))
+	}
+}
+
+func VerifyConstStringIndexBoundsSat(i int) {
+	tm.Expect("sat")
+	_ = hexDigits[i]
+	tm.Assert(true)
+}

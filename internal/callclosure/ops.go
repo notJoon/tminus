@@ -3,12 +3,30 @@ package callclosure
 import (
 	"fmt"
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 
 	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 )
+
+// MaxConstStringIndexLen bounds constant string lookup tables lowered as byte arrays.
+const MaxConstStringIndexLen = 4096
+
+// ConstStringIndexValue returns the compile-time string value of x when it is
+// eligible for constant string byte indexing.
+func ConstStringIndexValue(info *types.Info, x ast.Expr) (string, bool) {
+	tv, ok := info.Types[ast.Unparen(x)]
+	if !ok || tv.Value == nil || tv.Value.Kind() != constant.String {
+		return "", false
+	}
+	s := constant.StringVal(tv.Value)
+	if len(s) > MaxConstStringIndexLen {
+		return "", false
+	}
+	return s, true
+}
 
 var binaryOps = map[token.Token]ir.Op{
 	token.ADD: ir.OpAdd, token.SUB: ir.OpSub, token.MUL: ir.OpMul, token.QUO: ir.OpQuo, token.REM: ir.OpRem,
@@ -46,7 +64,9 @@ func checkNodeOps(pkg *frontend.Package, node ast.Node) error {
 			op, spelling, operands = AssignOp(n.Tok), n.Tok.String(), n.Lhs
 		}
 	case *ast.IndexExpr:
-		spelling, operands = "index", []ast.Expr{n.X}
+		if _, ok := ConstStringIndexValue(info, n.X); !ok {
+			spelling, operands = "index", []ast.Expr{n.X}
+		}
 	case *ast.SliceExpr:
 		op, spelling, operands = ir.OpSlice, "slice", []ast.Expr{n.X}
 	case *ast.RangeStmt:
