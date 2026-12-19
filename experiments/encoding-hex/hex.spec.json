@@ -288,6 +288,98 @@
           "expect": "unsat"
         }
       ]
+    },
+    {
+      "decls": [
+        { "name": "dst", "type": "[]byte" },
+        { "name": "src", "type": "[]byte" }
+      ],
+      "steps": [
+        { "call": "Encode", "args": ["dst", "src"], "returns": ["n"] }
+      ],
+      "cases": [
+        {
+          "id": "Encode_empty_src_noop",
+          "description": "Encode on empty src returns 0 and leaves dst unchanged",
+          "preconditions": [
+            "(= pre_src_len 0)"
+          ],
+          "postconditions": [
+            "(= post_n 0)",
+            "(= post_dst pre_dst)",
+            "(= post_dst_len pre_dst_len)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Encode_one_byte_valid_lowercase_hex",
+          "description": "Encode on 1-byte symbolic src with len(dst) >= 2 returns 2 and writes valid lowercase hex ASCII bytes",
+          "preconditions": [
+            "(= pre_src_len 1)",
+            "(>= pre_dst_len 2)"
+          ],
+          "postconditions": [
+            "(= post_n 2)",
+            "(or (and (<= 48 (select post_dst 0)) (<= (select post_dst 0) 57)) (and (<= 97 (select post_dst 0)) (<= (select post_dst 0) 102)))",
+            "(or (and (<= 48 (select post_dst 1)) (<= (select post_dst 1) 57)) (and (<= 97 (select post_dst 1)) (<= (select post_dst 1) 102)))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Encode_one_byte_exact_nibbles",
+          "description": "Encode on 1-byte symbolic src writes the exact lowercase hex ASCII for high and low nibbles",
+          "preconditions": [
+            "(= pre_src_len 1)",
+            "(>= pre_dst_len 2)"
+          ],
+          "postconditions": [
+            "(= post_n 2)",
+            "(= (select post_dst 0) (ite (< (div (select pre_src 0) 16) 10) (+ 48 (div (select pre_src 0) 16)) (+ 87 (div (select pre_src 0) 16))))",
+            "(= (select post_dst 1) (ite (< (mod (select pre_src 0) 16) 10) (+ 48 (mod (select pre_src 0) 16)) (+ 87 (mod (select pre_src 0) 16))))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Encode_one_byte_0xab_lowercase",
+          "description": "Encode on src = [0xab] writes 'a' (97) and 'b' (98) and returns 2",
+          "preconditions": [
+            "(= pre_src_len 1)",
+            "(>= pre_dst_len 2)",
+            "(= (select pre_src 0) 171)"
+          ],
+          "postconditions": [
+            "(= post_n 2)",
+            "(= (select post_dst 0) 97)",
+            "(= (select post_dst 1) 98)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "Encode_short_dst_bounds_trap",
+          "description": "Counterexample: Encode panics with a bounds trap when len(dst) < 2*len(src)",
+          "preconditions": [
+            "(= pre_src_len 1)",
+            "(= pre_dst_len 1)"
+          ],
+          "postconditions": [
+            "true"
+          ],
+          "expect": "sat"
+        },
+        {
+          "id": "Encode_one_byte_0xab_not_uppercase",
+          "description": "Counterexample: Encode does not produce uppercase 'A' (65) for 0xab",
+          "preconditions": [
+            "(= pre_src_len 1)",
+            "(>= pre_dst_len 2)",
+            "(= (select pre_src 0) 171)"
+          ],
+          "postconditions": [
+            "(= (select post_dst 0) 65)"
+          ],
+          "expect": "sat"
+        }
+      ]
     }
   ]
 }

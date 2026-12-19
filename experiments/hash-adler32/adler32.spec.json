@@ -211,6 +211,217 @@
           "expect": "sat"
         }
       ]
+    },
+    {
+      "decls": [],
+      "steps": [
+        {"call": "New", "returns": ["h"]}
+      ],
+      "cases": [
+        {
+          "id": "New_returns_non_nil_hash32",
+          "description": "New allocates and resets a digest and returns a non-nil hash.Hash32",
+          "postconditions": ["(not (= post_h 0))"],
+          "expect": "unsat"
+        },
+        {
+          "id": "New_returns_nil_sat",
+          "description": "Counterexample: New never returns a nil hash.Hash32",
+          "postconditions": ["(= post_h 0)"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [],
+      "steps": [
+        {"call": "Checksum", "args": ["nil"], "returns": ["c"]}
+      ],
+      "cases": [
+        {
+          "id": "Checksum_nil_is_1",
+          "description": "Checksum(nil) returns the initial Adler-32 value 1",
+          "postconditions": ["(= post_c 1)"],
+          "max_loop_unroll": 1,
+          "expect": "unsat"
+        },
+        {
+          "id": "Checksum_nil_not_zero_sat",
+          "description": "Counterexample: Checksum(nil) is 1, not 0",
+          "postconditions": ["(= post_c 0)"],
+          "max_loop_unroll": 1,
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "p", "type": "[]byte"}
+      ],
+      "steps": [
+        {"call": "Checksum", "args": ["p"], "returns": ["c"]}
+      ],
+      "cases": [
+        {
+          "id": "Checksum_empty_slice_is_1",
+          "description": "Checksum on any empty slice (len == 0) returns 1",
+          "preconditions": ["(= pre_p_len 0)"],
+          "postconditions": ["(= post_c 1)"],
+          "max_loop_unroll": 1,
+          "expect": "unsat"
+        },
+        {
+          "id": "Checksum_empty_slice_not_zero_sat",
+          "description": "Counterexample: Checksum on an empty slice is 1, not 0",
+          "preconditions": ["(= pre_p_len 0)"],
+          "postconditions": ["(= post_c 0)"],
+          "max_loop_unroll": 1,
+          "expect": "sat"
+        },
+        {
+          "id": "Checksum_single_byte_formula",
+          "description": "Checksum on any 1-byte slice [b] equals ((1 + b) << 16) | (1 + b)",
+          "preconditions": ["(= pre_p_len 1)"],
+          "postconditions": [
+            "(= post_c (+ (* 65536 (+ 1 (select pre_p 0))) (+ 1 (select pre_p 0))))"
+          ],
+          "max_loop_unroll": 1,
+          "expect": "unsat"
+        },
+        {
+          "id": "Checksum_single_byte_a_concrete",
+          "description": "Checksum([]byte{\"a\"}) == 0x00620062 (6422626)",
+          "preconditions": [
+            "(= pre_p_len 1)",
+            "(= (select pre_p 0) 97)"
+          ],
+          "postconditions": ["(= post_c 6422626)"],
+          "max_loop_unroll": 1,
+          "expect": "unsat"
+        },
+        {
+          "id": "Checksum_single_byte_a_wrong_sat",
+          "description": "Counterexample: Checksum([]byte{\"a\"}) is 6422626, not 1",
+          "preconditions": [
+            "(= pre_p_len 1)",
+            "(= (select pre_p 0) 97)"
+          ],
+          "postconditions": ["(= post_c 1)"],
+          "max_loop_unroll": 1,
+          "expect": "sat"
+        },
+        {
+          "id": "Checksum_single_byte_missing_s2_sat",
+          "description": "Counterexample: Checksum([b]) includes s2 << 16, so it does not equal 1 + b alone",
+          "preconditions": ["(= pre_p_len 1)"],
+          "postconditions": ["(= post_c (+ 1 (select pre_p 0)))"],
+          "max_loop_unroll": 1,
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "*digest"},
+        {"name": "p", "type": "[]byte"}
+      ],
+      "steps": [
+        {"call": "digest.Reset", "receiver": "d"},
+        {"call": "digest.Write", "receiver": "d", "args": ["p"], "returns": ["n", "err"]},
+        {"call": "digest.Sum32", "receiver": "d", "returns": ["s"]}
+      ],
+      "cases": [
+        {
+          "id": "Write_1byte_returns_len_nil_err_and_exact_sum32",
+          "description": "After Reset, Write on a 1-byte slice returns (1, nil) and sets Sum32 to ((1+b)<<16)|(1+b)",
+          "preconditions": ["(= pre_p_len 1)"],
+          "postconditions": [
+            "(= post_n 1)",
+            "(= post_err 0)",
+            "(= post_s (+ (* 65536 (+ 1 (select pre_p 0))) (+ 1 (select pre_p 0))))"
+          ],
+          "max_loop_unroll": 1,
+          "expect": "unsat"
+        },
+        {
+          "id": "Write_2byte_returns_len_nil_err_and_exact_sum32",
+          "description": "After Reset, Write on a 2-byte slice [b0, b1] returns (2, nil) and sets Sum32 to ((2+2*b0+b1)<<16)|(1+b0+b1)",
+          "preconditions": ["(= pre_p_len 2)"],
+          "postconditions": [
+            "(= post_n 2)",
+            "(= post_err 0)",
+            "(= post_s (+ (* 65536 (+ 2 (* 2 (select pre_p 0)) (select pre_p 1))) (+ 1 (select pre_p 0) (select pre_p 1))))"
+          ],
+          "max_loop_unroll": 2,
+          "expect": "unsat"
+        },
+        {
+          "id": "Write_1byte_not_constant_1_sat",
+          "description": "Counterexample: Write on a 1-byte slice changes Sum32 from the initial value 1",
+          "preconditions": ["(= pre_p_len 1)"],
+          "postconditions": ["(= post_s 1)"],
+          "max_loop_unroll": 1,
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "d", "type": "*digest"},
+        {"name": "b", "type": "byte"},
+        {"name": "p1", "type": "[]byte"},
+        {"name": "p2", "type": "[]byte"},
+        {"name": "p12", "type": "[]byte"}
+      ],
+      "steps": [
+        {"call": "digest.Reset", "receiver": "d"},
+        {"call": "digest.Write", "receiver": "d", "args": ["p1"], "returns": ["n1", "e1"]},
+        {"call": "digest.Write", "receiver": "d", "args": ["p2"], "returns": ["n2", "e2"]},
+        {"call": "digest.Sum32", "receiver": "d", "returns": ["streamed"]},
+        {"call": "Checksum", "args": ["p12"], "returns": ["direct"]}
+      ],
+      "cases": [
+        {
+          "id": "Write_streaming_equivalence_2bytes",
+          "description": "Reset + Write(['a']) + Write([b]) + Sum32 equals Checksum(['a', b]) for all symbolic bytes b, with (1, nil) returns",
+          "preconditions": [
+            "(= pre_p1_len 1)",
+            "(= pre_p2_len 1)",
+            "(= pre_p12_len 2)",
+            "(= (select pre_p1 0) 97)",
+            "(= (select pre_p2 0) pre_b)",
+            "(= (select pre_p12 0) 97)",
+            "(= (select pre_p12 1) pre_b)"
+          ],
+          "postconditions": [
+            "(= post_n1 1)",
+            "(= post_n2 1)",
+            "(= post_e1 0)",
+            "(= post_e2 0)",
+            "(= post_streamed post_direct)"
+          ],
+          "max_loop_unroll": 2,
+          "expect": "unsat"
+        },
+        {
+          "id": "Write_streaming_order_sensitive_sat",
+          "description": "Counterexample: Write(['a']) then Write([b]) does not always equal Checksum([b, 'a']) because Adler-32 is order-dependent",
+          "preconditions": [
+            "(= pre_p1_len 1)",
+            "(= pre_p2_len 1)",
+            "(= pre_p12_len 2)",
+            "(= (select pre_p1 0) 97)",
+            "(= (select pre_p2 0) pre_b)",
+            "(= (select pre_p12 0) pre_b)",
+            "(= (select pre_p12 1) 97)"
+          ],
+          "postconditions": [
+            "(= post_streamed post_direct)"
+          ],
+          "max_loop_unroll": 2,
+          "expect": "sat"
+        }
+      ]
     }
   ]
 }

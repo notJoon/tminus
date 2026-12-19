@@ -157,7 +157,7 @@
     },
     {
       "id": "Sizeof_scalar_size_signed_overflow",
-      "description": "Counterexample: int(t.Size()) wraps negative if uintptr Size >= 2^63",
+      "description": "Contract sensitivity: without a reflect.Type.Size() bound (real scalars are 1..16), open-interface Size() can be >= 2^63 and wrap int(t.Size()) negative",
       "decls": [{"name": "t", "type": "reflect.Type"}],
       "preconditions": ["(distinct pre_t 0)"],
       "recursion_depth": 0,
@@ -200,7 +200,7 @@
     },
     {
       "id": "Sizeof_array_mul_overflow",
-      "description": "Counterexample: sizeof(array) does not guard s * t.Len() against signed 64-bit integer overflow",
+      "description": "Contract sensitivity: without an address-space bound on reflect.Type.Len() (enforced by reflect.ArrayOf at runtime), unconstrained s * t.Len() wraps negative",
       "decls": [{"name": "t", "type": "reflect.Type"}],
       "preconditions": ["(distinct pre_t 0)"],
       "recursion_depth": 0,
@@ -393,6 +393,328 @@
       "steps": [{"call": "encoder.int32", "receiver": "e", "args": ["v"]}],
       "postconditions": ["true"],
       "expect": "sat"
+    },
+    {
+      "decls": [
+        {"name": "be", "type": "bigEndian"},
+        {"name": "buf", "type": "[]byte"},
+        {"name": "v", "type": "uint16"}
+      ],
+      "steps": [
+        {"call": "bigEndian.PutUint16", "receiver": "be", "args": ["buf", "v"]},
+        {"call": "bigEndian.Uint16", "receiver": "be", "args": ["buf"], "returns": ["out"]}
+      ],
+      "cases": [
+        {
+          "id": "BigEndian_PutUint16_Uint16_roundtrip",
+          "description": "bigEndian.Uint16(PutUint16(buf, v)) == v and preserves buf len when len(buf) >= 2",
+          "preconditions": ["(>= pre_buf_len 2)"],
+          "postconditions": [
+            "(= post_out (+ (* (div pre_v 256) 256) (mod pre_v 256)))",
+            "(= post_out pre_v)",
+            "(= post_buf_len pre_buf_len)"
+          ]
+        },
+        {
+          "id": "BigEndian_PutUint16_short_buf_oob",
+          "description": "bigEndian.PutUint16 traps with bounds panic when len(buf) < 2",
+          "preconditions": ["(< pre_buf_len 2)"],
+          "postconditions": ["true"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "le", "type": "littleEndian"},
+        {"name": "buf", "type": "[]byte"},
+        {"name": "v", "type": "uint16"}
+      ],
+      "steps": [
+        {"call": "littleEndian.PutUint16", "receiver": "le", "args": ["buf", "v"]},
+        {"call": "littleEndian.Uint16", "receiver": "le", "args": ["buf"], "returns": ["out"]}
+      ],
+      "cases": [
+        {
+          "id": "LittleEndian_PutUint16_Uint16_roundtrip",
+          "description": "littleEndian.Uint16(PutUint16(buf, v)) == v and preserves buf len when len(buf) >= 2",
+          "preconditions": ["(>= pre_buf_len 2)"],
+          "postconditions": [
+            "(= post_out (+ (* (div pre_v 256) 256) (mod pre_v 256)))",
+            "(= post_out pre_v)",
+            "(= post_buf_len pre_buf_len)"
+          ]
+        },
+        {
+          "id": "LittleEndian_PutUint16_short_buf_oob",
+          "description": "littleEndian.PutUint16 traps with bounds panic when len(buf) < 2",
+          "preconditions": ["(< pre_buf_len 2)"],
+          "postconditions": ["true"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "be", "type": "bigEndian"},
+        {"name": "le", "type": "littleEndian"},
+        {"name": "buf", "type": "[]byte"},
+        {"name": "v", "type": "uint16"}
+      ],
+      "steps": [
+        {"call": "bigEndian.PutUint16", "receiver": "be", "args": ["buf", "v"]},
+        {"call": "littleEndian.Uint16", "receiver": "le", "args": ["buf"], "returns": ["out"]}
+      ],
+      "cases": [
+        {
+          "id": "BigEndian_LittleEndian_Uint16_byte_swap",
+          "description": "Writing uint16 big-endian and reading little-endian swaps the two bytes",
+          "preconditions": ["(>= pre_buf_len 2)"],
+          "postconditions": ["(= post_out (+ (* (mod pre_v 256) 256) (div pre_v 256)))"]
+        },
+        {
+          "id": "BigEndian_LittleEndian_Uint16_not_equal",
+          "description": "Counterexample: bigEndian.PutUint16 followed by littleEndian.Uint16 does not preserve v in general",
+          "preconditions": ["(>= pre_buf_len 2)"],
+          "postconditions": ["(= post_out pre_v)"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "be", "type": "bigEndian"},
+        {"name": "buf", "type": "[]byte"},
+        {"name": "v", "type": "uint32"}
+      ],
+      "steps": [
+        {"call": "bigEndian.PutUint32", "receiver": "be", "args": ["buf", "v"]},
+        {"call": "bigEndian.Uint32", "receiver": "be", "args": ["buf"], "returns": ["out"]}
+      ],
+      "cases": [
+        {
+          "id": "BigEndian_PutUint32_Uint32_roundtrip",
+          "description": "bigEndian.Uint32(PutUint32(buf, v)) == v for symbolic 16-bit values when len(buf) >= 4",
+          "preconditions": ["(>= pre_buf_len 4)", "(< pre_v 65536)"],
+          "postconditions": [
+            "(= post_out (+ (* (div pre_v 256) 256) (mod pre_v 256)))",
+            "(= post_out pre_v)",
+            "(= post_buf_len pre_buf_len)"
+          ]
+        },
+        {
+          "id": "BigEndian_PutUint32_short_buf_oob",
+          "description": "bigEndian.PutUint32 traps with bounds panic when len(buf) < 4",
+          "preconditions": ["(< pre_buf_len 4)"],
+          "postconditions": ["true"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "le", "type": "littleEndian"},
+        {"name": "buf", "type": "[]byte"},
+        {"name": "v", "type": "uint32"}
+      ],
+      "steps": [
+        {"call": "littleEndian.PutUint32", "receiver": "le", "args": ["buf", "v"]},
+        {"call": "littleEndian.Uint32", "receiver": "le", "args": ["buf"], "returns": ["out"]}
+      ],
+      "cases": [
+        {
+          "id": "LittleEndian_PutUint32_Uint32_roundtrip",
+          "description": "littleEndian.Uint32(PutUint32(buf, v)) == v for symbolic 16-bit values when len(buf) >= 4",
+          "preconditions": ["(>= pre_buf_len 4)", "(< pre_v 65536)"],
+          "postconditions": [
+            "(= post_out (+ (* (div pre_v 256) 256) (mod pre_v 256)))",
+            "(= post_out pre_v)",
+            "(= post_buf_len pre_buf_len)"
+          ]
+        },
+        {
+          "id": "LittleEndian_PutUint32_short_buf_oob",
+          "description": "littleEndian.PutUint32 traps with bounds panic when len(buf) < 4",
+          "preconditions": ["(< pre_buf_len 4)"],
+          "postconditions": ["true"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "be", "type": "bigEndian"},
+        {"name": "le", "type": "littleEndian"},
+        {"name": "buf", "type": "[]byte"},
+        {"name": "v", "type": "uint32"}
+      ],
+      "steps": [
+        {"call": "bigEndian.PutUint32", "receiver": "be", "args": ["buf", "v"]},
+        {"call": "littleEndian.Uint32", "receiver": "le", "args": ["buf"], "returns": ["out"]}
+      ],
+      "cases": [
+        {
+          "id": "BigEndian_LittleEndian_Uint32_byte_swap",
+          "description": "Writing 0x01020304 big-endian and reading little-endian yields 0x04030201",
+          "preconditions": ["(>= pre_buf_len 4)", "(= pre_v 16909060)"],
+          "postconditions": ["(= post_out 67305985)"]
+        },
+        {
+          "id": "BigEndian_LittleEndian_Uint32_not_equal",
+          "description": "Counterexample: bigEndian.PutUint32 followed by littleEndian.Uint32 does not preserve v in general",
+          "preconditions": ["(>= pre_buf_len 4)"],
+          "postconditions": ["(= post_out pre_v)"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "be", "type": "bigEndian"},
+        {"name": "buf", "type": "[]byte"},
+        {"name": "v", "type": "uint64"}
+      ],
+      "steps": [
+        {"call": "bigEndian.PutUint64", "receiver": "be", "args": ["buf", "v"]},
+        {"call": "bigEndian.Uint64", "receiver": "be", "args": ["buf"], "returns": ["out"]}
+      ],
+      "cases": [
+        {
+          "id": "BigEndian_PutUint64_Uint64_roundtrip",
+          "description": "bigEndian.Uint64(PutUint64(buf, v)) == v for 8-byte value 0x0102030405060708 when len(buf) >= 8",
+          "preconditions": ["(>= pre_buf_len 8)", "(= pre_v 72623859790382856)"],
+          "postconditions": ["(= post_out pre_v)", "(= post_buf_len pre_buf_len)"]
+        },
+        {
+          "id": "BigEndian_PutUint64_short_buf_oob",
+          "description": "bigEndian.PutUint64 traps with bounds panic when len(buf) < 8",
+          "preconditions": ["(< pre_buf_len 8)"],
+          "postconditions": ["true"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "le", "type": "littleEndian"},
+        {"name": "buf", "type": "[]byte"},
+        {"name": "v", "type": "uint64"}
+      ],
+      "steps": [
+        {"call": "littleEndian.PutUint64", "receiver": "le", "args": ["buf", "v"]},
+        {"call": "littleEndian.Uint64", "receiver": "le", "args": ["buf"], "returns": ["out"]}
+      ],
+      "cases": [
+        {
+          "id": "LittleEndian_PutUint64_Uint64_roundtrip",
+          "description": "littleEndian.Uint64(PutUint64(buf, v)) == v for 8-byte value 0x0102030405060708 when len(buf) >= 8",
+          "preconditions": ["(>= pre_buf_len 8)", "(= pre_v 72623859790382856)"],
+          "postconditions": ["(= post_out pre_v)", "(= post_buf_len pre_buf_len)"]
+        },
+        {
+          "id": "LittleEndian_PutUint64_short_buf_oob",
+          "description": "littleEndian.PutUint64 traps with bounds panic when len(buf) < 8",
+          "preconditions": ["(< pre_buf_len 8)"],
+          "postconditions": ["true"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "buf", "type": "[]byte"},
+        {"name": "x", "type": "uint64"}
+      ],
+      "steps": [
+        {"call": "PutUvarint", "args": ["buf", "x"], "returns": ["nw"]},
+        {"call": "Uvarint", "args": ["buf"], "returns": ["out", "nr"]}
+      ],
+      "cases": [
+        {
+          "id": "PutUvarint_Uvarint_1byte_roundtrip",
+          "description": "PutUvarint + Uvarint round-trips 1-byte values (x < 128) with n == 1",
+          "max_loop_unroll": 2,
+          "preconditions": ["(>= pre_buf_len 1)", "(< pre_x 128)"],
+          "postconditions": ["(= post_nw 1)", "(= post_nr 1)", "(= post_out pre_x)"]
+        },
+        {
+          "id": "PutUvarint_1byte_empty_buf_oob",
+          "description": "PutUvarint traps with bounds panic when buf is empty",
+          "max_loop_unroll": 2,
+          "preconditions": ["(= pre_buf_len 0)", "(< pre_x 128)"],
+          "postconditions": ["true"],
+          "expect": "sat"
+        },
+        {
+          "id": "PutUvarint_Uvarint_2byte_roundtrip",
+          "description": "PutUvarint + Uvarint round-trips 2-byte values (128 <= x < 256) with n == 2",
+          "max_loop_unroll": 3,
+          "preconditions": ["(>= pre_buf_len 2)", "(>= pre_x 128)", "(< pre_x 256)"],
+          "postconditions": ["(= post_nw 2)", "(= post_nr 2)", "(= post_out pre_x)"]
+        },
+        {
+          "id": "PutUvarint_2byte_short_buf_oob",
+          "description": "PutUvarint traps with bounds panic for 2-byte value when len(buf) == 1",
+          "max_loop_unroll": 3,
+          "preconditions": ["(= pre_buf_len 1)", "(>= pre_x 128)", "(< pre_x 16384)"],
+          "postconditions": ["true"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "steps": [
+        {"call": "Uvarint", "args": ["nil"], "returns": ["v", "n"]}
+      ],
+      "cases": [
+        {
+          "id": "Uvarint_nil_returns_zero",
+          "description": "Uvarint(nil) returns (0, 0) without panicking",
+          "max_loop_unroll": 2,
+          "postconditions": ["(= post_v 0)", "(= post_n 0)"]
+        },
+        {
+          "id": "Uvarint_nil_not_positive_len",
+          "description": "Counterexample: Uvarint(nil) returns n == 0, not n > 0",
+          "max_loop_unroll": 2,
+          "postconditions": ["(> post_n 0)"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "buf", "type": "[]byte"},
+        {"name": "x", "type": "int64"}
+      ],
+      "steps": [
+        {"call": "PutVarint", "args": ["buf", "x"], "returns": ["nw"]},
+        {"call": "Varint", "args": ["buf"], "returns": ["out", "nr"]}
+      ],
+      "cases": [
+        {
+          "id": "PutVarint_Varint_1byte_nonneg_roundtrip",
+          "description": "PutVarint + Varint zigzag round-trips non-negative 1-byte values (0 <= x < 64)",
+          "max_loop_unroll": 2,
+          "preconditions": ["(>= pre_buf_len 1)", "(>= pre_x 0)", "(< pre_x 64)"],
+          "postconditions": ["(= post_nw 1)", "(= post_nr 1)", "(= post_out pre_x)"]
+        },
+        {
+          "id": "PutVarint_Varint_1byte_neg_roundtrip",
+          "description": "PutVarint + Varint zigzag round-trips negative 1-byte values (-64 <= x < 0)",
+          "max_loop_unroll": 2,
+          "preconditions": ["(>= pre_buf_len 1)", "(>= pre_x -64)", "(< pre_x 0)"],
+          "postconditions": ["(= post_nw 1)", "(= post_nr 1)", "(= post_out pre_x)"]
+        },
+        {
+          "id": "PutVarint_1byte_empty_buf_oob",
+          "description": "PutVarint traps with bounds panic when buf is empty",
+          "max_loop_unroll": 2,
+          "preconditions": ["(= pre_buf_len 0)", "(>= pre_x -64)", "(< pre_x 64)"],
+          "postconditions": ["true"],
+          "expect": "sat"
+        }
+      ]
     }
   ]
 }

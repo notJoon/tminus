@@ -3,6 +3,54 @@
   "package_dir": "${GOROOT}/src/container/list",
   "specs": [
     {
+      "id": "New_returns_nonnil",
+      "description": "New() allocates and initializes a non-nil *List without trapping.",
+      "steps": [
+        {"call": "New", "returns": ["l"]}
+      ],
+      "postconditions": [
+        "(not (= post_l 0))"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "New_returns_nil_false",
+      "description": "Counterexample: New() returns a non-nil *List, not nil.",
+      "steps": [
+        {"call": "New", "returns": ["l"]}
+      ],
+      "postconditions": [
+        "(= post_l 0)"
+      ],
+      "expect": "sat"
+    },
+    {
+      "id": "New_twice_returns_distinct_pointers",
+      "description": "Two calls to New() return distinct non-nil *List allocations.",
+      "steps": [
+        {"call": "New", "returns": ["l1"]},
+        {"call": "New", "returns": ["l2"]}
+      ],
+      "postconditions": [
+        "(not (= post_l1 0))",
+        "(not (= post_l2 0))",
+        "(not (= post_l1 post_l2))"
+      ],
+      "expect": "unsat"
+    },
+    {
+      "id": "New_twice_aliases_false",
+      "description": "Counterexample: two calls to New() do not return the same *List pointer.",
+      "steps": [
+        {"call": "New", "returns": ["l1"]},
+        {"call": "New", "returns": ["l2"]}
+      ],
+      "postconditions": [
+        "(= post_l1 post_l2)"
+      ],
+      "expect": "sat"
+    },
+    {
       "id": "Init_sets_empty_ring",
       "description": "List.Init resets length to 0, links sentinel root to itself, and returns the receiver.",
       "decls": [{"name": "l", "type": "*List"}],

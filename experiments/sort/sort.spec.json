@@ -5,7 +5,6 @@
     "Interface": []
   },
   "smt_defs": [
-    "(define-fun bits_len_256 ((x Int)) Int (ite (= x 0) 0 (ite (< x 2) 1 (ite (< x 4) 2 (ite (< x 8) 3 (ite (< x 16) 4 (ite (< x 32) 5 (ite (< x 64) 6 (ite (< x 128) 7 8)))))))))",
     "(define-fun is_pow2_256 ((x Int)) Bool (or (= x 1) (= x 2) (= x 4) (= x 8) (= x 16) (= x 32) (= x 64) (= x 128) (= x 256)))",
     "(define-fun arr3 ((i Int)) Int (ite (= i 0) 30 (ite (= i 1) 10 20)))",
     "(define-fun arr4_inv ((i Int)) Int (ite (= i 0) 10 (ite (= i 1) 30 (ite (= i 2) 20 40))))"
@@ -21,9 +20,8 @@
       "cases": [
         {
           "id": "nextPowerOfTwo_bounds",
-          "description": "nextPowerOfTwo(n) is a power of 2 strictly greater than n and at most 2*n for 0 <= n < 256",
+          "description": "nextPowerOfTwo(n) is a power of 2 strictly greater than n and at most 2*n for 0 <= n < 256 (unconditional via modeled math/bits.Len)",
           "preconditions": ["(and (>= pre_n 0) (< pre_n 256))"],
-          "contracts": {"math/bits.Len": ["(= result0 (bits_len_256 arg0))"]},
           "postconditions": [
             "(> post_r pre_n)",
             "(=> (> pre_n 0) (<= post_r (* 2 pre_n)))",
@@ -35,15 +33,7 @@
           "id": "nextPowerOfTwo_double_bound_wrong",
           "description": "Counterexample: nextPowerOfTwo(n) is not always >= 2*n (e.g. n=3 -> 4 < 6)",
           "preconditions": ["(and (> pre_n 0) (< pre_n 256))"],
-          "contracts": {"math/bits.Len": ["(= result0 (bits_len_256 arg0))"]},
           "postconditions": ["(>= post_r (* 2 pre_n))"],
-          "expect": "sat"
-        },
-        {
-          "id": "nextPowerOfTwo_unconstrained_extern_wrong",
-          "description": "Counterexample: without math/bits.Len contract, post_r > pre_n is not provable",
-          "preconditions": ["(and (>= pre_n 0) (< pre_n 256))"],
-          "postconditions": ["(> post_r pre_n)"],
           "expect": "sat"
         }
       ]
@@ -742,6 +732,173 @@
           ],
           "postconditions": ["true"],
           "max_loop_unroll": 4,
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "x", "type": "IntSlice"}
+      ],
+      "steps": [
+        {"call": "IntSlice.Len", "receiver": "x", "returns": ["n"]}
+      ],
+      "cases": [
+        {
+          "id": "IntSlice_Len_matches_len",
+          "description": "IntSlice.Len returns the slice length and is always nonnegative",
+          "postconditions": [
+            "(= post_n pre_x_len)",
+            "(>= post_n 0)"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "IntSlice_Len_always_positive_wrong",
+          "description": "Counterexample: IntSlice.Len can be 0 on a nil or empty slice",
+          "postconditions": ["(> post_n 0)"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "x", "type": "IntSlice"},
+        {"name": "i", "type": "int"},
+        {"name": "j", "type": "int"}
+      ],
+      "steps": [
+        {"call": "IntSlice.Less", "receiver": "x", "args": ["i", "j"], "returns": ["lt"]}
+      ],
+      "cases": [
+        {
+          "id": "IntSlice_Less_matches_elements",
+          "description": "IntSlice.Less(i, j) returns x[i] < x[j] for any in-bounds indices",
+          "preconditions": [
+            "(<= 0 pre_i)", "(< pre_i pre_x_len)",
+            "(<= 0 pre_j)", "(< pre_j pre_x_len)"
+          ],
+          "postconditions": [
+            "(= post_lt (< (select pre_x pre_i) (select pre_x pre_j)))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "IntSlice_Less_irreflexive",
+          "description": "IntSlice.Less(i, i) is always false for any in-bounds index i",
+          "preconditions": [
+            "(<= 0 pre_i)", "(< pre_i pre_x_len)",
+            "(= pre_j pre_i)"
+          ],
+          "postconditions": ["(not post_lt)"],
+          "expect": "unsat"
+        },
+        {
+          "id": "IntSlice_Less_out_of_bounds_trap",
+          "description": "Safety trap: IntSlice.Less(i, j) panics when i == len(x)",
+          "preconditions": [
+            "(<= 0 pre_i)", "(<= pre_i pre_x_len)",
+            "(<= 0 pre_j)", "(< pre_j pre_x_len)"
+          ],
+          "postconditions": ["true"],
+          "expect": "sat"
+        },
+        {
+          "id": "IntSlice_Less_always_true_wrong",
+          "description": "Counterexample: IntSlice.Less(i, j) is false when x[i] >= x[j]",
+          "preconditions": [
+            "(<= 0 pre_i)", "(< pre_i pre_x_len)",
+            "(<= 0 pre_j)", "(< pre_j pre_x_len)"
+          ],
+          "postconditions": ["post_lt"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "x", "type": "IntSlice"},
+        {"name": "i", "type": "int"},
+        {"name": "j", "type": "int"},
+        {"name": "k", "type": "int"}
+      ],
+      "steps": [
+        {"call": "IntSlice.Swap", "receiver": "x", "args": ["i", "j"]}
+      ],
+      "cases": [
+        {
+          "id": "IntSlice_Swap_exchanges_and_preserves",
+          "description": "IntSlice.Swap(i, j) exchanges x[i] and x[j], preserves length and all other indices",
+          "preconditions": [
+            "(<= 0 pre_i)", "(< pre_i pre_x_len)",
+            "(<= 0 pre_j)", "(< pre_j pre_x_len)",
+            "(<= 0 pre_k)", "(< pre_k pre_x_len)"
+          ],
+          "postconditions": [
+            "(= post_x_len pre_x_len)",
+            "(= (select post_x pre_i) (select pre_x pre_j))",
+            "(= (select post_x pre_j) (select pre_x pre_i))",
+            "(=> (and (not (= pre_k pre_i)) (not (= pre_k pre_j))) (= (select post_x pre_k) (select pre_x pre_k)))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "IntSlice_Swap_out_of_bounds_trap",
+          "description": "Safety trap: IntSlice.Swap(i, j) panics when j >= len(x)",
+          "preconditions": [
+            "(<= 0 pre_i)", "(< pre_i pre_x_len)",
+            "(>= pre_j pre_x_len)"
+          ],
+          "postconditions": ["true"],
+          "expect": "sat"
+        },
+        {
+          "id": "IntSlice_Swap_noop_wrong",
+          "description": "Counterexample: IntSlice.Swap(i, j) changes x[i] when x[i] != x[j]",
+          "preconditions": [
+            "(<= 0 pre_i)", "(< pre_i pre_x_len)",
+            "(<= 0 pre_j)", "(< pre_j pre_x_len)",
+            "(not (= pre_i pre_j))"
+          ],
+          "postconditions": ["(= (select post_x pre_i) (select pre_x pre_i))"],
+          "expect": "sat"
+        }
+      ]
+    },
+    {
+      "decls": [
+        {"name": "x", "type": "IntSlice"},
+        {"name": "i", "type": "int"},
+        {"name": "j", "type": "int"},
+        {"name": "k", "type": "int"}
+      ],
+      "steps": [
+        {"call": "IntSlice.Swap", "receiver": "x", "args": ["i", "j"]},
+        {"call": "IntSlice.Swap", "receiver": "x", "args": ["i", "j"]}
+      ],
+      "cases": [
+        {
+          "id": "IntSlice_Swap_involution",
+          "description": "Calling IntSlice.Swap(i, j) twice restores every element and preserves length",
+          "preconditions": [
+            "(<= 0 pre_i)", "(< pre_i pre_x_len)",
+            "(<= 0 pre_j)", "(< pre_j pre_x_len)",
+            "(<= 0 pre_k)", "(< pre_k pre_x_len)"
+          ],
+          "postconditions": [
+            "(= post_x_len pre_x_len)",
+            "(= (select post_x pre_k) (select pre_x pre_k))"
+          ],
+          "expect": "unsat"
+        },
+        {
+          "id": "IntSlice_Swap_involution_neg_index_trap",
+          "description": "Safety trap: IntSlice.Swap panics when i < 0",
+          "preconditions": [
+            "(< pre_i 0)",
+            "(<= 0 pre_j)", "(< pre_j pre_x_len)"
+          ],
+          "postconditions": ["true"],
           "expect": "sat"
         }
       ]
