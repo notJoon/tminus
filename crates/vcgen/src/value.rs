@@ -210,11 +210,7 @@ impl<'a> Executor<'a> {
                         return invalid_ir!("invalid global slice");
                     };
                     let within = s.contains_window(&mut self.terms, offset, end);
-                    for &(id, guard) in &s.backing {
-                        let guard = self.terms.and(guard, within);
-                        let prior = available.entry(id).or_insert(FALSE);
-                        *prior = self.terms.or(*prior, guard);
-                    }
+                    s.merge_backings(&mut self.terms, within, &mut available);
                 }
                 _ => {}
             }
@@ -345,7 +341,7 @@ impl<'a> Executor<'a> {
                     _ => return self.zero_val(id),
                 };
                 let data = self.fresh_val(*elem, choice.child(), ctx)?;
-                // Address-taken locals already have storage, but callers can only alias other inputs.
+                // Callee stack slots are already allocated here and must stay out of caller input choices.
                 let fresh = self.storage.alloc(*elem, data);
                 self.storage.objects[fresh].input = input_only;
                 let mut ptr = self.terms.math_int(0);

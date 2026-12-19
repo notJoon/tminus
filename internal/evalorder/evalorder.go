@@ -386,6 +386,12 @@ func (a *Analyzer) calleeUsesGlobals(f *types.Func) bool {
 	if uses, ok := a.globalAccess[root]; ok {
 		return uses
 	}
+	uses := a.reachesGlobal(root)
+	a.globalAccess[root] = uses
+	return uses
+}
+
+func (a *Analyzer) reachesGlobal(root *types.Func) bool {
 	pending := []*types.Func{root}
 	seen := make(map[*types.Func]bool)
 	for len(pending) > 0 {
@@ -397,7 +403,6 @@ func (a *Analyzer) calleeUsesGlobals(f *types.Func) bool {
 		seen[fn] = true
 		body := a.bodies[fn]
 		if body == nil {
-			a.globalAccess[root] = true
 			return true
 		}
 		for n := range ast.Preorder(body) {
@@ -405,7 +410,6 @@ func (a *Analyzer) calleeUsesGlobals(f *types.Func) bool {
 			case *ast.Ident:
 				v, ok := a.pkg.Info.Uses[x].(*types.Var)
 				if ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
-					a.globalAccess[root] = true
 					return true
 				}
 			case *ast.CallExpr:
@@ -414,14 +418,12 @@ func (a *Analyzer) calleeUsesGlobals(f *types.Func) bool {
 				}
 				next, _ := frontend.CalleeFunc(a.pkg.Info, x.Fun)
 				if next == nil {
-					a.globalAccess[root] = true
 					return true
 				}
 				pending = append(pending, next.Origin())
 			}
 		}
 	}
-	a.globalAccess[root] = false
 	return false
 }
 

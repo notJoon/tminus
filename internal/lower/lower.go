@@ -64,17 +64,15 @@ func Func(pkg *frontend.Package, f *types.Func, mode FuncMode) (*ir.Program, err
 	default:
 		return nil, fmt.Errorf("invalid FuncMode %d", mode)
 	}
-	return lowerEntry(pkg, &spec.Suite{Specs: []spec.Case{{ID: frontend.FuncName(f)}}}, f, mode)
+	return lowerEntry(pkg, &spec.Suite{}, f, mode)
 }
 
-func lowerEntry(pkg *frontend.Package, selection *spec.Suite, root *types.Func, mode FuncMode) (*ir.Program, error) {
-	suite := selection
+func lowerEntry(pkg *frontend.Package, suite *spec.Suite, root *types.Func, mode FuncMode) (*ir.Program, error) {
 	var sel callclosure.Closure
 	var err error
 	if root == nil {
-		sel, err = callclosure.Build(pkg, selection)
+		sel, err = callclosure.Build(pkg, suite)
 	} else {
-		suite = &spec.Suite{}
 		sel, err = callclosure.BuildFunc(pkg, root, mode == ModeGoProof)
 	}
 	if err == nil {
@@ -87,7 +85,7 @@ func lowerEntry(pkg *frontend.Package, selection *spec.Suite, root *types.Func, 
 	if root != nil && mode != ModeGoProof {
 		return nil, err
 	}
-	stateless, retryErr := callclosure.BuildAfterInit(pkg, selection, root, mode == ModeGoProof)
+	stateless, retryErr := callclosure.BuildAfterInit(pkg, suite, root, mode == ModeGoProof)
 	if retryErr != nil {
 		return nil, err
 	}

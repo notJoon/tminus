@@ -11,7 +11,7 @@ use crate::term::{FALSE, GO_INT, TRUE, Terms};
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SliceHeader {
     // Object index and selection condition for each possible backing array.
-    pub(crate) backing: Vec<(usize, TermId)>,
+    backing: Vec<(usize, TermId)>,
     offset: TermId,
     pub len: TermId,
     pub cap: TermId,
@@ -65,17 +65,26 @@ impl SliceHeader {
         }
         let mut backing = BTreeMap::new();
         for (header, path) in [(y, c), (n, terms.not(c))] {
-            for &(id, selected) in &header.backing {
-                let guard = terms.and(path, selected);
-                let entry = backing.entry(id).or_insert(FALSE);
-                *entry = terms.or(*entry, guard);
-            }
+            header.merge_backings(terms, path, &mut backing);
         }
         Self {
             backing: backing.into_iter().collect(),
             offset: terms.ite(c, y.offset, n.offset),
             len: terms.ite(c, y.len, n.len),
             cap: terms.ite(c, y.cap, n.cap),
+        }
+    }
+
+    pub fn merge_backings(
+        &self,
+        terms: &mut Terms,
+        path: TermId,
+        into: &mut BTreeMap<usize, TermId>,
+    ) {
+        for &(id, selected) in &self.backing {
+            let guard = terms.and(path, selected);
+            let entry = into.entry(id).or_insert(FALSE);
+            *entry = terms.or(*entry, guard);
         }
     }
 

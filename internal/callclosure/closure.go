@@ -126,7 +126,7 @@ func Build(pkg *frontend.Package, suite *spec.Suite) (Closure, error) {
 // BuildFunc computes the closure of root alone. With goProofInputs, the
 // receiver and parameters of root are marked as symbolic Go proof inputs.
 func BuildFunc(pkg *frontend.Package, root *types.Func, goProofInputs bool) (Closure, error) {
-	return build(pkg, &spec.Suite{Specs: []spec.Case{{ID: frontend.FuncName(root)}}}, root, goProofInputs, false)
+	return build(pkg, nil, root, goProofInputs, false)
 }
 
 // BuildAfterInit selects a proof starting after successful initialization. The
@@ -145,6 +145,9 @@ func BuildAfterInit(pkg *frontend.Package, suite *spec.Suite, root *types.Func, 
 }
 
 func build(pkg *frontend.Package, suite *spec.Suite, root *types.Func, goProofInputs, afterInit bool) (Closure, error) {
+	if root != nil {
+		suite = &spec.Suite{Specs: []spec.Case{{ID: frontend.FuncName(root)}}}
+	}
 	explicit, explicitNames, err := configuredWorld(pkg, suite)
 	if err != nil {
 		return Closure{}, err
