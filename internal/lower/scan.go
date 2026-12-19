@@ -135,7 +135,10 @@ func scanInput(t types.Type, pointer bool, path string) string {
 		}
 		reason = "arrays of non-scalar elements are not inputs"
 	case *types.Slice:
-		reason = "slices are not symbolic inputs"
+		if frontend.IsScalar(u.Elem()) {
+			return ""
+		}
+		reason = "slices of non-scalar elements are not inputs"
 	default:
 		if frontend.IsScalar(t) {
 			return ""

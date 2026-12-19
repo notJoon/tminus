@@ -112,8 +112,8 @@ func TestGoHarnessDiscoveryAndBoundaries(t *testing.T) {
 	check("func VerifySample(x int){if x>0 {proof.Assume(false)}; proof.Assert(true)}", "leading harness statement")
 	check("func VerifySample(a, b *cell){proof.Assert(a==b)}", "func VerifySample: sample_tminus_test.go:3:22: symbolic pointer inputs a and b point to sample.cell, which is not a scalar type")
 	check("func VerifySample(a *int, b *bool){proof.Assert(true)}", "symbolic pointer inputs a and b must point to the same scalar type (a points to int, b points to bool)")
-	check("func VerifySample(s []cell){proof.Assert(true)}", "slices are not symbolic inputs")
-	check("func VerifySample(s []int){proof.Assert(len(s)>=0)}", "func VerifySample: sample_tminus_test.go:3:19: unsupported symbolic input s ([]int)")
+	check("func VerifySample(s []cell){proof.Assert(true)}", "slices of non-scalar elements are not inputs")
+	check("func VerifySample(s []int){proof.Assert(len(s)>=0)}", "")
 	check(`import "errors"
 func VerifySample(){ err := errors.New("x"); proof.Assert(err.Error() != "") }`, "opaque errors do not model Error")
 	check("var table=map[int]int{1:2}; func write(){table[1]=3}; func VerifySample(){proof.Assert(table[1]==2)}", "package variable")

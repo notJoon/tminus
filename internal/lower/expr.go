@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"github.com/notJoon/tminus/internal/callclosure"
+	"github.com/notJoon/tminus/internal/frontend"
 	"github.com/notJoon/tminus/internal/ir"
 )
 
@@ -47,6 +48,9 @@ func (fb *funcBuilder) evalExpr(expr ast.Expr) (ir.Operand, error) {
 		}
 		if s, ok := callclosure.ConstStringIndexValue(fb.l.pkg.Info, e.X); ok {
 			return fb.constStringIndex(e, s)
+		}
+		if frontend.IsString(fb.l.pkg.Info.TypeOf(e.X)) {
+			return fb.stringIndex(e)
 		}
 	}
 	switch e := expr.(type) {
@@ -573,16 +577,90 @@ func (fb *funcBuilder) constStringIndex(e *ast.IndexExpr, s string) (ir.Operand,
 	return fb.load(e, byteTy, ir.Index{Base: arr, Index: idx}), nil
 }
 
-// arraySlice handles two-index slices on arrays, array pointers, and slices.
+func (fb *funcBuilder) stringIndex(e *ast.IndexExpr) (ir.Operand, error) {
+	args, err := fb.orderedOperands([]ast.Expr{e.X, e.Index})
+	if err != nil {
+		return nil, err
+	}
+	str, idx := args[0], args[1]
+	idxTy := fb.l.types.int64Type()
+	boolTy := fb.l.types.boolType()
+	length := fb.emitEval(e, ir.OpLen, idxTy, str)
+	zero := ir.Const{Type: idxTy, Int: big.NewInt(0)}
+	if rawTy, ok := fb.l.types.base(fb.operandType(idx)).(ir.IntType); ok && !rawTy.Signed && rawTy.Bits == 64 {
+		// uint64 values above MaxInt64 exceed any Go string length.
+		u64 := fb.l.types.uint64Type()
+		maxInt := ir.Const{Type: u64, Int: big.NewInt(1<<63 - 1)}
+		tooBig := fb.emitEval(e, ir.OpGt, boolTy, idx, maxInt)
+		fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapBounds, Cond: tooBig})
+		idx = fb.emitEval(e.Index, ir.OpConvert, idxTy, idx)
+	} else {
+		if fb.operandType(idx) != idxTy {
+			idx = fb.emitEval(e.Index, ir.OpConvert, idxTy, idx)
+		}
+		neg := fb.emitEval(e, ir.OpLt, boolTy, idx, zero)
+		fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapBounds, Cond: neg})
+	}
+	oob := fb.emitEval(e, ir.OpGe, boolTy, idx, length)
+	fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapBounds, Cond: oob})
+	byteTy, err := fb.l.types.lower(fb.l.pkg.Info.TypeOf(e))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", fb.l.pos(e), err)
+	}
+	return fb.emitEval(e, ir.OpStrIndex, byteTy, str, idx), nil
+}
+
+// arraySlice handles two-index slices on arrays, array pointers, slices, and strings.
 func (fb *funcBuilder) arraySlice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, error) {
 	if e.Slice3 {
 		return nil, fmt.Errorf("%s: expected two-index array slice", fb.l.pos(e))
 	}
 	base := fb.l.pkg.Info.TypeOf(e.X)
+	if frontend.IsString(base) {
+		return fb.sliceString(e, ty)
+	}
 	if _, isSlice := base.Underlying().(*types.Slice); isSlice {
 		return fb.reslice(e, ty)
 	}
 	return fb.sliceArray(e, base, ty)
+}
+
+func (fb *funcBuilder) sliceString(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, error) {
+	exprs := []ast.Expr{e.X}
+	if e.Low != nil {
+		exprs = append(exprs, e.Low)
+	}
+	if e.High != nil {
+		exprs = append(exprs, e.High)
+	}
+	args, err := fb.orderedOperands(exprs)
+	if err != nil {
+		return nil, err
+	}
+	idxTy := fb.l.types.int64Type()
+	boolTy := fb.l.types.boolType()
+	for i := 1; i < len(args); i++ {
+		if fb.operandType(args[i]) != idxTy {
+			args[i] = fb.emitEval(exprs[i], ir.OpConvert, idxTy, args[i])
+		}
+	}
+	str := args[0]
+	zero := ir.Const{Type: idxTy, Int: big.NewInt(0)}
+	var lo ir.Operand = zero
+	if e.Low != nil {
+		lo = args[1]
+	}
+	length := fb.emitEval(e, ir.OpLen, idxTy, str)
+	var hi ir.Operand = length
+	if e.High != nil {
+		hi = args[len(args)-1]
+	}
+	fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: fb.emitEval(e, ir.OpLt, boolTy, lo, zero)})
+	fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: fb.emitEval(e, ir.OpLt, boolTy, hi, lo)})
+	if e.High != nil {
+		fb.emit(ir.Trap{Origin: fb.at(e), Kind: ir.TrapSliceBounds, Cond: fb.emitEval(e, ir.OpGt, boolTy, hi, length)})
+	}
+	return fb.emitEval(e, ir.OpSlice, ty, str, lo, hi), nil
 }
 
 func (fb *funcBuilder) reslice(e *ast.SliceExpr, ty ir.TypeID) (ir.Operand, error) {
@@ -681,7 +759,15 @@ func (fb *funcBuilder) arraySliceAddr(e *ast.SliceExpr, ptrTy ir.TypeID, indirec
 
 func (fb *funcBuilder) fieldPlace(e *ast.SelectorExpr) (ir.Place, error) {
 	sel := fb.l.pkg.Info.Selections[e]
-	if sel == nil || sel.Kind() != types.FieldVal {
+	if sel == nil {
+		if v, ok := fb.l.pkg.Info.Uses[e.Sel].(*types.Var); ok {
+			if gid, ok := fb.l.globalIDs[v]; ok {
+				return ir.Global{Global: gid}, nil
+			}
+		}
+		return nil, fmt.Errorf("%s: unsupported field selection", fb.l.pos(e))
+	}
+	if sel.Kind() != types.FieldVal {
 		return nil, fmt.Errorf("%s: unsupported field selection", fb.l.pos(e))
 	}
 	base, err := fb.aggregateBase(e.X)
@@ -719,6 +805,11 @@ func (b *irBuilder) selectionPath(n ast.Node, base ir.Place, t types.Type, path 
 func (fb *funcBuilder) place(e ast.Expr) (loweredPlace, error) {
 	switch x := ast.Unparen(e).(type) {
 	case *ast.Ident:
+		if v, ok := fb.l.pkg.Info.Uses[x].(*types.Var); ok {
+			if gid, ok := fb.l.globalIDs[v]; ok {
+				return loweredPlace{Place: ir.Global{Global: gid}}, nil
+			}
+		}
 		loc, err := fb.lookupLocal(x)
 		return loweredPlace{Place: ir.Local{Local: loc}}, err
 	case *ast.StarExpr:
@@ -781,15 +872,35 @@ func (fb *funcBuilder) address(e ast.Expr, ty ir.TypeID) (ir.Operand, error) {
 			if len(x.Elts) == 0 {
 				return ir.Value{ID: dst}, nil
 			}
-			values, err := fb.orderedOperands(x.Elts)
+			var valExprs []ast.Expr
+			var indices []int64
+			var nextIdx int64
+			for _, elt := range x.Elts {
+				if kv, ok := elt.(*ast.KeyValueExpr); ok {
+					tv := fb.l.pkg.Info.Types[kv.Key]
+					if tv.Value == nil {
+						return nil, fmt.Errorf("%s: non-constant array literal index", fb.l.pos(kv.Key))
+					}
+					k, ok := constant.Int64Val(tv.Value)
+					if !ok || k < 0 {
+						return nil, fmt.Errorf("%s: invalid array literal index", fb.l.pos(kv.Key))
+					}
+					nextIdx = k
+					elt = kv.Value
+				}
+				indices = append(indices, nextIdx)
+				valExprs = append(valExprs, elt)
+				nextIdx++
+			}
+			values, err := fb.orderedOperands(valExprs)
 			if err != nil {
 				return nil, err
 			}
 			idxTy := fb.l.types.int64Type()
 			for i, v := range values {
-				idx := ir.Const{Type: idxTy, Int: big.NewInt(int64(i))}
+				idx := ir.Const{Type: idxTy, Int: big.NewInt(indices[i])}
 				p := ir.Index{Base: ir.Deref{Ptr: ir.Value{ID: dst}}, Index: idx}
-				fb.emit(ir.Assign{Origin: fb.at(x.Elts[i]), Dst: p, Src: v})
+				fb.emit(ir.Assign{Origin: fb.at(valExprs[i]), Dst: p, Src: v})
 			}
 			return ir.Value{ID: dst}, nil
 		}

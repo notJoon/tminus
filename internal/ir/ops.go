@@ -31,8 +31,9 @@ const (
 	OpTypeAssert Op = "type_assert" // unwraps after a type_assert Trap
 	OpLen        Op = "len"
 	OpCap        Op = "cap"
-	OpSlice      Op = "slice"   // args: slice or array pointer, lo, hi
-	OpMapHas     Op = "map_has" // args: map, key
+	OpSlice      Op = "slice"     // args: slice, string, or array pointer, lo, hi
+	OpStrIndex   Op = "str_index" // args: string, index -> uint8
+	OpMapHas     Op = "map_has"   // args: map, key
 )
 
 // TrapKind identifies the runtime safety check.

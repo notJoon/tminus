@@ -179,6 +179,12 @@ impl Terms {
         if let TermOp::StringLiteral(hex) = &self.node(value).op {
             return Ok((self.int_lit((hex.len() / 2).into(), GO_INT), None));
         }
+        if self.node(value).op == TermOp::StringSlice {
+            let [_, lo, hi] = self.node(value).args[..] else {
+                return invalid_ir!("invalid StringSlice arity");
+            };
+            return Ok((self.fold_op(TermOp::Sub, GO_INT, vec![hi, lo]), None));
+        }
         let (op, zero_rule) = match self.ty(value) {
             Ty::Str => (TermOp::StringLen, TermOp::Eq),
             Ty::Sort(name) => (TermOp::Apply(format!("$ext_len_{name}")), TermOp::Implies),
@@ -195,6 +201,49 @@ impl Terms {
         let consistent = self.intern(zero_rule, Ty::Bool, [is_empty, zero_len]);
         let in_range = self.and(non_neg, bounded);
         Ok((len, Some(self.and(in_range, consistent))))
+    }
+
+    pub fn string_index(&mut self, mut s: TermId, mut idx: TermId) -> TermId {
+        while self.node(s).op == TermOp::StringSlice {
+            let [base, lo, _] = self.node(s).args[..] else {
+                break;
+            };
+            s = base;
+            idx = self.fold_op(TermOp::Add, GO_INT, vec![lo, idx]);
+        }
+        let byte_ty = Ty::Int {
+            bits: 8,
+            signed: false,
+        };
+        if let (TermOp::StringLiteral(hex), TermOp::Int(n)) = (&self.node(s).op, &self.node(idx).op)
+            && let Ok(i) = usize::try_from(n)
+            && i < hex.len() / 2
+            && let Ok(b) = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
+        {
+            return self.int_lit(b.into(), byte_ty);
+        }
+        self.intern(TermOp::StringIndex, byte_ty, [s, idx])
+    }
+
+    pub fn string_slice(&mut self, mut s: TermId, mut lo: TermId, mut hi: TermId) -> TermId {
+        while self.node(s).op == TermOp::StringSlice {
+            let [base, outer_lo, _] = self.node(s).args[..] else {
+                break;
+            };
+            s = base;
+            lo = self.fold_op(TermOp::Add, GO_INT, vec![outer_lo, lo]);
+            hi = self.fold_op(TermOp::Add, GO_INT, vec![outer_lo, hi]);
+        }
+        if let (TermOp::StringLiteral(hex), TermOp::Int(l), TermOp::Int(h)) =
+            (&self.node(s).op, &self.node(lo).op, &self.node(hi).op)
+            && let (Ok(l), Ok(h)) = (usize::try_from(l), usize::try_from(h))
+            && l <= h
+            && h <= hex.len() / 2
+        {
+            let slice_hex = hex[2 * l..2 * h].to_owned();
+            return self.intern(TermOp::StringLiteral(slice_hex), Ty::Str, []);
+        }
+        self.intern(TermOp::StringSlice, Ty::Str, [s, lo, hi])
     }
 
     pub fn const_array(&mut self, zero: TermId) -> TermId {

@@ -236,6 +236,7 @@ fn internal_unsupported_trap_stops_execution() {
         program: &program,
         spec,
         storage: Storage::default(),
+        global_objects: Vec::new(),
         terms: Terms::new(),
         ifaces: InterfaceStore::default(),
         reports: ReportSink::default(),

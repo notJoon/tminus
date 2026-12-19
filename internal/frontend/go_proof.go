@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/types"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -21,9 +22,18 @@ type packageFiles struct {
 var offlineGoEnv = []string{"GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local"}
 
 func listPackageFiles(dir string) (*packageFiles, error) {
-	cmd := exec.Command("go", "list", "-mod=readonly", "-e", "-json=GoFiles,CgoFiles,TestGoFiles,IgnoredGoFiles,Error", ".")
+	goRoot := stdlibRoot(dir)
+	mod, goBin := "-mod=readonly", "go"
+	if goRoot != "" {
+		mod = "-mod=vendor"
+		goBin = filepath.Join(goRoot, "bin", "go")
+	}
+	cmd := exec.Command(goBin, "list", mod, "-e", "-json=GoFiles,CgoFiles,TestGoFiles,IgnoredGoFiles,Error", ".")
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), offlineGoEnv...)
+	if goRoot != "" {
+		cmd.Env = append(cmd.Env, "GOROOT="+goRoot, "GOWORK=off")
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		if exit, ok := err.(*exec.ExitError); ok {

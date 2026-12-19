@@ -89,6 +89,7 @@ func lowerSelected(pkg *frontend.Package, suite *spec.Suite, sel callclosure.Clo
 		types:       newTypeTable(pkg, sel),
 		fileIDs:     make(map[*token.File]ir.FileID, len(pkg.Files)),
 		funcIDs:     make(map[*types.Func]ir.FuncID),
+		globalIDs:   make(map[*types.Var]ir.GlobalID),
 		dispatchIDs: make(map[dispatchKey]ir.FuncID),
 	}
 
@@ -138,8 +139,11 @@ func (l *lowerer) registerFiles() error {
 func (l *lowerer) lowerDecls() error {
 	pkg, sel := l.pkg, l.sel
 	for _, obj := range sel.Decls {
-		if f, ok := obj.(*types.Func); ok {
-			l.funcIDs[f] = ir.FuncID(len(l.funcIDs) + 1)
+		switch d := obj.(type) {
+		case *types.Func:
+			l.funcIDs[d] = ir.FuncID(len(l.funcIDs) + 1)
+		case *types.Var:
+			l.globalIDs[d] = ir.GlobalID(len(l.globalIDs))
 		}
 	}
 	for _, obj := range sel.Decls {
@@ -157,9 +161,72 @@ func (l *lowerer) lowerDecls() error {
 				return fmt.Errorf("%s: type %s: %w", l.posOf(d.Pos()), d.Name(), err)
 			}
 		case *types.Var:
-			return fmt.Errorf("%s: package variable %s is not supported yet", l.posOf(d.Pos()), d.Name())
+			if ctx := sel.Context(obj); ctx != nil {
+				l.pkg = ctx
+			}
+			ty, err := l.types.lower(d.Type())
+			if err != nil {
+				l.pkg = pkg
+				return fmt.Errorf("%s: package variable %s: %w", l.posOf(d.Pos()), d.Name(), err)
+			}
+			name := d.Name()
+			if d.Pkg() != nil && d.Pkg() != pkg.Pkg {
+				name = d.Pkg().Path() + "." + name
+			}
+			var span ir.Span
+			if s := l.spanOfPos(d.Pos()); s != nil {
+				span = *s
+			}
+			l.prog.Globals = append(l.prog.Globals, ir.GlobalDecl{
+				Name: name,
+				Type: ty,
+				Span: span,
+			})
+			l.pkg = pkg
 		}
 	}
+	return l.lowerGlobalInit()
+}
+
+func (l *lowerer) lowerGlobalInit() error {
+	if len(l.sel.InitOrder) == 0 {
+		return nil
+	}
+	pkg := l.pkg
+	b := funcBuilder{
+		irBuilder: l.newIRBuilder("global_init", nil),
+		locals:    make(map[*types.Var]ir.LocalID),
+	}
+	for _, init := range l.sel.InitOrder {
+		if len(init.Lhs) == 0 {
+			continue
+		}
+		if ctx := l.sel.Context(init.Lhs[0]); ctx != nil {
+			l.pkg = ctx
+		}
+		b.order = evalorder.New(l.pkg, &l.types.worlds, &ast.BlockStmt{List: []ast.Stmt{&ast.ExprStmt{X: init.Rhs}}})
+		vals, err := b.exprList([]ast.Expr{init.Rhs})
+		if err != nil {
+			l.pkg = pkg
+			return err
+		}
+		if len(vals) != len(init.Lhs) {
+			l.pkg = pkg
+			return fmt.Errorf("%s: initializer arity mismatch", l.pos(init.Rhs))
+		}
+		for i, v := range init.Lhs {
+			if gid, ok := l.globalIDs[v]; ok {
+				val, err := b.coerceAt(init.Rhs, vals[i], v.Type())
+				if err != nil {
+					l.pkg = pkg
+					return err
+				}
+				b.emit(ir.Assign{Origin: b.at(init.Rhs), Dst: ir.Global{Global: gid}, Src: val})
+			}
+		}
+		l.pkg = pkg
+	}
+	l.prog.Funcs[0] = b.fn
 	return nil
 }
 
@@ -178,6 +245,7 @@ type lowerer struct {
 	types       typeTable
 	fileIDs     map[*token.File]ir.FileID
 	funcIDs     map[*types.Func]ir.FuncID
+	globalIDs   map[*types.Var]ir.GlobalID
 	dispatchIDs map[dispatchKey]ir.FuncID
 	dispatchers []ir.Func
 }
@@ -186,7 +254,14 @@ func (l *lowerer) pos(n ast.Node) token.Position    { return l.posOf(n.Pos()) }
 func (l *lowerer) posOf(p token.Pos) token.Position { return l.pkg.Fset.PositionFor(p, false) }
 
 func (l *lowerer) spanOf(n ast.Node) *ir.Span {
-	pos, end := n.Pos(), n.End()
+	return l.spanOfRange(n.Pos(), n.End())
+}
+
+func (l *lowerer) spanOfPos(pos token.Pos) *ir.Span {
+	return l.spanOfRange(pos, pos)
+}
+
+func (l *lowerer) spanOfRange(pos, end token.Pos) *ir.Span {
 	tf := l.pkg.Fset.File(pos)
 	if tf == nil {
 		return nil

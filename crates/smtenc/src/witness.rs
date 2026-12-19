@@ -190,6 +190,7 @@ impl TermEncoder<'_> {
                     ty,
                     len: probes.term(self, len)?,
                     non_nil: probes.term(self, non_nil)?,
+                    guard: None,
                 }
             }
             ty => WitnessSource::Binding(ty),
@@ -210,8 +211,20 @@ impl TermEncoder<'_> {
         let v = &self.vc.model_values[index];
         let probe = probes.term(self, v.term)?;
         let guard = probes.add(self.encode_term(v.active)?, "Bool");
+        let term = self.term_at(v.term)?;
+        let source = if term.op == TermOp::SliceView {
+            let [_, _, _, len, non_nil] = self.fixed_ids(&term.args)?;
+            WitnessSource::Slice {
+                ty: v.ty,
+                len: probes.term(self, len)?,
+                non_nil: probes.term(self, non_nil)?,
+                guard: Some(guard),
+            }
+        } else {
+            WitnessSource::Execution { ty: v.ty, guard }
+        };
         Ok(WitnessValue {
-            source: WitnessSource::Execution { ty: v.ty, guard },
+            source,
             name: name.to_owned(),
             probe,
         })

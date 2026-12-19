@@ -117,7 +117,7 @@ func (l *lowerer) premiseDependencies(decl *ast.FuncDecl) map[*types.Func]bool {
 func (fb *funcBuilder) premiseCall(call *ast.CallExpr) bool {
 	info := fb.l.pkg.Info
 	switch frontend.BuiltinName(info, call.Fun) {
-	case "len", "min", "max":
+	case "len", "cap", "min", "max":
 		return true
 	}
 	if info.Types[call.Fun].IsType() {

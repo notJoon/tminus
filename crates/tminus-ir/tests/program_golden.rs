@@ -115,10 +115,10 @@ fn requires_globals_but_accepts_null_and_arrays() {
     for (globals, expected) in [
         (json!(null), false),
         (json!([]), false),
-        (json!([{}]), true),
+        (json!([{"name": "g", "type": 0}]), true),
     ] {
         wire["globals"] = globals;
-        assert_eq!(parse(&wire).unwrap().has_globals, expected);
+        assert_eq!(!parse(&wire).unwrap().globals.is_empty(), expected);
     }
 }
 

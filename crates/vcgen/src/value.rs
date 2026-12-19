@@ -198,7 +198,8 @@ impl<'a> Executor<'a> {
                 | Type::Int { .. }
                 | Type::String
                 | Type::Struct { .. }
-                | Type::Array { .. } => {}
+                | Type::Array { .. }
+                | Type::Slice { .. } => {}
                 Type::Pointer { .. } if root => {}
                 _ => return unsupported!("symbolic harness input {ty:?}"),
             }
@@ -288,8 +289,10 @@ impl<'a> Executor<'a> {
                 Ok(Val::Ptr(ptr))
             }
             Type::Slice { elem }
-                if matches!(choice, Choice::Declaration | Choice::Payload)
-                    && ctx.call.is_none() =>
+                if matches!(
+                    choice,
+                    Choice::Declaration | Choice::Payload | Choice::Input { .. }
+                ) && ctx.call.is_none() =>
             {
                 let elem_ty = term_ty(self.program, *elem)?;
                 let arr_ty = Ty::Array {
@@ -759,7 +762,14 @@ impl<'a> Executor<'a> {
                 *tag
             }
             Val::Scalar(t) | Val::Array(t) | Val::Ptr(t) => *t,
-            Val::Slice(_) => return Ok(()),
+            Val::Slice(slice) => {
+                let Type::Slice { elem } = self.program.underlying(ty)? else {
+                    return Ok(());
+                };
+                let empty = self.empty_slice_array(*elem)?;
+                let backing = slice.snapshot(&mut self.terms, &self.storage, empty)?;
+                slice.view(&mut self.terms, backing, empty)
+            }
         };
         if matches!(scope, WitnessScope::Reachable)
             && suffix.is_empty()

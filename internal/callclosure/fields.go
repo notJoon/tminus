@@ -54,7 +54,7 @@ func (u FieldUses) mark(t types.Type, path []int) types.Type {
 // functionInput marks all fields reachable through a symbolic function input,
 // rejecting recursive layouts and unmodeled types. An omitted field could
 // otherwise make two different inputs look equal to the solver.
-func (u FieldUses) functionInput(t types.Type, path map[types.Type]bool) error {
+func (u FieldUses) functionInput(t types.Type, path map[types.Type]bool, allowSlice bool) error {
 	if path[t] {
 		return fmt.Errorf("recursive reachable type %s has no finite input layout", t)
 	}
@@ -62,15 +62,20 @@ func (u FieldUses) functionInput(t types.Type, path map[types.Type]bool) error {
 	defer delete(path, t)
 	switch v := t.Underlying().(type) {
 	case *types.Pointer:
-		return u.functionInput(v.Elem(), path)
+		return u.functionInput(v.Elem(), path, allowSlice)
 	case *types.Struct:
 		for i := range v.NumFields() {
-			if err := u.functionInput(u.mark(t, []int{i}), path); err != nil {
+			if err := u.functionInput(u.mark(t, []int{i}), path, allowSlice); err != nil {
 				return fmt.Errorf("field %s: %w", v.Field(i).Name(), err)
 			}
 		}
 	case *types.Array:
-		return u.functionInput(v.Elem(), path)
+		return u.functionInput(v.Elem(), path, allowSlice)
+	case *types.Slice:
+		if allowSlice && frontend.IsScalar(v.Elem()) {
+			return nil
+		}
+		return fmt.Errorf("cannot snapshot reachable %s", t)
 	case *types.Basic:
 	default:
 		return fmt.Errorf("cannot snapshot reachable %s", t)

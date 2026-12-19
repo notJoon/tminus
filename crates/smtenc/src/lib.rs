@@ -172,6 +172,7 @@ pub enum WitnessSource {
         ty: TypeId,
         len: ProbeId,
         non_nil: ProbeId,
+        guard: Option<ProbeId>,
     },
     /// Execution-trace value active only when `guard` evaluates to `true`.
     Execution { ty: TypeId, guard: ProbeId },

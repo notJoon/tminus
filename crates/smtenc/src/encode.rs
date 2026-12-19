@@ -117,10 +117,12 @@ pub(crate) struct TermEncoder<'a> {
 
 impl<'a> TermEncoder<'a> {
     fn new(vc: &'a VerificationConditions) -> Self {
-        let byte_sequences = vc
-            .terms
-            .iter()
-            .any(|(_, term)| term.op == TermOp::StringConcat);
+        let byte_sequences = vc.terms.iter().any(|(_, term)| {
+            matches!(
+                term.op,
+                TermOp::StringConcat | TermOp::StringIndex | TermOp::StringSlice
+            )
+        });
         Self {
             vc,
             names: NameGen::from_vc(vc),
@@ -355,6 +357,14 @@ impl<'a> TermEncoder<'a> {
             TermOp::BitNot => self.encode_bit_not(term)?,
 
             TermOp::StringConcat => self.app("seq.++", 2, &term.args)?,
+            TermOp::StringIndex => {
+                let [s, i] = self.fixed(&term.args)?;
+                format!("(bv2int (seq.nth {s} {i}))")
+            }
+            TermOp::StringSlice => {
+                let [s, lo, hi] = self.fixed(&term.args)?;
+                format!("(seq.extract {s} {lo} (- {hi} {lo}))")
+            }
             TermOp::StringLen if self.decls.byte_sequences() => {
                 self.app("seq.len", 1, &term.args)?
             }

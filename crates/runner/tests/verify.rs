@@ -2097,3 +2097,248 @@ fn reachable_unmodeled_call_reports_unsupported() {
         "testdata/unsupported/testdata/diagnostics/reachable.go:9:9: unsupported construct reached: Go harness requires a modeled body for (*go/types.Func).Pkg"
     );
 }
+
+#[test]
+fn symbolic_slice_inputs_in_scan_and_harness() {
+    let dir = TempDirGuard::temporary("slice-inputs");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    fs::write(
+        dir.0.join("go.mod"),
+        format!(
+            "module example.org/sliceinputs\n\ngo 1.27.0\n\nrequire github.com/notJoon/tminus v0.0.0\n\nreplace github.com/notJoon/tminus => {}\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("slice.go"),
+        r#"package sliceinputs
+
+func FirstByte(b []byte) byte {
+	return b[0]
+}
+
+func SafeFirst(b []byte) byte {
+	if len(b) == 0 {
+		return 0
+	}
+	return b[0]
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("slice_tminus_test.go"),
+        r#"package sliceinputs
+
+import "github.com/notJoon/tminus/tm"
+
+func VerifySafeFirst(b []byte) {
+	tm.Assume(len(b) > 0 && b[0] == 7)
+	tm.Assert(SafeFirst(b) == 7)
+}
+"#,
+    )
+    .unwrap();
+    let scan_report = dir.0.join("scan.json");
+    let scan = cli(&[
+        "scan",
+        "--timeout",
+        "2",
+        dir.0.to_str().unwrap(),
+        "--json",
+        scan_report.to_str().unwrap(),
+    ]);
+    assert_eq!(scan.status.code(), Some(1));
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(&scan_report).unwrap()).unwrap();
+    let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(row("SafeFirst")["verdict"], "unsat");
+    assert_eq!(row("FirstByte")["verdict"], "sat");
+    let witness = &row("FirstByte")["obligations"][0]["model"]["input b"];
+    assert!(
+        witness == "nil" || witness == "[]",
+        "unexpected slice witness: {witness}"
+    );
+
+    let test = cli(&["test", dir.0.to_str().unwrap()]);
+    assert!(
+        test.status.success(),
+        "{}",
+        String::from_utf8_lossy(&test.stdout)
+    );
+}
+
+#[test]
+fn package_variables_and_global_init() {
+    let dir = TempDirGuard::temporary("pkg-vars");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    fs::write(
+        dir.0.join("go.mod"),
+        format!(
+            "module example.org/pkgvars\n\ngo 1.27.0\n\nrequire github.com/notJoon/tminus v0.0.0\n\nreplace github.com/notJoon/tminus => {}\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("vars.go"),
+        r#"package pkgvars
+
+var table = [4]byte{1: 10, 3: 30}
+var counter = 5
+
+func Lookup(i uint8) byte {
+	return table[i&3]
+}
+
+func Bump(flag bool) int {
+	if flag {
+		counter += 2
+	}
+	return counter
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("vars_tminus_test.go"),
+        r#"package pkgvars
+
+import "github.com/notJoon/tminus/tm"
+
+func VerifyTableAndCounter(flag bool) {
+	tm.Assert(Lookup(0) == 0 && Lookup(1) == 10 && Lookup(3) == 30)
+	got := Bump(flag)
+	if flag {
+		tm.Assert(got == 7)
+	} else {
+		tm.Assert(got == 5)
+	}
+}
+"#,
+    )
+    .unwrap();
+    let scan = cli(&["scan", dir.0.to_str().unwrap()]);
+    assert!(
+        scan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&scan.stdout)
+    );
+    let test = cli(&["test", dir.0.to_str().unwrap()]);
+    assert!(
+        test.status.success(),
+        "{}",
+        String::from_utf8_lossy(&test.stdout)
+    );
+}
+
+#[test]
+fn string_indexing_slicing_and_utf8_range() {
+    let dir = TempDirGuard::temporary("string-ops");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    fs::write(
+        dir.0.join("go.mod"),
+        format!(
+            "module example.org/stringops\n\ngo 1.27.0\n\nrequire github.com/notJoon/tminus v0.0.0\n\nreplace github.com/notJoon/tminus => {}\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("str.go"),
+        r#"package stringops
+
+func FirstByte(s string) byte {
+	return s[0]
+}
+
+func SafePrefix(s string) byte {
+	if len(s) == 0 {
+		return 0
+	}
+	sub := s[0:1]
+	return sub[0]
+}
+
+func CountRunes(s string) int {
+	n := 0
+	for range s {
+		n++
+	}
+	return n
+}
+
+func SumRunes(s string) int32 {
+	var sum int32
+	for _, r := range s {
+		sum += r
+	}
+	return sum
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("str_tminus_test.go"),
+        r#"package stringops
+
+import "github.com/notJoon/tminus/tm"
+
+func VerifyStringIndexAndSlice(s string) {
+	tm.Assume(len(s) >= 2 && s[0] == 'a' && s[1] == 'b')
+	sub := s[1:2]
+	tm.Assert(len(sub) == 1 && sub[0] == 'b' && SafePrefix(s) == 'a')
+}
+
+func VerifyUTF8Range() {
+	tm.LoopFuel(8)
+	// "aé€😀" = 1 + 2 + 3 + 4 = 10 bytes, 4 runes
+	s := "a\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80"
+	tm.Assert(CountRunes(s) == 4)
+	tm.Assert(SumRunes(s) == 'a'+0xe9+0x20ac+0x1f600)
+	// Invalid UTF-8 byte produces U+FFFD and advances by 1
+	bad := "\xffa"
+	tm.Assert(CountRunes(bad) == 2)
+	tm.Assert(SumRunes(bad) == 0xfffd+'a')
+}
+"#,
+    )
+    .unwrap();
+
+    let scan_report = dir.0.join("scan.json");
+    let scan = cli(&[
+        "scan",
+        "--timeout",
+        "2",
+        dir.0.to_str().unwrap(),
+        "--json",
+        scan_report.to_str().unwrap(),
+    ]);
+    assert_eq!(scan.status.code(), Some(1));
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(&scan_report).unwrap()).unwrap();
+    let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(row("SafePrefix")["verdict"], "unsat");
+    assert_eq!(row("FirstByte")["verdict"], "sat");
+    assert_eq!(
+        row("FirstByte")["obligations"][0]["model"]["input s"],
+        "\"\""
+    );
+
+    let test = cli(&["test", dir.0.to_str().unwrap()]);
+    assert!(
+        test.status.success(),
+        "{}",
+        String::from_utf8_lossy(&test.stdout)
+    );
+}

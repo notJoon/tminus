@@ -159,7 +159,7 @@ func discoverFiles(dir string) ([]string, error) {
 }
 
 func load(cfg loadConfig) (*Package, error) {
-	names, root, err := resolveLoadInputs(cfg)
+	names, root, goRoot, err := resolveLoadInputs(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -170,10 +170,6 @@ func load(cfg loadConfig) (*Package, error) {
 		return nil, err
 	}
 
-	var goRoot string
-	if cfg.stdlib {
-		goRoot = root
-	}
 	exports, err := importExports(cfg.dir, parsed, goRoot, cfg.harness)
 	if err != nil {
 		return nil, err
@@ -218,32 +214,81 @@ func load(cfg loadConfig) (*Package, error) {
 	}, nil
 }
 
-func resolveLoadInputs(cfg loadConfig) (names []string, root string, err error) {
+func resolveLoadInputs(cfg loadConfig) (names []string, root, goRoot string, err error) {
 	names = cfg.files
 	if len(names) == 0 {
 		names, err = discoverFiles(cfg.dir)
 		if err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
 	}
 	if len(names) == 0 {
-		return nil, "", fmt.Errorf("no package source files in %s", cfg.dir)
+		return nil, "", "", fmt.Errorf("no package source files in %s", cfg.dir)
 	}
 	root = cfg.root
+	if cfg.stdlib {
+		goRoot = root
+	} else if gr := stdlibRoot(cfg.dir); gr != "" {
+		goRoot = gr
+		if root == "" {
+			root = gr
+		}
+	}
 	if root == "" {
 		root, err = moduleRoot(cfg.dir)
 		if err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
 	}
-	return names, root, nil
+	return names, root, goRoot, nil
+}
+
+func stdlibRoot(dir string) string {
+	modRoot, err := moduleRoot(dir)
+	if err != nil {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(modRoot, "go.mod"))
+	if err != nil {
+		return ""
+	}
+	var modPath string
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(line, "module "); ok {
+			modPath = strings.TrimSpace(rest)
+			break
+		}
+	}
+	var candidate string
+	switch {
+	case modPath == "std" && filepath.Base(modRoot) == "src":
+		candidate = filepath.Dir(modRoot)
+	case modPath == "cmd" && filepath.Base(modRoot) == "cmd" && filepath.Base(filepath.Dir(modRoot)) == "src":
+		candidate = filepath.Dir(filepath.Dir(modRoot))
+	default:
+		return ""
+	}
+	if _, err := os.Stat(filepath.Join(candidate, "bin", "go")); err == nil {
+		return candidate
+	}
+	if _, err := os.Stat(filepath.Join(candidate, "bin", "go.exe")); err == nil {
+		return candidate
+	}
+	return ""
 }
 
 func gcImporter(fset *token.FileSet, exports map[string]exportInfo) types.Importer {
 	return importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
-		entry := exports[path]
+		entry, ok := exports[path]
+		if !ok {
+			return nil, fmt.Errorf("no export data for %s", path)
+		}
 		if entry.Error != nil {
 			return nil, errors.New(entry.Error.Err)
+		}
+		if entry.Export == "" {
+			return nil, fmt.Errorf("no export data for %s", path)
 		}
 		return os.Open(entry.Export)
 	})
@@ -400,7 +445,7 @@ func importExports(dir string, files []*ast.File, goRoot string, harness bool) (
 	// Keep go list's PWD consistent with the module path even through symlinks.
 	cmd.Env = append(cmd.Environ(), offlineGoEnv...)
 	if goRoot != "" {
-		cmd.Env = append(cmd.Env, "GOROOT="+goRoot)
+		cmd.Env = append(cmd.Env, "GOROOT="+goRoot, "GOWORK=off")
 	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

@@ -51,11 +51,8 @@ pub fn generate(
 }
 
 fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationConditions, VcError> {
-    if program.has_globals || !program.init_funcs.is_empty() {
-        return unsupported!("globals and init functions");
-    }
-    if !program.func(program.global_init)?.body.is_empty() {
-        return unsupported!("non-empty global_init");
+    if !program.init_funcs.is_empty() {
+        return unsupported!("init functions");
     }
 
     let opaque = spec
@@ -73,6 +70,7 @@ fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationCondi
         program,
         spec,
         storage: Storage::default(),
+        global_objects: Vec::with_capacity(program.globals.len()),
         terms: Terms::new(),
         ifaces: InterfaceStore::default(),
         reports: ReportSink::default(),
@@ -83,6 +81,15 @@ fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationCondi
         opaque,
         explicit_panic: FALSE,
     };
+
+    for g in &program.globals {
+        let zero = exec.zero_val(g.ty)?;
+        let obj = exec.storage.alloc(g.ty, zero);
+        exec.global_objects.push(obj);
+    }
+    if !program.func(program.global_init)?.body.is_empty() {
+        exec.run_func(program.global_init, Vec::new(), TRUE, None)?;
+    }
 
     let harness = exec.run_func(spec.harness, Vec::new(), TRUE, None)?;
     if !harness.results.is_empty() {
@@ -117,6 +124,7 @@ pub(crate) struct Executor<'a> {
     pub program: &'a Program,
     pub spec: &'a Spec,
     pub storage: Storage,
+    pub global_objects: Vec<usize>,
     pub terms: Terms,
     pub ifaces: InterfaceStore<'a>,
     pub reports: ReportSink<'a>,
@@ -641,6 +649,10 @@ impl<'a> Executor<'a> {
                     .ok_or_else(|| IrError::InvalidIr("missing local address".into()))?,
                 TRUE,
             )]),
+            Place::Global { global } => Ok(vec![(
+                *at(&self.global_objects, global.0, "GlobalId")?,
+                TRUE,
+            )]),
             Place::Deref { ptr } => {
                 let (id, ty) = self.pointer(frame, ptr)?;
                 self.object_candidates(id, ty)
@@ -695,6 +707,10 @@ impl<'a> Executor<'a> {
                 Some(&i) => Ok(self.storage.value(i)?.clone()),
                 None => Ok(at(&frame.locals, local.0, "LocalId")?.clone()),
             },
+            Place::Global { global } => {
+                let i = *at(&self.global_objects, global.0, "GlobalId")?;
+                Ok(self.storage.value(i)?.clone())
+            }
             Place::Deref { ptr } => {
                 let (id, ty) = self.pointer(frame, ptr)?;
                 self.deref(id, ty)
@@ -721,7 +737,6 @@ impl<'a> Executor<'a> {
                 let idx = self.eval_scalar(frame, index)?;
                 Ok(Val::Scalar(self.terms.select(arr, idx)?))
             }
-            other => unsupported!("load source {other:?}"),
         }
     }
 
@@ -731,6 +746,10 @@ impl<'a> Executor<'a> {
                 Some(&i) => *self.storage.value_mut(i)? = val,
                 None => *at_mut(&mut frame.locals, local.0, "LocalId")? = val,
             },
+            Place::Global { global } => {
+                let i = *at(&self.global_objects, global.0, "GlobalId")?;
+                *self.storage.value_mut(i)? = val;
+            }
             Place::Deref { ptr } => {
                 let (id, ty) = self.pointer(frame, ptr)?;
                 for (i, selected) in self.object_candidates(id, ty)? {
@@ -764,7 +783,6 @@ impl<'a> Executor<'a> {
                 let updated = self.terms.store(arr, idx, value)?;
                 self.write_place(frame, base, Val::Array(updated))?;
             }
-            other => return unsupported!("assignment target {other:?}"),
         }
         Ok(())
     }

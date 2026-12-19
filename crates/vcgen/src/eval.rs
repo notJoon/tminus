@@ -46,6 +46,14 @@ impl Executor<'_> {
                 Ok(Val::Scalar(value))
             }
             Op::Slice => self.eval_slice(frame, args, ty, active),
+            Op::StrIndex => {
+                let [base, idx] = args else {
+                    return invalid_ir!("str_index expects two arguments");
+                };
+                let s = self.eval_scalar(frame, base)?;
+                let i = self.eval_scalar(frame, idx)?;
+                Ok(Val::Scalar(self.terms.string_index(s, i)))
+            }
             Op::Len | Op::Cap => {
                 let [arg] = args else {
                     return invalid_ir!("{op:?} expects one argument");
@@ -94,7 +102,13 @@ impl Executor<'_> {
         }
         let lo = self.slice_bound(frame, lo)?;
         let hi = self.slice_bound(frame, hi)?;
-        let parent = match self.eval_operand(frame, base)? {
+        let base_val = self.eval_operand(frame, base)?;
+        if let Val::Scalar(s) = base_val
+            && matches!(self.program.underlying(ty)?, Type::String)
+        {
+            return Ok(Val::Scalar(self.terms.string_slice(s, lo, hi)));
+        }
+        let parent = match base_val {
             Val::Slice(parent) => parent,
             _ => {
                 let (id, ty) = self.pointer(frame, base)?;

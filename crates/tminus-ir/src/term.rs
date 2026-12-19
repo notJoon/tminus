@@ -128,6 +128,8 @@ pub enum TermOp {
     StringLiteral(String),
     StringLen,
     StringConcat,
+    StringIndex,
+    StringSlice,
     /// Free symbol from `Choose` or a spec declaration.
     Var(String),
     Not,

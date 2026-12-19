@@ -326,14 +326,21 @@ fn render_witness_value(
     probes: &ModelProbes<'_>,
     printer: Option<&mut Printer<'_>>,
 ) -> Result<Option<String>, String> {
-    if let WitnessSource::Execution { guard, .. } = value.source
-        && !probes.boolean(guard)?
-    {
-        return Ok(None);
+    match value.source {
+        WitnessSource::Execution { guard, .. }
+        | WitnessSource::Slice {
+            guard: Some(guard), ..
+        } if !probes.boolean(guard)? => return Ok(None),
+        _ => {}
     }
     let ast = probes.value(value.probe)?;
     let rendered = match (printer, value.source) {
-        (Some(printer), WitnessSource::Slice { ty, len, non_nil }) => {
+        (
+            Some(printer),
+            WitnessSource::Slice {
+                ty, len, non_nil, ..
+            },
+        ) => {
             if probes.boolean(non_nil)? {
                 let len = probes
                     .value(len)?

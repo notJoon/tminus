@@ -3,12 +3,36 @@ package frontend
 import (
 	"go/types"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/notJoon/tminus/internal/spec"
 )
+
+func TestLoadProductionStdlibAndInternalImports(t *testing.T) {
+	out, err := exec.Command("go", "env", "GOROOT").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	goRoot := strings.TrimSpace(string(out))
+	// Even with a stale GOROOT env var, loading a GOROOT package should use its own toolchain and vendor mode.
+	t.Setenv("GOROOT", filepath.Join(t.TempDir(), "stale-goroot"))
+	for _, rel := range []string{"encoding/hex", "strconv", "net/http"} {
+		t.Run(rel, func(t *testing.T) {
+			pkg, err := LoadProduction(filepath.Join(goRoot, "src", rel))
+			if err != nil {
+				t.Fatalf("LoadProduction(%s): %v", rel, err)
+			}
+			got := pkg.Fset.File(pkg.Files[0].Pos()).Name()
+			wantPrefix := "src/" + rel + "/"
+			if !strings.HasPrefix(got, wantPrefix) {
+				t.Fatalf("unexpected source path %q, want prefix %q", got, wantPrefix)
+			}
+		})
+	}
+}
 
 func TestStandardLibraryPackageDir(t *testing.T) {
 	t.Setenv("GNO_DIR", "")

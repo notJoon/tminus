@@ -111,7 +111,10 @@ func (a *Analyzer) effects(e ast.Expr) effects {
 				}
 			}
 		case *ast.Ident:
-			fx.read = fx.read || a.addressed[info.Uses[x]]
+			obj := info.Uses[x]
+			v, isVar := obj.(*types.Var)
+			isGlobal := isVar && v.Pkg() != nil && v.Parent() == v.Pkg().Scope()
+			fx.read = fx.read || a.addressed[obj] || isGlobal
 		case *ast.StarExpr:
 			fx.read = true
 		case *ast.IndexExpr:

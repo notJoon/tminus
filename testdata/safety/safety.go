@@ -34,7 +34,7 @@ func Unnamed([]byte) {}
 
 func Divide(_ []byte, d int) int { return 10 / d }
 
-func Unsupported(s []int) int { return len(s) }
+func Unsupported(s []Cell) int { return len(s) }
 
 // Cell.X and p may refer to the same storage.
 func Overlap(c *Cell, p *int) bool { return c != nil && p == &c.X }

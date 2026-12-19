@@ -138,7 +138,7 @@ func build(pkg *frontend.Package, suite *spec.Suite, root *types.Func, goProofIn
 	if goProofInputs {
 		s.sel.callees = make(map[*types.Func]map[*types.Func]bool)
 		for _, p := range frontend.RecvAndParams(root) {
-			if err := s.sel.fields.functionInput(p.Type(), map[types.Type]bool{}); err != nil {
+			if err := s.sel.fields.functionInput(p.Type(), map[types.Type]bool{}, true); err != nil {
 				return Closure{}, err
 			}
 		}
@@ -294,12 +294,12 @@ func (s *selector) resolveOpaques(c *spec.Case) (map[types.Object]bool, error) {
 			}
 			sig := f.Type().(*types.Signature)
 			for arg := range sig.Params().Variables() {
-				if err := s.sel.fields.functionInput(arg.Type(), map[types.Type]bool{}); err != nil {
+				if err := s.sel.fields.functionInput(arg.Type(), map[types.Type]bool{}, false); err != nil {
 					return nil, fmt.Errorf("%s: %s parameter %s: %w", where, name, arg.Name(), err)
 				}
 			}
 			if r := sig.Recv(); r != nil {
-				if err := s.sel.fields.functionInput(r.Type(), map[types.Type]bool{}); err != nil {
+				if err := s.sel.fields.functionInput(r.Type(), map[types.Type]bool{}, false); err != nil {
 					return nil, fmt.Errorf("%s: %s receiver: %w", where, name, err)
 				}
 			}
