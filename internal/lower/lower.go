@@ -82,7 +82,7 @@ func lowerEntry(pkg *frontend.Package, suite *spec.Suite, root *types.Func, mode
 			return program, nil
 		}
 	}
-	if root != nil && mode != ModeGoProof {
+	if root != nil && mode != ModeGoProof && mode != ModeScan {
 		return nil, err
 	}
 	stateless, retryErr := callclosure.BuildAfterInit(pkg, suite, root, mode == ModeGoProof)
