@@ -414,12 +414,12 @@ func (sb *specBuilder) bindValue(role ir.BindRole, field, name string, ty ir.Typ
 		intTy := sb.l.types.int64Type()
 		if sb.Symbols[name+"_len"] {
 			ln := sb.allocValue(intTy)
-			sb.emit(ir.Eval{Origin: sb.specOrigin(field), Dst: ln, Op: ir.OpLen, Args: []ir.Operand{v}})
+			sb.emit(ir.Eval{Origin: sb.specOrigin(field), Dst: ln, Type: intTy, Op: ir.OpLen, Args: []ir.Operand{v}})
 			sb.binds = append(sb.binds, ir.Bind{Role: role, Name: name + "_len", Val: ir.Value{ID: ln}})
 		}
 		if sb.Symbols[name+"_cap"] {
 			cp := sb.allocValue(intTy)
-			sb.emit(ir.Eval{Origin: sb.specOrigin(field), Dst: cp, Op: ir.OpCap, Args: []ir.Operand{v}})
+			sb.emit(ir.Eval{Origin: sb.specOrigin(field), Dst: cp, Type: intTy, Op: ir.OpCap, Args: []ir.Operand{v}})
 			sb.binds = append(sb.binds, ir.Bind{Role: role, Name: name + "_cap", Val: ir.Value{ID: cp}})
 		}
 		return

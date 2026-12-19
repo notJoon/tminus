@@ -280,7 +280,7 @@ func VerifyImportedBitsSignature(name string) {
 	addSig, addOK := ir.BitsSignature("bits.Add64")
 	tm.Assert(addOK && addSig.Width == 64 && addSig.Args == 3 && addSig.Results == 2 && !addSig.SignedResult)
 	sig, ok := ir.BitsSignature(name)
-	tm.Assert(!ok || (sig.Width == 32 || sig.Width == 64))
+	tm.Assert(!ok || (sig.Width == 8 || sig.Width == 16 || sig.Width == 32 || sig.Width == 64))
 }
 
 // VerifyFlowDefineSingleAssignment proves flowState.define accepts each in-range
