@@ -375,7 +375,7 @@ func (b *irBuilder) coerceGo(origin func() ir.Origin, v ir.Operand, target types
 }
 
 func (fb *funcBuilder) lowerTypeSwitch(s *ast.TypeSwitchStmt) error {
-	if err := fb.lowerStmt(s.Init); err != nil {
+	if err := fb.lowerStmt(s.Init); err != nil || fb.unreachable {
 		return err
 	}
 	var guard ast.Expr
@@ -421,6 +421,9 @@ func (fb *funcBuilder) lowerTypeSwitch(s *ast.TypeSwitchStmt) error {
 	})
 	if err == nil {
 		fb.emit(ir.Label{Origin: fb.at(s), Target: end})
+		if fb.jumpTargets[end] {
+			fb.unreachable = false
+		}
 	}
 	return err
 }

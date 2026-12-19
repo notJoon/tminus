@@ -206,3 +206,7 @@ func VerifyInterleavedOriginsUnique(specID, field string, start ir.StmtID, line 
 	tm.Assert(a.Stmt == start && b.Stmt == start+1 && c.Stmt == start+2)
 	tm.Assert(a.Spec == nil && c.Spec == nil && b.Spec != nil && b.Spec.Field == field)
 }
+
+func VerifyNilSyncMutexOp() {
+	tm.Assert(!isSyncMutexOp(nil))
+}

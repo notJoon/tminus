@@ -237,6 +237,7 @@ impl TermEncoder<'_> {
             values.push(self.execution_witness(probes, i, &index.model_names[i])?);
         }
         Ok(Witness {
+            unsupported: self.vc.obligations[id.index()].kind.is_unsupported(),
             obligation: id,
             holds: probes.add(expr, "Bool"),
             values,

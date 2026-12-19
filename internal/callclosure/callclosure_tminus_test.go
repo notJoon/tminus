@@ -45,3 +45,7 @@ func VerifyAssignOpConcrete() {
 	tm.Assert(AssignOp(token.SHR_ASSIGN) == ir.OpShr)
 	tm.Assert(AssignOp(token.AND_NOT_ASSIGN) == ir.OpAndNot)
 }
+
+func VerifyNilErrorConstructor() {
+	tm.Assert(!ErrorConstructor(nil))
+}

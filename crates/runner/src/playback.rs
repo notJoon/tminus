@@ -37,9 +37,13 @@ impl Replay {
     pub fn skip_reason(kind: ObligationKind) -> Option<&'static str> {
         match kind {
             ObligationKind::LoopExhaustion => Some("verification loop bound exceeded"),
-            ObligationKind::Trap(kind) if !kind.panics() => {
-                Some("bits_carry violates a math/bits precondition; Go does not panic")
-            }
+            ObligationKind::Trap(trap) if !trap.panics() => Some(match trap {
+                TrapKind::BitsCarry => {
+                    "bits_carry violates a math/bits precondition; Go does not panic"
+                }
+                TrapKind::Unsupported => "unsupported construct; nothing to replay",
+                _ => "Go does not panic; nothing to replay",
+            }),
             _ => None,
         }
     }
@@ -332,5 +336,24 @@ mod tests {
             replay.classify(false, &log("/tmp/other.go:7")).status,
             "spurious"
         );
+    }
+
+    #[test]
+    fn non_panicking_traps_explain_skipped_playback() {
+        for (kind, reason) in [
+            (
+                TrapKind::Unsupported,
+                "unsupported construct; nothing to replay",
+            ),
+            (
+                TrapKind::BitsCarry,
+                "bits_carry violates a math/bits precondition; Go does not panic",
+            ),
+        ] {
+            assert_eq!(
+                Replay::skip_reason(ObligationKind::Trap(kind)),
+                Some(reason)
+            );
+        }
     }
 }

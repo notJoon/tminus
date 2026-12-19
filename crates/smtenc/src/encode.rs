@@ -20,7 +20,7 @@ pub(crate) use invalid_vc;
 /// Encodes `vc` into an SMT-LIB2 [`SmtQuery`] under logic `ALL`.
 ///
 /// This is a pure function with no I/O or global state. When `config.check_safety` is `false`,
-/// trap obligations are excluded from [`SmtQuery::witnesses`] and [`SmtQuery::goal`].
+/// ordinary safety trap obligations are excluded from [`SmtQuery::witnesses`] and [`SmtQuery::goal`].
 ///
 /// # Errors
 ///
@@ -183,7 +183,11 @@ impl<'a> TermEncoder<'a> {
             .obligations
             .iter()
             .enumerate()
-            .filter(|(_, ob)| config.check_safety || !matches!(ob.kind, ObligationKind::Trap(_)))
+            .filter(|(_, ob)| {
+                config.check_safety
+                    || !matches!(ob.kind, ObligationKind::Trap(_))
+                    || ob.kind.is_unsupported()
+            })
             .map(|(idx, ob)| Ok((ObligationId(idx as u32), self.encode_obligation(ob)?)))
             .collect()
     }

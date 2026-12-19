@@ -226,3 +226,34 @@ fn dead_branch_omits_trap_obligation() {
         tminus_ir::ObligationKind::Postcondition
     );
 }
+
+#[test]
+fn internal_unsupported_trap_stops_execution() {
+    use super::*;
+    let program = check(quotient_json());
+    let spec = &program.specs[0];
+    let mut exec = Executor {
+        program: &program,
+        spec,
+        storage: Storage::default(),
+        terms: Terms::new(),
+        ifaces: InterfaceStore::default(),
+        reports: ReportSink::default(),
+        raws: vec![],
+        assumptions: vec![],
+        obligations: vec![],
+        call_counts: HashMap::new(),
+        opaque: HashMap::new(),
+        explicit_panic: FALSE,
+    };
+    let func = &program.funcs[0];
+    let mut frame = Frame::new(FuncId(0), func, vec![], TRUE, None, &mut exec.storage).unwrap();
+    let Stmt::Load { origin, .. } = &program.funcs[1].body[0] else {
+        panic!("expected load")
+    };
+    exec.trap(&mut frame, origin, TRUE, TrapKind::Unsupported, TRUE);
+    assert_eq!(frame.active(&mut exec.terms), FALSE);
+    assert_eq!(exec.obligations.len(), 1);
+    let ob = &exec.obligations[0];
+    assert_eq!((ob.guard, ob.predicate, &ob.reason), (TRUE, FALSE, &None));
+}

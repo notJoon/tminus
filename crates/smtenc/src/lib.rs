@@ -58,7 +58,7 @@ pub fn predicate_preview(text: &str) -> String {
 /// Configuration controlling how [`encode`] filters obligations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EncoderConfig {
-    /// When `false`, trap obligations are omitted from the encoded query goal and witnesses.
+    /// When `false`, ordinary safety trap obligations are omitted from the encoded query goal and witnesses.
     /// Defaults to `true`.
     pub check_safety: bool,
 }
@@ -141,6 +141,8 @@ impl SmtQuery {
 /// Counterexample witness metadata for a single included obligation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Witness {
+    /// A reachable unsupported site takes precedence over ordinary violations.
+    pub unsupported: bool,
     /// Obligation in the source [`tminus_ir::VerificationConditions`].
     pub obligation: ObligationId,
     /// Boolean probe indicating whether this obligation holds in a model.

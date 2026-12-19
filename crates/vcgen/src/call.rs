@@ -182,14 +182,16 @@ impl<'a> Executor<'a> {
             .iter()
             .map(|arg| self.eval_operand(frame, arg))
             .collect::<Result<Vec<_>, _>>()?;
-        let (results, panicked, exhausted) = self.run_func(
+        let completed = self.run_func(
             callee.func,
             arg_vals,
             active,
             (callee.kind == CalleeKind::Iface).then_some((frame.func, origin)),
         )?;
-        frame.panicked = self.terms.or(frame.panicked, panicked);
-        frame.exhausted = self.terms.or(frame.exhausted, exhausted);
+        frame.panicked = self.terms.or(frame.panicked, completed.panicked);
+        frame.unsupported = self.terms.or(frame.unsupported, completed.unsupported);
+        frame.exhausted = self.terms.or(frame.exhausted, completed.exhausted);
+        let results = completed.results;
         if results.len() != dsts.len() {
             return invalid_ir!(
                 "call returned {} values into {} destinations",

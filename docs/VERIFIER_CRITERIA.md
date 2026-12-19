@@ -16,8 +16,12 @@ something the tool skipped is not.
 
 1. **No silent skips.** A construct the lowerer does not support is an error
    carrying a source position and the construct's name. It is never omitted
-   from the lowered IR. *Check:* a rejection test per construct asserting both
-   the position and the reason appear.
+   from the lowered IR. An unsupported operation in a function body may be preserved
+   as a terminal trap with a source position and reason. If verification proves that evaluation
+   point reachable under the current premises and reported bounds, it reports an error.
+   An `unsat` or `vacuous` verdict requires proving the site unreachable. When
+   reachability is inconclusive, an ordinary counterexample can still establish `sat`.
+   *Check:* a rejection test per construct asserting both the position and the reason appear.
 2. **No silent drops in the spec.** A spec naming something that does not
    resolve — a function, a field path, a contract key, a declaration — is a
    spec error. It never degrades into a weaker query. *Check:* a rejection
@@ -31,7 +35,8 @@ something the tool skipped is not.
    abstracted, asserting the flag and the listed sites.
 4. **Bounds are obligations, not silence.** Exhausting loop fuel, recursion
    depth, or an implementor cap produces either an obligation or a reported
-   assumption. A bound that is reached and not mentioned is a defect. *Check:*
+   assumption. Unsupported-site reachability is checked regardless of the safety-check
+   option. Bounds or abstractions reached first are reported as before. A bound that is reached and not mentioned is a defect. *Check:*
    a spec whose loop needs more fuel than it is given must not come back a
    clean `unsat`.
 5. **`unknown` and `timeout` are not `unsat`.** They are distinct verdicts and

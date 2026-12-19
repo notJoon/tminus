@@ -86,6 +86,32 @@ func (fb *funcBuilder) harnessStatement(stmt ast.Stmt) (intrinsicKind, ast.Expr,
 	return kind, call.Args[0], nil
 }
 
+// The prefix through the last Assume includes local bindings used by premises.
+func (l *lowerer) premiseDependencies(decl *ast.FuncDecl) map[*types.Func]bool {
+	fb := funcBuilder{irBuilder: irBuilder{l: l}}
+	marked := make(map[*types.Func]bool)
+	end := 0
+	for i, stmt := range decl.Body.List {
+		if kind, _, _ := fb.harnessStatement(stmt); kind == intrinsicAssume {
+			end = i + 1
+		}
+	}
+	for _, stmt := range decl.Body.List[:end] {
+		ast.Inspect(stmt, func(n ast.Node) bool {
+			if e, ok := n.(ast.Expr); ok && l.pkg.Info.Types[e].Value != nil {
+				return false
+			}
+			if call, ok := n.(*ast.CallExpr); ok {
+				if f, _ := fb.callee(call); f != nil && l.sel.HasBody(f.Origin()) {
+					l.sel.MarkDependencies(f.Origin(), marked)
+				}
+			}
+			return true
+		})
+	}
+	return marked
+}
+
 // Passing scalars by value keeps premise calls from mutating caller state.
 // Its body and dependencies must lower without globals or abstract calls.
 func (fb *funcBuilder) premiseCall(call *ast.CallExpr) bool {

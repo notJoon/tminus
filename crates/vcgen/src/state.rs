@@ -66,6 +66,7 @@ pub(crate) struct Frame {
     pub path: TermId,
     pub returned: TermId,
     pub panicked: TermId,
+    pub unsupported: TermId,
     pub exhausted: TermId,
     pub broke: TermId,
     pub continued: TermId,
@@ -96,6 +97,7 @@ impl Frame {
             path,
             returned: FALSE,
             panicked: FALSE,
+            unsupported: FALSE,
             exhausted: FALSE,
             broke: FALSE,
             continued: FALSE,
@@ -108,6 +110,7 @@ impl Frame {
     pub fn active(&self, terms: &mut Terms) -> TermId {
         let mut stopped = terms.or(self.returned, self.panicked);
         stopped = terms.or(stopped, self.exhausted);
+        stopped = terms.or(stopped, self.unsupported);
         stopped = terms.or(stopped, self.broke);
         stopped = terms.or(stopped, self.continued);
         for &jump in self.jumped.iter().flatten() {
@@ -191,6 +194,7 @@ impl Frame {
             }
         }
         self.panicked = terms.ite(c, yes.panicked, self.panicked);
+        self.unsupported = terms.ite(c, yes.unsupported, self.unsupported);
         self.exhausted = terms.ite(c, yes.exhausted, self.exhausted);
         self.returned = terms.ite(c, yes.returned, self.returned);
         self.broke = terms.ite(c, yes.broke, self.broke);

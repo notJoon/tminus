@@ -49,6 +49,7 @@ const (
 	TrapNegativeShift TrapKind = "negative_shift"
 	TrapTypeAssert    TrapKind = "type_assert"
 	TrapMakeBounds    TrapKind = "make_bounds"
+	TrapUnsupported   TrapKind = "unsupported"
 	TrapPanic         TrapKind = "no_panic"
 )
 
@@ -56,7 +57,7 @@ func (k TrapKind) Valid() bool {
 	switch k {
 	case TrapBounds, TrapSliceBounds, TrapNilDeref, TrapNilMapWrite,
 		TrapDivZero, TrapDiv64Overflow, TrapBitsCarry, TrapNegativeShift,
-		TrapTypeAssert, TrapMakeBounds, TrapPanic:
+		TrapTypeAssert, TrapMakeBounds, TrapPanic, TrapUnsupported:
 		return true
 	}
 	return false

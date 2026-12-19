@@ -1,8 +1,10 @@
 package lower
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 
 	"github.com/notJoon/tminus/internal/callclosure"
@@ -112,14 +114,24 @@ func (fb *funcBuilder) call(c *ast.CallExpr) ([]ir.Operand, error) {
 	if intrinsic(f) != intrinsicNone || fb.l.isGoProofRoot(f) {
 		return nil, fmt.Errorf("%s: %s can only be used as a harness entry point or top-level verification statement", fb.l.pos(c), f.FullName())
 	}
-	callee, err := fb.callTarget(c, f, sel, false)
+	callee, targetErr := fb.callTarget(c, f, sel, false)
+	var unsupported *unsupportedError
+	if targetErr != nil && (!errors.As(targetErr, &unsupported) || !fb.allowUnsupported) {
+		return nil, targetErr
+	}
+	sig := f.Type().(*types.Signature)
+	args, err := fb.callArguments(c, sel, sig, unsupported == nil)
 	if err != nil {
 		return nil, err
 	}
-	sig := f.Type().(*types.Signature)
-	args, err := fb.callArguments(c, sel, sig)
-	if err != nil {
-		return nil, err
+	if unsupported != nil {
+		if callee.Kind == ir.CalleeIface {
+			fb.nilTrap(c, args[0])
+		}
+		origin := fb.at(c)
+		fb.unreachable = true
+		fb.emit(ir.Trap{Origin: origin, Kind: ir.TrapUnsupported, Cond: ir.Const{Type: fb.l.types.boolType(), Bool: true}, Reason: unsupported.reason})
+		return nil, unsupported
 	}
 	return fb.emitCall(c, callee, args, sig.Results())
 }
@@ -236,6 +248,13 @@ func (fb *funcBuilder) lowerBuiltin(c *ast.CallExpr, builtin string) ([]ir.Opera
 	}
 }
 
+type unsupportedError struct {
+	pos    token.Position
+	reason string
+}
+
+func (e *unsupportedError) Error() string { return fmt.Sprintf("%s: %s", e.pos, e.reason) }
+
 func (fb *funcBuilder) callTarget(c *ast.CallExpr, f *types.Func, sel *ast.SelectorExpr, deferred bool) (ir.Callee, error) {
 	info := fb.l.pkg.Info
 	selection := info.Selections[sel]
@@ -277,14 +296,14 @@ func (fb *funcBuilder) callTarget(c *ast.CallExpr, f *types.Func, sel *ast.Selec
 
 	if callee.Kind == ir.CalleeIface || callee.Kind == ir.CalleeExtern {
 		if (fb.l.mode == ModeGoProof || fb.l.mode == ModeGoProofCallee) && callee.Func == 0 {
-			return ir.Callee{}, fmt.Errorf("%s: Go harness requires a modeled body for %s", fb.l.pos(c), f.FullName())
+			return callee, &unsupportedError{pos: fb.l.pos(c), reason: "Go harness requires a modeled body for " + f.FullName()}
 		}
 		callee.Contract = fb.l.sel.ContractID(f.Origin())
 	}
 	return callee, nil
 }
 
-func (fb *funcBuilder) callArguments(c *ast.CallExpr, recvSel *ast.SelectorExpr, sig *types.Signature) ([]ir.Operand, error) {
+func (fb *funcBuilder) callArguments(c *ast.CallExpr, recvSel *ast.SelectorExpr, sig *types.Signature, coerce bool) ([]ir.Operand, error) {
 	args := []ir.Operand{}
 	if fb.l.pkg.Info.Selections[recvSel] != nil {
 		v, err := fb.evalReceiver(c, recvSel, sig.Recv().Type())
@@ -296,6 +315,9 @@ func (fb *funcBuilder) callArguments(c *ast.CallExpr, recvSel *ast.SelectorExpr,
 	vs, err := fb.exprList(c.Args)
 	if err != nil {
 		return nil, err
+	}
+	if !coerce {
+		return append(args, vs...), nil
 	}
 	last := sig.Params().Len() - 1
 	for i, v := range vs {
@@ -348,7 +370,7 @@ func (fb *funcBuilder) prepareDeferredCall(s *ast.DeferStmt) (func() error, erro
 		return nil, err
 	}
 	sig := f.Type().(*types.Signature)
-	args, err := fb.callArguments(c, sel, sig)
+	args, err := fb.callArguments(c, sel, sig, true)
 	if err != nil {
 		return nil, err
 	}

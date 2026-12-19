@@ -368,3 +368,37 @@ func TestCheckNestedFieldWithInvalidType(t *testing.T) {
 		t.Fatal("Validate accepted nested field with invalid TypeID")
 	}
 }
+
+func TestUnsupportedTrap(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*ir.Trap)
+	}{
+		{"valid", func(*ir.Trap) {}},
+		{"false", func(s *ir.Trap) { s.Cond = ir.Const{Type: 1} }},
+		{"int", func(s *ir.Trap) { s.Cond = ir.Const{Type: 1, Bool: true, Int: big.NewInt(0)} }},
+		{"string", func(s *ir.Trap) { s.Cond = ir.Const{Type: 1, Bool: true, StringHex: "00"} }},
+		{"file", func(s *ir.Trap) { s.Span.File = 1 }},
+		{"value", func(s *ir.Trap) { s.Cond = ir.Value{ID: 1} }},
+		{"reason", func(s *ir.Trap) { s.Reason = "" }},
+		{"span", func(s *ir.Trap) { s.Span = nil }},
+		{"col", func(s *ir.Trap) { s.Span.Col = 0 }},
+		{"ordinary", func(s *ir.Trap) { s.Kind = ir.TrapPanic }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := validDraft()
+			s := ir.Trap{Origin: ir.Origin{Stmt: 2, Span: &ir.Span{Line: 1, Col: 1}}, Kind: ir.TrapUnsupported, Cond: ir.Const{Type: 1, Bool: true}, Reason: "external call"}
+			tc.mutate(&s)
+			f := &d.Funcs[1]
+			f.Values = f.Values[:2]
+			f.Body = append(f.Body[:2], s)
+			_, err := ircheck.Validate(d)
+			if (tc.name == "int" || tc.name == "string") && (err == nil || !strings.Contains(err.Error(), "unsupported trap requires literal true")) {
+				t.Fatalf("want unsupported trap literal diagnostic, got %v", err)
+			}
+			if (err == nil) != (tc.name == "valid") {
+				t.Fatalf("unexpected validation result: %v", err)
+			}
+		})
+	}
+}
