@@ -230,6 +230,32 @@ func (fb *funcBuilder) lowerBuiltin(c *ast.CallExpr, builtin string) ([]ir.Opera
 		return nil, nil
 	case "make":
 		return fb.lowerMake(c)
+	case "new":
+		ty, err := fb.l.types.lower(info.TypeOf(c))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
+		}
+		elem := fb.l.types.base(ty).(ir.PointerType).Elem
+		dst := fb.allocValue(ty)
+		ptr := ir.Value{ID: dst}
+		if info.Types[c.Args[0]].IsType() {
+			fb.emit(ir.New{Origin: fb.at(c), Dst: dst, Type: elem})
+			return []ir.Operand{ptr}, nil
+		}
+		v, err := fb.evalExpr(c.Args[0])
+		if err != nil {
+			return nil, err
+		}
+		elemGoTy := info.TypeOf(c).Underlying().(*types.Pointer).Elem()
+		v, err = fb.coerceAt(c.Args[0], v, elemGoTy)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", fb.l.pos(c), err)
+		}
+		fb.emit(
+			ir.New{Origin: fb.at(c), Dst: dst, Type: elem},
+			ir.Assign{Origin: fb.at(c), Dst: ir.Deref{Ptr: ptr}, Src: v},
+		)
+		return []ir.Operand{ptr}, nil
 	case "copy":
 		args, err := fb.orderedOperands(c.Args)
 		if err != nil {

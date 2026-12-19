@@ -140,8 +140,8 @@ func VerifyIntTypeEquality(a, b int, x, y bool) {
 
 func VerifyBitsSignature(name string) {
 	sig, ok := BitsSignature(name)
-	tm.Assert(ok == (sig.Width == 32 || sig.Width == 64))
-	tm.Assert((name == "bits.Div32") == (sig.Width == 32))
+	tm.Assert(ok == (sig.Width == 8 || sig.Width == 16 || sig.Width == 32 || sig.Width == 64))
+	tm.Assert((name == "bits.Div32") == (sig.Width == 32 && sig.Args == 3))
 }
 
 // VerifyBitsSignatureShape proves every supported math/bits signature takes one

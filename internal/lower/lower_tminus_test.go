@@ -210,3 +210,29 @@ func VerifyInterleavedOriginsUnique(specID, field string, start ir.StmtID, line 
 func VerifyNilSyncMutexOp() {
 	tm.Assert(!isSyncMutexOp(nil))
 }
+
+func VerifyBitsLenWidths(a uint, b uint8, c uint16, d uint32) {
+	tm.Assert(bits.Len(a)+bits.LeadingZeros(a) == 64)
+	tm.Assert(bits.Len8(b)+bits.LeadingZeros8(b) == 8)
+	tm.Assert(bits.Len16(c)+bits.LeadingZeros16(c) == 16)
+	tm.Assert(bits.Len32(d)+bits.LeadingZeros32(d) == 32)
+}
+
+func VerifyBitsLen8Sat(b uint8) {
+	tm.Expect("sat")
+	tm.Assert(bits.Len8(b) <= 7)
+}
+
+func VerifyBuiltinNew(x int) {
+	p := new(int)
+	q := new(x)
+	tm.Assert(p != nil && *p == 0)
+	tm.Assert(q != nil && *q == x)
+	tm.Assert(p != q)
+}
+
+func VerifyBuiltinNewWrongSat(x int) {
+	tm.Expect("sat")
+	p := new(x)
+	tm.Assert(*p == 0)
+}

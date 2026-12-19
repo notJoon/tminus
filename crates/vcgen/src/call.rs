@@ -383,7 +383,7 @@ impl<'a> Executor<'a> {
         Ok(())
     }
 
-    /// Encodes `math/bits` 32/64-bit intrinsics and their safety checks over `MathInt`.
+    /// Encodes `math/bits` intrinsics and their safety checks over `MathInt`.
     fn bits(
         &mut self,
         name: &str,
@@ -392,7 +392,12 @@ impl<'a> Executor<'a> {
         origin: &StmtOrigin,
         active: TermId,
     ) -> Result<Vec<TermId>, VcError> {
-        let width = if name == "bits.Div32" { 32 } else { 64 };
+        let width: u16 = match name {
+            "bits.Len8" | "bits.LeadingZeros8" => 8,
+            "bits.Len16" | "bits.LeadingZeros16" => 16,
+            "bits.Div32" | "bits.Len32" | "bits.LeadingZeros32" => 32,
+            _ => 64,
+        };
         let word = Ty::Int {
             bits: width,
             signed: false,
@@ -452,17 +457,29 @@ impl<'a> Executor<'a> {
                     self.terms.intern(TermOp::Rem, word, [num, d]),
                 ])
             }
-            ("bits.Len64" | "bits.LeadingZeros64", &[x]) => {
-                let width = self.terms.int_lit(64.into(), GO_INT);
-                let mut len = width;
-                for k in (0..64).rev() {
+            (
+                "bits.Len"
+                | "bits.Len8"
+                | "bits.Len16"
+                | "bits.Len32"
+                | "bits.Len64"
+                | "bits.LeadingZeros"
+                | "bits.LeadingZeros8"
+                | "bits.LeadingZeros16"
+                | "bits.LeadingZeros32"
+                | "bits.LeadingZeros64",
+                &[x],
+            ) => {
+                let width_lit = self.terms.int_lit(BigInt::from(width), GO_INT);
+                let mut len = width_lit;
+                for k in (0..width).rev() {
                     let threshold = self.terms.math_int(BigInt::from(1u8) << k);
                     let below = self.terms.lt(x, threshold);
-                    let val = self.terms.int_lit(k.into(), GO_INT);
+                    let val = self.terms.int_lit(BigInt::from(k), GO_INT);
                     len = self.terms.ite(below, val, len);
                 }
-                if name == "bits.LeadingZeros64" {
-                    len = self.terms.intern(TermOp::Sub, GO_INT, [width, len]);
+                if name.starts_with("bits.LeadingZeros") {
+                    len = self.terms.intern(TermOp::Sub, GO_INT, [width_lit, len]);
                 }
                 Ok(vec![len])
             }

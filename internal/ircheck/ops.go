@@ -213,7 +213,10 @@ func (fc *funcChecker) checkIntrinsic(s ir.Call) error {
 		return fmt.Errorf("invalid intrinsic signature for %q", s.Callee.Name)
 	}
 	word := ir.IntType{Bits: sig.Width}
-	result := ir.IntType{Bits: sig.Width, Signed: sig.SignedResult}
+	result := word
+	if sig.SignedResult {
+		result = ir.IntType{Bits: 64, Signed: true}
+	}
 	return fc.checkCallOperands(s, func(_ int, ty ir.TypeID) error {
 		if fc.prog.Types[ty] != word {
 			return fmt.Errorf("%s argument type mismatch", s.Callee.Name)
