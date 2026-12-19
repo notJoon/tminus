@@ -3,12 +3,77 @@ package frontend
 import (
 	"go/types"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/notJoon/tminus/internal/spec"
 )
+
+func TestLoadProductionStdlibAndInternalImports(t *testing.T) {
+	out, err := exec.Command("go", "env", "GOROOT").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	goRoot := strings.TrimSpace(string(out))
+	link := filepath.Join(t.TempDir(), "hex")
+	if err := os.Symlink(filepath.Join(goRoot, "src", "encoding", "hex"), link); err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := LoadProduction(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path := pkg.Fset.File(pkg.Files[0].Pos()).Name(); !strings.HasPrefix(path, "src/encoding/hex/") {
+		t.Fatalf("symlinked package source path %q", path)
+	}
+	for _, rel := range []string{"encoding/hex", "strconv", "net/http"} {
+		t.Run(rel, func(t *testing.T) {
+			pkg, err := LoadProduction(filepath.Join(goRoot, "src", rel))
+			if err != nil {
+				t.Fatalf("LoadProduction(%s): %v", rel, err)
+			}
+			got := pkg.Fset.File(pkg.Files[0].Pos()).Name()
+			wantPrefix := "src/" + rel + "/"
+			if !strings.HasPrefix(got, wantPrefix) {
+				t.Fatalf("unexpected source path %q, want prefix %q", got, wantPrefix)
+			}
+		})
+	}
+}
+
+func TestStdlibRootDoesNotExecuteRepoBinary(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "executed")
+	fakeBinDir := filepath.Join(dir, "bin")
+	pkgDir := filepath.Join(dir, "src", "fake")
+	if err := os.MkdirAll(fakeBinDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "src", "go.mod"), []byte("module std\n\ngo 1.27\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "fake.go"), []byte("package fake\nfunc F() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\ntouch " + marker + "\nexit 99\n"
+	if err := os.WriteFile(filepath.Join(fakeBinDir, "go"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := stdlibRoot(pkgDir); got != "" {
+		t.Fatalf("stdlibRoot(%s) = %q, want empty for untrusted repo", pkgDir, got)
+	}
+	if _, err := LoadProduction(pkgDir); err != nil {
+		t.Fatalf("LoadProduction(%s): %v", pkgDir, err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("untrusted repo binary %s was executed", filepath.Join(fakeBinDir, "go"))
+	}
+}
 
 func TestStandardLibraryPackageDir(t *testing.T) {
 	t.Setenv("GNO_DIR", "")
@@ -133,5 +198,34 @@ func use(id domain.ID) { consumer.Accept(id) }`,
 	typ := pkg.Pkg.Scope().Lookup("use").Type().(*types.Signature).Params().At(0).Type()
 	if !pkg.Sources[typ.(*types.Named).Obj().Pkg()] || len(pkg.Sources) != 2 {
 		t.Fatalf("expected only sample and domain source bodies, got %v", pkg.Sources)
+	}
+}
+
+func TestProductionInitializerOrderAcrossImports(t *testing.T) {
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"go.mod":  "module example.org/order\n\ngo 1.27.0\n",
+		"a/a.go":  "package a\nvar A=1",
+		"z/z.go":  "package z\nvar Z=2",
+		"root.go": "package root\nimport _ \"example.org/order/z\"\nimport _ \"example.org/order/a\"\nvar Root=0",
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(src), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pkg, err := LoadProduction(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, init := range pkg.Info.InitOrder {
+		order = append(order, init.Lhs[0].Name())
+	}
+	if got := strings.Join(order, ","); got != "A,Z,Root" {
+		t.Fatalf("initializer order %s", got)
 	}
 }

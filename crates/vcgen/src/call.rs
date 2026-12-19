@@ -61,7 +61,9 @@ impl<'a> Executor<'a> {
                 len
             };
             let arr = self.empty_slice_array(*elem)?;
-            let obj_idx = self.storage.alloc(slice_ty_id, Val::Array(arr));
+            let obj_idx = self
+                .storage
+                .alloc_backing(*elem, Val::Array(arr), cap, false);
             let slice = SliceHeader::new(&mut self.terms, vec![(obj_idx, TRUE)], len, cap);
             return self.set_value(frame, *result, Val::Slice(slice));
         }

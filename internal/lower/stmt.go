@@ -366,12 +366,21 @@ func (fb *funcBuilder) commitAssign(s ast.Node, targets []ast.Expr, places []low
 			continue
 		}
 		// Defs holds a Var only for names this := newly declares.
-		var locID ir.LocalID
 		if v, ok := fb.l.pkg.Info.Defs[ident].(*types.Var); ok {
-			locID, err = fb.addLocal(v, fb.l.spanOf(ident))
-		} else {
-			locID, err = fb.lookupLocal(ident)
+			locID, err := fb.addLocal(v, fb.l.spanOf(ident))
+			if err != nil {
+				return err
+			}
+			fb.emit(ir.Assign{Origin: fb.origin(stmtSpan), Dst: ir.Local{Local: locID}, Src: src})
+			continue
 		}
+		if v, ok := fb.l.pkg.Info.Uses[ident].(*types.Var); ok {
+			if gid, ok := fb.l.globalIDs[v]; ok {
+				fb.emit(ir.Assign{Origin: fb.origin(stmtSpan), Dst: ir.Global{Global: gid}, Src: src})
+				continue
+			}
+		}
+		locID, err := fb.lookupLocal(ident)
 		if err != nil {
 			return err
 		}
@@ -467,6 +476,9 @@ func (fb *funcBuilder) lowerRange(s *ast.RangeStmt) error {
 	case *types.Array:
 		return fb.lowerRangeArray(s, t, idxTy, boolTy)
 	case *types.Basic:
+		if t.Info()&types.IsString != 0 {
+			return fb.lowerRangeString(s, idxTy, boolTy)
+		}
 		return fb.lowerRangeInt(s, t, boolTy)
 	default:
 		return fmt.Errorf("%s: unsupported Go statement *ast.RangeStmt over %s", fb.l.pos(s), xType)
@@ -520,6 +532,243 @@ func (fb *funcBuilder) lowerRangeArray(s *ast.RangeStmt, t *types.Array, idxTy, 
 	return fb.lowerRangeLoop(s, idxTy, boolTy, limLocal, func(idx ir.Operand) ir.Operand {
 		return fb.load(s.X, elemTy, ir.Index{Base: arrLocal, Index: idx})
 	})
+}
+
+func (fb *funcBuilder) lowerRangeString(s *ast.RangeStmt, idxTy, boolTy ir.TypeID) error {
+	sv, err := fb.evalExpr(s.X)
+	if err != nil {
+		return err
+	}
+	strTy := fb.operandType(sv)
+	strLocal := fb.tempLocal(strTy)
+	fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: strLocal, Src: sv})
+	limLocal := fb.tempLocal(idxTy)
+	fb.emit(ir.Assign{Origin: fb.at(s.X), Dst: limLocal, Src: fb.emitEval(s.X, ir.OpLen, idxTy, fb.load(s.X, strTy, strLocal))})
+
+	byteTy, err := fb.l.types.lower(types.Typ[types.Byte])
+	if err != nil {
+		return fmt.Errorf("%s: %w", fb.l.pos(s.X), err)
+	}
+	runeTy, err := fb.l.types.lower(types.Typ[types.Rune])
+	if err != nil {
+		return fmt.Errorf("%s: %w", fb.l.pos(s.X), err)
+	}
+
+	idxLocal := fb.tempLocal(idxTy)
+	fb.emit(ir.Assign{Origin: fb.at(s), Dst: idxLocal, Src: ir.Const{Type: idxTy, Int: big.NewInt(0)}})
+	stepLocal := fb.tempLocal(idxTy)
+	readsElem := rangeReadsElement(s)
+
+	var cond ir.Operand
+	head, err := fb.capture(func() error {
+		cur := fb.load(s, idxTy, idxLocal)
+		lim := fb.load(s, idxTy, limLocal)
+		cond = fb.emitEval(s, ir.OpLt, boolTy, cur, lim)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	body, err := fb.capture(func() error {
+		inLoop := fb.inLoop
+		fb.inLoop = true
+		defer func() { fb.inLoop = inLoop }()
+		defer fb.setBreak(breakTo{kind: breakLoop})()
+
+		runeLocal := fb.tempLocal(runeTy)
+		fb.emitUTF8Decode(s, strLocal, strTy, idxLocal, limLocal, runeLocal, stepLocal, idxTy, byteTy, runeTy, boolTy, readsElem)
+
+		if s.Key != nil {
+			idx := fb.load(s.Key, idxTy, idxLocal)
+			lhs := []ast.Expr{s.Key}
+			vals := []ir.Operand{idx}
+			if readsElem {
+				lhs = append(lhs, s.Value)
+				vals = append(vals, fb.load(s.Value, runeTy, runeLocal))
+			}
+			places, err := fb.assignmentPlaces(lhs, nil)
+			if err != nil {
+				return err
+			}
+			if err := fb.commitAssign(s, lhs, places, vals); err != nil {
+				return err
+			}
+		}
+		return fb.lowerStmt(s.Body)
+	})
+	if err != nil {
+		return err
+	}
+
+	post, err := fb.capture(func() error {
+		cur := fb.load(s, idxTy, idxLocal)
+		step := fb.load(s, idxTy, stepLocal)
+		next := fb.emitEval(s, ir.OpAdd, idxTy, cur, step)
+		fb.emit(ir.Assign{Origin: fb.at(s), Dst: idxLocal, Src: next})
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	fb.emit(ir.Loop{Origin: fb.at(s), Head: head, Cond: cond, Body: body, Post: post})
+	return nil
+}
+
+// emitUTF8Decode lowers Go's exact UTF-8 rune decoding at strLocal[idxLocal] for range-over-string.
+func (fb *funcBuilder) emitUTF8Decode(
+	s ast.Node,
+	strLocal ir.Local, strTy ir.TypeID,
+	idxLocal, limLocal, runeLocal, stepLocal ir.Local,
+	idxTy, byteTy, runeTy, boolTy ir.TypeID,
+	needRune bool,
+) {
+	cInt := func(n int64) ir.Operand { return ir.Const{Type: idxTy, Int: big.NewInt(n)} }
+	cByte := func(n int64) ir.Operand { return ir.Const{Type: byteTy, Int: big.NewInt(n)} }
+	cRune := func(n int64) ir.Operand { return ir.Const{Type: runeTy, Int: big.NewInt(n)} }
+	boolAnd := func(a, b ir.Operand) ir.Operand {
+		tmp := fb.tempLocal(boolTy)
+		fb.emitIf(s, a,
+			ir.Block{ir.Assign{Origin: fb.at(s), Dst: tmp, Src: b}},
+			ir.Block{ir.Assign{Origin: fb.at(s), Dst: tmp, Src: ir.Const{Type: boolTy, Bool: false}}},
+		)
+		return fb.load(s, boolTy, tmp)
+	}
+	inRange := func(b ir.Operand, lo, hi int64) ir.Operand {
+		ge := fb.emitEval(s, ir.OpGe, boolTy, b, cByte(lo))
+		le := fb.emitEval(s, ir.OpLe, boolTy, b, cByte(hi))
+		return boolAnd(ge, le)
+	}
+	inCont := func(b ir.Operand) ir.Operand { return inRange(b, 0x80, 0xBF) }
+	byteAt := func(offset int64) ir.Operand {
+		str := fb.load(s, strTy, strLocal)
+		idx := fb.load(s, idxTy, idxLocal)
+		if offset > 0 {
+			idx = fb.emitEval(s, ir.OpAdd, idxTy, idx, cInt(offset))
+		}
+		return fb.emitEval(s, ir.OpStrIndex, byteTy, str, idx)
+	}
+	subByte := func(b ir.Operand, base int64) ir.Operand {
+		r := fb.emitEval(s, ir.OpConvert, runeTy, b)
+		return fb.emitEval(s, ir.OpSub, runeTy, r, cRune(base))
+	}
+
+	fb.emit(ir.Assign{Origin: fb.at(s), Dst: stepLocal, Src: cInt(1)})
+	if needRune {
+		fb.emit(ir.Assign{Origin: fb.at(s), Dst: runeLocal, Src: cRune(0xFFFD)})
+	}
+
+	b0 := byteAt(0)
+	isASCII := fb.emitEval(s, ir.OpLt, boolTy, b0, cByte(0x80))
+	asciiThen, _ := fb.capture(func() error {
+		if needRune {
+			r := fb.emitEval(s, ir.OpConvert, runeTy, b0)
+			fb.emit(ir.Assign{Origin: fb.at(s), Dst: runeLocal, Src: r})
+		}
+		return nil
+	})
+	nonASCIIElse, _ := fb.capture(func() error {
+		cur := fb.load(s, idxTy, idxLocal)
+		lim := fb.load(s, idxTy, limLocal)
+		rem := fb.emitEval(s, ir.OpSub, idxTy, lim, cur)
+
+		// 2-byte: 0xC2..0xDF
+		is2 := boolAnd(inRange(b0, 0xC2, 0xDF), fb.emitEval(s, ir.OpGe, boolTy, rem, cInt(2)))
+		then2, _ := fb.capture(func() error {
+			b1 := byteAt(1)
+			ok1 := inCont(b1)
+			body2, _ := fb.capture(func() error {
+				fb.emit(ir.Assign{Origin: fb.at(s), Dst: stepLocal, Src: cInt(2)})
+				if needRune {
+					p0 := fb.emitEval(s, ir.OpMul, runeTy, subByte(b0, 0xC0), cRune(64))
+					r := fb.emitEval(s, ir.OpAdd, runeTy, p0, subByte(b1, 0x80))
+					fb.emit(ir.Assign{Origin: fb.at(s), Dst: runeLocal, Src: r})
+				}
+				return nil
+			})
+			fb.emitIf(s, ok1, body2, nil)
+			return nil
+		})
+		else2, _ := fb.capture(func() error {
+			// 3-byte: 0xE0..0xEF
+			is3 := boolAnd(inRange(b0, 0xE0, 0xEF), fb.emitEval(s, ir.OpGe, boolTy, rem, cInt(3)))
+			then3, _ := fb.capture(func() error {
+				b1 := byteAt(1)
+				b2 := byteAt(2)
+				// b0 == 0xE0 -> b1 in 0xA0..0xBF; b0 == 0xED -> b1 in 0x80..0x9F; else 0x80..0xBF
+				isE0 := fb.emitEval(s, ir.OpEq, boolTy, b0, cByte(0xE0))
+				isED := fb.emitEval(s, ir.OpEq, boolTy, b0, cByte(0xED))
+				b1Lo := fb.tempLocal(byteTy)
+				b1Hi := fb.tempLocal(byteTy)
+				fb.emit(ir.Assign{Origin: fb.at(s), Dst: b1Lo, Src: cByte(0x80)})
+				fb.emit(ir.Assign{Origin: fb.at(s), Dst: b1Hi, Src: cByte(0xBF)})
+				fb.emitIf(s, isE0, ir.Block{ir.Assign{Origin: fb.at(s), Dst: b1Lo, Src: cByte(0xA0)}}, nil)
+				fb.emitIf(s, isED, ir.Block{ir.Assign{Origin: fb.at(s), Dst: b1Hi, Src: cByte(0x9F)}}, nil)
+				ok1 := boolAnd(
+					fb.emitEval(s, ir.OpGe, boolTy, b1, fb.load(s, byteTy, b1Lo)),
+					fb.emitEval(s, ir.OpLe, boolTy, b1, fb.load(s, byteTy, b1Hi)),
+				)
+				ok12 := boolAnd(ok1, inCont(b2))
+				body3, _ := fb.capture(func() error {
+					fb.emit(ir.Assign{Origin: fb.at(s), Dst: stepLocal, Src: cInt(3)})
+					if needRune {
+						p0 := fb.emitEval(s, ir.OpMul, runeTy, subByte(b0, 0xE0), cRune(4096))
+						p1 := fb.emitEval(s, ir.OpMul, runeTy, subByte(b1, 0x80), cRune(64))
+						r := fb.emitEval(s, ir.OpAdd, runeTy, fb.emitEval(s, ir.OpAdd, runeTy, p0, p1), subByte(b2, 0x80))
+						fb.emit(ir.Assign{Origin: fb.at(s), Dst: runeLocal, Src: r})
+					}
+					return nil
+				})
+				fb.emitIf(s, ok12, body3, nil)
+				return nil
+			})
+			else3, _ := fb.capture(func() error {
+				// 4-byte: 0xF0..0xF4
+				is4 := boolAnd(inRange(b0, 0xF0, 0xF4), fb.emitEval(s, ir.OpGe, boolTy, rem, cInt(4)))
+				then4, _ := fb.capture(func() error {
+					b1 := byteAt(1)
+					b2 := byteAt(2)
+					b3 := byteAt(3)
+					// b0 == 0xF0 -> b1 in 0x90..0xBF; b0 == 0xF4 -> b1 in 0x80..0x8F; else 0x80..0xBF
+					isF0 := fb.emitEval(s, ir.OpEq, boolTy, b0, cByte(0xF0))
+					isF4 := fb.emitEval(s, ir.OpEq, boolTy, b0, cByte(0xF4))
+					b1Lo := fb.tempLocal(byteTy)
+					b1Hi := fb.tempLocal(byteTy)
+					fb.emit(ir.Assign{Origin: fb.at(s), Dst: b1Lo, Src: cByte(0x80)})
+					fb.emit(ir.Assign{Origin: fb.at(s), Dst: b1Hi, Src: cByte(0xBF)})
+					fb.emitIf(s, isF0, ir.Block{ir.Assign{Origin: fb.at(s), Dst: b1Lo, Src: cByte(0x90)}}, nil)
+					fb.emitIf(s, isF4, ir.Block{ir.Assign{Origin: fb.at(s), Dst: b1Hi, Src: cByte(0x8F)}}, nil)
+					ok1 := boolAnd(
+						fb.emitEval(s, ir.OpGe, boolTy, b1, fb.load(s, byteTy, b1Lo)),
+						fb.emitEval(s, ir.OpLe, boolTy, b1, fb.load(s, byteTy, b1Hi)),
+					)
+					ok23 := boolAnd(inCont(b2), inCont(b3))
+					ok123 := boolAnd(ok1, ok23)
+					body4, _ := fb.capture(func() error {
+						fb.emit(ir.Assign{Origin: fb.at(s), Dst: stepLocal, Src: cInt(4)})
+						if needRune {
+							p0 := fb.emitEval(s, ir.OpMul, runeTy, subByte(b0, 0xF0), cRune(262144))
+							p1 := fb.emitEval(s, ir.OpMul, runeTy, subByte(b1, 0x80), cRune(4096))
+							p2 := fb.emitEval(s, ir.OpMul, runeTy, subByte(b2, 0x80), cRune(64))
+							r := fb.emitEval(s, ir.OpAdd, runeTy, fb.emitEval(s, ir.OpAdd, runeTy, fb.emitEval(s, ir.OpAdd, runeTy, p0, p1), p2), subByte(b3, 0x80))
+							fb.emit(ir.Assign{Origin: fb.at(s), Dst: runeLocal, Src: r})
+						}
+						return nil
+					})
+					fb.emitIf(s, ok123, body4, nil)
+					return nil
+				})
+				fb.emitIf(s, is4, then4, nil)
+				return nil
+			})
+			fb.emitIf(s, is3, then3, else3)
+			return nil
+		})
+		fb.emitIf(s, is2, then2, else2)
+		return nil
+	})
+	fb.emitIf(s, isASCII, asciiThen, nonASCIIElse)
 }
 
 func (fb *funcBuilder) lowerRangeInt(s *ast.RangeStmt, t *types.Basic, boolTy ir.TypeID) error {

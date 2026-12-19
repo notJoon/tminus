@@ -63,20 +63,12 @@ func checkNodeOps(pkg *frontend.Package, node ast.Node) error {
 		if n.Tok != token.DEFINE && n.Tok != token.ASSIGN {
 			op, spelling, operands = AssignOp(n.Tok), n.Tok.String(), n.Lhs
 		}
-	case *ast.IndexExpr:
-		if _, ok := ConstStringIndexValue(info, n.X); !ok {
-			spelling, operands = "index", []ast.Expr{n.X}
-		}
-	case *ast.SliceExpr:
-		op, spelling, operands = ir.OpSlice, "slice", []ast.Expr{n.X}
-	case *ast.RangeStmt:
-		spelling, operands = "range", []ast.Expr{n.X}
 	case *ast.CallExpr:
 		spelling, operands = callStringOperands(info, n)
 	}
 	for _, operand := range operands {
 		if frontend.IsString(info.TypeOf(operand)) && op != ir.OpEq && op != ir.OpNe && op != ir.OpAdd {
-			return fmt.Errorf("%s: unsupported string %s: only equality, length and concatenation are modeled", pkg.Fset.PositionFor(node.Pos(), false), spelling)
+			return fmt.Errorf("%s: unsupported string %s: only equality, length, concatenation, indexing, slicing and range are modeled", pkg.Fset.PositionFor(node.Pos(), false), spelling)
 		}
 	}
 	return nil

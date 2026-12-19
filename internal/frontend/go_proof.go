@@ -21,9 +21,17 @@ type packageFiles struct {
 var offlineGoEnv = []string{"GOPROXY=off", "GONOPROXY=none", "GOSUMDB=off", "GOTOOLCHAIN=local"}
 
 func listPackageFiles(dir string) (*packageFiles, error) {
-	cmd := exec.Command("go", "list", "-mod=readonly", "-e", "-json=GoFiles,CgoFiles,TestGoFiles,IgnoredGoFiles,Error", ".")
+	goRoot := stdlibRoot(dir)
+	mod := "-mod=readonly"
+	if goRoot != "" {
+		mod = "-mod=vendor"
+	}
+	cmd := exec.Command("go", "list", mod, "-e", "-json=GoFiles,CgoFiles,TestGoFiles,IgnoredGoFiles,Error", ".")
 	cmd.Dir = dir
 	cmd.Env = append(cmd.Environ(), offlineGoEnv...)
+	if goRoot != "" {
+		cmd.Env = append(cmd.Env, "GOROOT="+goRoot, "GOWORK=off")
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		if exit, ok := err.(*exec.ExitError); ok {
@@ -61,13 +69,13 @@ func isHarnessFile(name string) bool {
 }
 
 // LoadProduction loads only the production Go files selected by the active build.
-// Invokes `go list` to discover active build files and import export data.
+// Same-module dependencies are loaded from source so their initialization is included.
 func LoadProduction(dir string) (*Package, error) {
 	files, err := lowerableFiles(dir)
 	if err != nil {
 		return nil, err
 	}
-	return Load(dir, files.GoFiles)
+	return load(loadConfig{dir: dir, files: files.GoFiles, sourceImports: true})
 }
 
 // LoadCoverage shares one type check between the package-only and Go harness
@@ -77,7 +85,7 @@ func LoadCoverage(dir string) (production, harness *Package, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	harness, err = load(loadConfig{dir: dir, files: files.GoFiles, harness: true})
+	harness, err = load(loadConfig{dir: dir, files: files.GoFiles, sourceImports: true})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -105,7 +113,7 @@ func LoadGoProofs(dir, only string) (*Package, []*types.Func, error) {
 		return nil, nil, fmt.Errorf("no same-package *_tminus_test.go files in %s", dir)
 	}
 
-	pkg, err := load(loadConfig{dir: dir, files: names, harness: true})
+	pkg, err := load(loadConfig{dir: dir, files: names, sourceImports: true})
 	if err != nil {
 		return nil, nil, err
 	}

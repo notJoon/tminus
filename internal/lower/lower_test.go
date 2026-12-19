@@ -231,7 +231,7 @@ func TestCalleeDiagnosticPath(t *testing.T) {
 	const src = `package fixture
 func F() { middle() }
 func middle() { deep() }
-func deep() { s := "x"; _ = s[:] }
+func deep() { s := "x"; _ = s < "y" }
 func other(xs ...int) {}
 func G() { other(1) }
 `
@@ -268,9 +268,6 @@ func TestUnsupportedOperationsHavePosition(t *testing.T) {
 		{"string_convert", `_ = string(x)`, "unsupported string conversion:"},
 		{"string_runtime_min", `s:=""; _ = min(s, "x")`, "unsupported string min:"},
 		{"string_min", `_ = min("a", "b")`, "unsupported string min:"},
-		{"string_index", `s:="x"; return int(s[0])`, "unsupported string index:"},
-		{"string_range", `for range "a" {}`, "unsupported string range:"},
-		{"string_slice", `s:="x"; _ = s[:]`, "unsupported string slice:"},
 		{"backward", "L: if x>0 {goto L}", "backward goto"},
 		{"enter_block", "goto L; if x>0 {L: x++}", "jumps into block"},
 		{"loop_variable_address", "for i:=0;i<3;i++ { p:=&i; x+=*p }", "address of loop variable i"},

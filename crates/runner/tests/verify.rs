@@ -2097,3 +2097,727 @@ fn reachable_unmodeled_call_reports_unsupported() {
         "testdata/unsupported/testdata/diagnostics/reachable.go:9:9: unsupported construct reached: Go harness requires a modeled body for (*go/types.Func).Pkg"
     );
 }
+
+#[test]
+fn symbolic_slice_inputs_in_scan_and_harness() {
+    let dir = TempDirGuard::temporary("slice-inputs");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    fs::write(
+        dir.0.join("go.mod"),
+        format!(
+            "module example.org/sliceinputs\n\ngo 1.27.0\n\nrequire github.com/notJoon/tminus v0.0.0\n\nreplace github.com/notJoon/tminus => {}\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("slice.go"),
+        r#"package sliceinputs
+
+func FirstByte(b []byte) byte {
+	return b[0]
+}
+
+func SafeFirst(b []byte) byte {
+	if len(b) == 0 {
+		return 0
+	}
+	return b[0]
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("slice_tminus_test.go"),
+        r#"package sliceinputs
+
+import "github.com/notJoon/tminus/tm"
+
+func VerifySafeFirst(b []byte) {
+	tm.Assume(len(b) > 0 && b[0] == 7)
+	tm.Assert(SafeFirst(b) == 7)
+}
+"#,
+    )
+    .unwrap();
+    let scan_report = dir.0.join("scan.json");
+    let scan = cli(&[
+        "scan",
+        "--timeout",
+        "2",
+        dir.0.to_str().unwrap(),
+        "--json",
+        scan_report.to_str().unwrap(),
+    ]);
+    assert_eq!(scan.status.code(), Some(1));
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(&scan_report).unwrap()).unwrap();
+    let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(row("SafeFirst")["verdict"], "unsat");
+    assert_eq!(row("FirstByte")["verdict"], "sat");
+    let witness = &row("FirstByte")["obligations"][0]["model"]["input b"];
+    assert!(
+        witness == "nil" || witness == "[]",
+        "unexpected slice witness: {witness}"
+    );
+
+    let test = cli(&["test", dir.0.to_str().unwrap()]);
+    assert!(
+        test.status.success(),
+        "{}",
+        String::from_utf8_lossy(&test.stdout)
+    );
+}
+
+#[test]
+fn package_variables_and_global_init() {
+    let dir = TempDirGuard::temporary("pkg-vars");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    fs::write(
+        dir.0.join("go.mod"),
+        format!(
+            "module example.org/pkgvars\n\ngo 1.27.0\n\nrequire github.com/notJoon/tminus v0.0.0\n\nreplace github.com/notJoon/tminus => {}\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("vars.go"),
+        r#"package pkgvars
+
+var table = [4]byte{1: 10, 3: 30}
+var counter = 5
+
+func Lookup(i uint8) byte {
+	return table[i&3]
+}
+
+func Bump(flag bool) int {
+	if flag {
+		counter += 2
+	}
+	return counter
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("vars_tminus_test.go"),
+        r#"package pkgvars
+
+import "github.com/notJoon/tminus/tm"
+
+func VerifyTableAndCounter(flag bool) {
+	tm.Assert(Lookup(0) == 0 && Lookup(1) == 10 && Lookup(3) == 30)
+	got := Bump(flag)
+	if flag {
+		tm.Assert(got == 7)
+	} else {
+		tm.Assert(got == 5)
+	}
+}
+"#,
+    )
+    .unwrap();
+    let scan_report = dir.0.join("scan.json");
+    let scan = cli(&[
+        "scan",
+        dir.0.to_str().unwrap(),
+        "--json",
+        scan_report.to_str().unwrap(),
+    ]);
+    assert_eq!(scan.status.code(), Some(1));
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(&scan_report).unwrap()).unwrap();
+    let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(row("Lookup")["verdict"], "unsat");
+    assert!(
+        row("Bump")["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("mutable package variable counter is not supported in scan"),
+        "{}",
+        row("Bump")
+    );
+    let test = cli(&["test", dir.0.to_str().unwrap()]);
+    assert!(
+        test.status.success(),
+        "{}",
+        String::from_utf8_lossy(&test.stdout)
+    );
+}
+
+#[test]
+fn string_indexing_slicing_and_utf8_range() {
+    let dir = TempDirGuard::temporary("string-ops");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    fs::write(
+        dir.0.join("go.mod"),
+        format!(
+            "module example.org/stringops\n\ngo 1.27.0\n\nrequire github.com/notJoon/tminus v0.0.0\n\nreplace github.com/notJoon/tminus => {}\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("str.go"),
+        r#"package stringops
+
+func FirstByte(s string) byte {
+	return s[0]
+}
+
+func SafePrefix(s string) byte {
+	if len(s) == 0 {
+		return 0
+	}
+	sub := s[0:1]
+	return sub[0]
+}
+
+func CountRunes(s string) int {
+	n := 0
+	for range s {
+		n++
+	}
+	return n
+}
+
+func SumRunes(s string) int32 {
+	var sum int32
+	for _, r := range s {
+		sum += r
+	}
+	return sum
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("str_tminus_test.go"),
+        r#"package stringops
+
+import "github.com/notJoon/tminus/tm"
+
+func VerifyStringIndexAndSlice(s string) {
+	tm.Assume(len(s) >= 2 && s[0] == 'a' && s[1] == 'b')
+	sub := s[1:2]
+	tm.Assert(len(sub) == 1 && sub[0] == 'b' && SafePrefix(s) == 'a')
+}
+
+func VerifyUTF8Range() {
+	tm.LoopFuel(8)
+	// "aé€😀" = 1 + 2 + 3 + 4 = 10 bytes, 4 runes
+	s := "a\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80"
+	tm.Assert(CountRunes(s) == 4)
+	tm.Assert(SumRunes(s) == 'a'+0xe9+0x20ac+0x1f600)
+	// Invalid UTF-8 byte produces U+FFFD and advances by 1
+	bad := "\xffa"
+	tm.Assert(CountRunes(bad) == 2)
+	tm.Assert(SumRunes(bad) == 0xfffd+'a')
+}
+"#,
+    )
+    .unwrap();
+
+    let scan_report = dir.0.join("scan.json");
+    let scan = cli(&[
+        "scan",
+        "--timeout",
+        "2",
+        dir.0.to_str().unwrap(),
+        "--json",
+        scan_report.to_str().unwrap(),
+    ]);
+    assert_eq!(scan.status.code(), Some(1));
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(&scan_report).unwrap()).unwrap();
+    let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(row("SafePrefix")["verdict"], "unsat");
+    assert_eq!(row("FirstByte")["verdict"], "sat");
+    assert_eq!(
+        row("FirstByte")["obligations"][0]["model"]["input s"],
+        "\"\""
+    );
+
+    let test = cli(&["test", dir.0.to_str().unwrap()]);
+    assert!(
+        test.status.success(),
+        "{}",
+        String::from_utf8_lossy(&test.stdout)
+    );
+}
+
+#[test]
+fn review_soundness_regressions() {
+    let dir = TempDirGuard::temporary("review-regressions");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    fs::write(
+        dir.0.join("go.mod"),
+        format!(
+            "module example.org/regressions\n\ngo 1.27.0\n\nrequire github.com/notJoon/tminus v0.0.0\n\nreplace github.com/notJoon/tminus => {}\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("reg.go"),
+        r#"package regressions
+
+type U uint64
+
+func AliasedSlices(a, b []byte) {
+	if len(a) > 0 && len(b) > 0 {
+		a[0] = 0
+		b[0] = 1
+		if a[0] == 1 {
+			panic("aliased")
+		}
+	}
+}
+
+func DerefSlicePtr(p *[]byte) byte {
+	return (*p)[0]
+}
+
+func NamedUint64Index(s string, i U) byte {
+	return s[i]
+}
+
+var G int
+var flag bool
+
+func PointerAliasesGlobal(p *int) {
+	G = 0
+	if p != nil {
+		*p = 1
+	}
+	if G == 1 {
+		panic("global-alias")
+	}
+}
+
+func MutableFlag() {
+	if flag {
+		panic("second-call")
+	}
+	flag = true
+}
+
+func AddrOfGlobal() int {
+	p := &G
+	*p = 42
+	return G
+}
+
+var idxG int
+var arrG [4]int
+
+func changeIdx() int {
+	idxG = 1
+	return 9
+}
+
+func EvalOrderGlobalIndex() {
+	arrG[idxG] = changeIdx()
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("reg_tminus_test.go"),
+        r#"package regressions
+
+import "github.com/notJoon/tminus/tm"
+
+func VerifyPointerAliasesGlobal(p *int) {
+	tm.Expect("sat")
+	PointerAliasesGlobal(p)
+	tm.Assert(true)
+}
+
+func VerifyAddrOfGlobal() {
+	tm.Assert(AddrOfGlobal() == 42)
+}
+
+func VerifyEvalOrderGlobalIndexRejected() {
+	EvalOrderGlobalIndex()
+	tm.Assert(true)
+}
+
+var destination = []byte{0}
+func dropBytes() byte { destination = nil; return 1 }
+func VerifySliceAssignmentOrder() {
+	destination[0] = dropBytes()
+	tm.Assert(true)
+}
+
+"#,
+    )
+    .unwrap();
+
+    // 1. Scan checks: AliasedSlices, DerefSlicePtr, NamedUint64Index, MutableFlag, PointerAliasesGlobal
+    let scan_report = dir.0.join("scan.json");
+    let scan = cli(&[
+        "scan",
+        "--timeout",
+        "5",
+        dir.0.to_str().unwrap(),
+        "--json",
+        scan_report.to_str().unwrap(),
+    ]);
+    assert_eq!(scan.status.code(), Some(1));
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(&scan_report).unwrap()).unwrap();
+    let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+
+    // P1 #2: AliasedSlices must find the panic
+    assert_eq!(
+        row("AliasedSlices")["verdict"],
+        "sat",
+        "{}",
+        row("AliasedSlices")
+    );
+    // P2 #8: DerefSlicePtr must report nil_deref/bounds, not branch value type error
+    assert_eq!(
+        row("DerefSlicePtr")["verdict"],
+        "sat",
+        "{}",
+        row("DerefSlicePtr")
+    );
+    // P2 #10: NamedUint64Index must lower and find bounds violation
+    assert_eq!(
+        row("NamedUint64Index")["verdict"],
+        "sat",
+        "{}",
+        row("NamedUint64Index")
+    );
+    // P1 #5: MutableFlag must be rejected in scan
+    assert!(
+        row("MutableFlag")["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("mutable package variable flag is not supported in scan"),
+        "{}",
+        row("MutableFlag")
+    );
+    // P1 #4 & #5: PointerAliasesGlobal rejected in scan (exported/mutable G)
+    assert!(
+        row("PointerAliasesGlobal")["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("mutable package variable G is not supported in scan"),
+        "{}",
+        row("PointerAliasesGlobal")
+    );
+
+    // 2. Harness checks: P1 #4 (VerifyPointerAliasesGlobal), P2 #9 (VerifyAddrOfGlobal), P1 #6 (EvalOrderGlobalIndex)
+    let test_p1_4 = cli(&[
+        "test",
+        dir.0.to_str().unwrap(),
+        "--only",
+        "VerifyPointerAliasesGlobal",
+    ]);
+    assert!(
+        test_p1_4.status.success(),
+        "{}",
+        String::from_utf8_lossy(&test_p1_4.stdout)
+    );
+    let test_p2_9 = cli(&[
+        "test",
+        dir.0.to_str().unwrap(),
+        "--only",
+        "VerifyAddrOfGlobal",
+    ]);
+    assert!(
+        test_p2_9.status.success(),
+        "{}",
+        String::from_utf8_lossy(&test_p2_9.stdout)
+    );
+    for name in [
+        "VerifyEvalOrderGlobalIndexRejected",
+        "VerifySliceAssignmentOrder",
+    ] {
+        let out = cli(&["test", dir.0.to_str().unwrap(), "--only", name]);
+        assert_eq!(out.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("unsupported assignment evaluation order"),
+            "{stdout}"
+        );
+    }
+
+    // 3. Separate package for P1 #3 (unused initializer side effect) and P2 #7 (panicking init gates harness)
+    let init_dir = TempDirGuard::temporary("init-side-effects");
+    fs::write(
+        init_dir.0.join("go.mod"),
+        format!(
+            "module example.org/initfx\n\ngo 1.27.0\n\nrequire github.com/notJoon/tminus v0.0.0\n\nreplace github.com/notJoon/tminus => {}\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        init_dir.0.join("initfx.go"),
+        r#"package initfx
+
+var x int
+var unused = setX()
+
+func setX() int {
+	x = 3
+	return 1
+}
+
+func CheckX() {
+	if x == 3 {
+		panic("initialized")
+	}
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        init_dir.0.join("initfx_tminus_test.go"),
+        r#"package initfx
+
+import "github.com/notJoon/tminus/tm"
+
+func VerifySideEffectInit() {
+	tm.Expect("sat")
+	CheckX()
+	tm.Assert(true)
+}
+"#,
+    )
+    .unwrap();
+    let test_p1_3 = cli(&["test", init_dir.0.to_str().unwrap()]);
+    assert!(
+        test_p1_3.status.success(),
+        "{}",
+        String::from_utf8_lossy(&test_p1_3.stdout)
+    );
+
+    let skip_init = init_dir.0.join("skip.spec.json");
+    fs::write(&skip_init, r#"{"package_dir":".","files":["initfx.go"],"specs":[{"id":"Effects","skip_init":true,"steps":[{"call":"CheckX"}],"postconditions":["true"],"expect":"sat"}]}"#).unwrap();
+    let out = cli(&[skip_init.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    let panic_dir = TempDirGuard::temporary("panic-init");
+    fs::write(
+        panic_dir.0.join("go.mod"),
+        format!(
+            "module example.org/panicinit\n\ngo 1.27.0\n\nrequire github.com/notJoon/tminus v0.0.0\n\nreplace github.com/notJoon/tminus => {}\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    fs::write(
+        panic_dir.0.join("panicinit.go"),
+        r#"package panicinit
+
+var _ = failInit()
+
+func failInit() int {
+	panic("init-boom")
+}
+
+func NeverReached(s []byte) byte {
+	return s[0]
+}
+"#,
+    )
+    .unwrap();
+    let panic_report = panic_dir.0.join("scan.json");
+    let panic_scan = cli(&[
+        "scan",
+        panic_dir.0.to_str().unwrap(),
+        "--json",
+        panic_report.to_str().unwrap(),
+    ]);
+    assert_eq!(panic_scan.status.code(), Some(1));
+    let prows: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(&panic_report).unwrap()).unwrap();
+    let obls = prows[0]["obligations"].as_array().unwrap();
+    assert_eq!(obls.len(), 1, "expected only init panic, got: {obls:?}");
+    assert_eq!(obls[0]["kind"], "no_panic");
+
+    fs::write(
+        panic_dir.0.join("panicinit.go"),
+        "package panicinit\nvar divisor int\nvar _ = 1/divisor\nfunc Constant() int {return 0}",
+    )
+    .unwrap();
+    let out = cli(&[
+        "scan",
+        panic_dir.0.to_str().unwrap(),
+        "--json",
+        panic_report.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let rows: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(panic_report).unwrap()).unwrap();
+    assert_eq!(rows[0]["obligations"][0]["kind"], "div_zero", "{}", rows[0]);
+
+    fs::write(panic_dir.0.join("panicinit.go"), "package panicinit\nvar x int\nvar _ = func() int {x=2; return 1}()\nfunc Constant() int {return 0}").unwrap();
+    fs::write(
+        panic_dir.0.join("init_tminus_test.go"),
+        r#"package panicinit
+import "github.com/notJoon/tminus/tm"
+func VerifyStateless() { tm.Assert(Constant()==0) }
+func VerifyStateful() { tm.Assert(x==0) }
+"#,
+    )
+    .unwrap();
+    let report = panic_dir.0.join("entry.json");
+    let out = cli(&[
+        "test",
+        panic_dir.0.to_str().unwrap(),
+        "--json",
+        report.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(row("VerifyStateless")["verdict"], "unsat");
+    assert_eq!(row("VerifyStateless")["conditional"], true);
+    assert!(
+        row("VerifyStateless")["assumptions"][0]["target"]
+            .as_str()
+            .unwrap()
+            .contains("successful package initialization")
+    );
+    assert_eq!(row("VerifyStateful")["error"]["stage"], "lower");
+    let out = cli(&["scan", panic_dir.0.to_str().unwrap(), "--only", "Constant"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("lower:"));
+}
+
+#[test]
+fn symbolic_input_storage_agrees_with_go() {
+    let dir = TempDirGuard::temporary("input-storage");
+    let report = dir.0.join("results.json");
+    let pkg = "internal/semantics/inputstorage";
+    for mode in ["scan", "test"] {
+        let out = cli(&[mode, pkg, "--json", report.to_str().unwrap()]);
+        assert_eq!(
+            out.status.success(),
+            mode == "test",
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let rows: Vec<serde_json::Value> =
+            serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+        let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
+        if mode == "scan" {
+            for name in [
+                "ConsistentWindow",
+                "DistinctBacking",
+                "WordTypes",
+                "StatelessAssignment",
+            ] {
+                assert_eq!(row(name)["verdict"], "unsat", "{}", row(name));
+            }
+            for name in ["CheckExposed", "CheckBytes"] {
+                assert!(
+                    row(name)["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("mutable package variable"),
+                    "{}",
+                    row(name)
+                );
+            }
+        } else {
+            for name in [
+                "VerifyGlobalSlice",
+                "VerifyGlobalArray",
+                "VerifyGlobalPointee",
+            ] {
+                assert_eq!(row(name)["verdict"], "sat", "{}", row(name));
+                assert_eq!(row(name)["conditional"], false);
+            }
+            assert_eq!(row("VerifyGlobalWindowBound")["verdict"], "unsat");
+            assert_eq!(row("VerifySuffixWindow")["verdict"], "unsat");
+            assert_eq!(row("VerifySuffixAlias")["verdict"], "sat");
+        }
+    }
+}
+
+#[test]
+fn scan_checks_same_module_import_initialization() {
+    let dir = TempDirGuard::temporary("dep-init");
+    fs::create_dir(dir.0.join("dep")).unwrap();
+    fs::write(
+        dir.0.join("go.mod"),
+        "module example.org/initorder\n\ngo 1.27\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("dep/dep.go"),
+        "package dep\nvar zero int\nvar _ = 1/zero",
+    )
+    .unwrap();
+    fs::write(
+        dir.0.join("root.go"),
+        "package root\nimport _ \"example.org/initorder/dep\"\nfunc Constant() int {return 1}",
+    )
+    .unwrap();
+    let report = dir.0.join("result.json");
+    let out = cli(&[
+        "scan",
+        dir.0.to_str().unwrap(),
+        "--json",
+        report.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(rows[0]["obligations"][0]["kind"], "div_zero", "{}", rows[0]);
+    // The same code behind an export-data boundary must carry its startup premise.
+    fs::write(
+        dir.0.join("dep/go.mod"),
+        "module example.org/initorder/dep\n\ngo 1.27.0\n",
+    )
+    .unwrap();
+    fs::write(dir.0.join("go.mod"), "module example.org/initorder\n\ngo 1.27.0\nrequire example.org/initorder/dep v0.0.0\nreplace example.org/initorder/dep => ./dep\n").unwrap();
+    let report = dir.0.join("opaque.json");
+    let out = cli(&[
+        "scan",
+        dir.0.to_str().unwrap(),
+        "--json",
+        report.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(rows[0]["conditional"], true);
+    assert!(
+        rows[0]["assumptions"][0]["target"]
+            .as_str()
+            .unwrap()
+            .contains("example.org/initorder/dep.init")
+    );
+}

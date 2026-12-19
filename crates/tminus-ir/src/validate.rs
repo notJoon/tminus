@@ -82,6 +82,11 @@ pub(crate) fn check(program: &Program) -> Result<(), IrError> {
     if program.version != VERSION {
         return Err(IrError::UnsupportedVersion(program.version));
     }
+    for (i, g) in program.globals.iter().enumerate() {
+        if g.ty.index() >= program.types.len() {
+            return invalid_ir!("globals[{i}]: invalid type {}", g.ty.0);
+        }
+    }
     for (i, ty) in program.types.iter().enumerate() {
         match ty {
             Type::Pointer { elem, zero_size } => {

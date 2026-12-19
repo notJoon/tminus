@@ -420,9 +420,9 @@ func (fc *funcChecker) checkStmt(stmt ir.Stmt) error {
 			return err
 		}
 		switch ir.Root(s.Src).(type) {
-		case ir.Local, ir.Deref:
+		case ir.Local, ir.Global, ir.Deref:
 		default:
-			return errors.New("address requires local or struct field")
+			return errors.New("address requires local, global or struct field")
 		}
 		ty, err := fc.placeType(s.Src)
 		if err != nil {

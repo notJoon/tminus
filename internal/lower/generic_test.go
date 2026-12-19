@@ -242,7 +242,7 @@ func Run() int { return B }`
 func TestOperandErrorOrder(t *testing.T) {
 	dir := t.TempDir()
 	const src = `package sample
-func First(p *int) (int, int, int) { return global, *p, read(&global) }
+func First(p *int, ch chan int) (int, int, int) { return <-ch, *p, read(&global) }
 func Second(p *int) (int, int, int) { return 0, *p, read(&global) }
 func read(p *int) int { return *p }
 var global int
@@ -257,7 +257,7 @@ var global int
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ fn, want string }{
-		{"First", "non-local variable global is not supported yet"},
+		{"First", "unsupported Go type chan int"},
 		{"Second", "unsupported evaluation order across calls"},
 	} {
 		fn := pkg.Pkg.Scope().Lookup(tc.fn).(*types.Func)

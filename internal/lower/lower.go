@@ -33,11 +33,7 @@ func Suite(pkg *frontend.Package, suite *spec.Suite) (*ir.Program, error) {
 	if err != nil {
 		return nil, err
 	}
-	sel, err := callclosure.Build(pkg, suite)
-	if err != nil {
-		return nil, err
-	}
-	return lowerSelected(pkg, suite, sel, nil, ModeFunction)
+	return lowerEntry(pkg, suite, nil, ModeFunction)
 }
 
 // FuncMode selects how Func lowers a single function declaration.
@@ -68,11 +64,40 @@ func Func(pkg *frontend.Package, f *types.Func, mode FuncMode) (*ir.Program, err
 	default:
 		return nil, fmt.Errorf("invalid FuncMode %d", mode)
 	}
-	sel, err := callclosure.BuildFunc(pkg, f, mode == ModeGoProof)
-	if err != nil {
+	return lowerEntry(pkg, &spec.Suite{}, f, mode)
+}
+
+func lowerEntry(pkg *frontend.Package, suite *spec.Suite, root *types.Func, mode FuncMode) (*ir.Program, error) {
+	var sel callclosure.Closure
+	var err error
+	if root == nil {
+		sel, err = callclosure.Build(pkg, suite)
+	} else {
+		sel, err = callclosure.BuildFunc(pkg, root, mode == ModeGoProof)
+	}
+	if err == nil {
+		var program *ir.Program
+		program, err = lowerSelected(pkg, suite, sel, root, mode)
+		if err == nil {
+			return program, nil
+		}
+	}
+	if root != nil && mode != ModeGoProof {
 		return nil, err
 	}
-	return lowerSelected(pkg, &spec.Suite{}, sel, f, mode)
+	stateless, retryErr := callclosure.BuildAfterInit(pkg, suite, root, mode == ModeGoProof)
+	if retryErr != nil {
+		return nil, err
+	}
+	program, retryErr := lowerSelected(pkg, suite, stateless, root, mode)
+	if retryErr != nil {
+		return nil, err
+	}
+	// Extern calls already carry an explicit normal-return assumption through IR, reports and playback.
+	program.Funcs[program.GlobalInit].Body = ir.Block{ir.Call{Callee: ir.Callee{
+		Kind: ir.CalleeExtern, Name: "successful package initialization (" + err.Error() + ")",
+	}}}
+	return program, nil
 }
 
 func lowerSelected(pkg *frontend.Package, suite *spec.Suite, sel callclosure.Closure, root *types.Func, mode FuncMode) (*ir.Program, error) {
@@ -89,9 +114,13 @@ func lowerSelected(pkg *frontend.Package, suite *spec.Suite, sel callclosure.Clo
 		types:       newTypeTable(pkg, sel),
 		fileIDs:     make(map[*token.File]ir.FileID, len(pkg.Files)),
 		funcIDs:     make(map[*types.Func]ir.FuncID),
+		globalIDs:   make(map[*types.Var]ir.GlobalID),
 		dispatchIDs: make(map[dispatchKey]ir.FuncID),
 	}
 
+	if mode == ModeScan || mode == ModeGoProof {
+		l.types.distinctBasicIDs = true // input storage aliasing depends on Go element type identity
+	}
 	if err := l.registerFiles(); err != nil {
 		return nil, err
 	}
@@ -138,8 +167,13 @@ func (l *lowerer) registerFiles() error {
 func (l *lowerer) lowerDecls() error {
 	pkg, sel := l.pkg, l.sel
 	for _, obj := range sel.Decls {
-		if f, ok := obj.(*types.Func); ok {
-			l.funcIDs[f] = ir.FuncID(len(l.funcIDs) + 1)
+		switch d := obj.(type) {
+		case *types.Func:
+			l.funcIDs[d] = ir.FuncID(len(l.funcIDs) + 1)
+		case *types.Var:
+			if d.Name() != "_" {
+				l.globalIDs[d] = ir.GlobalID(len(l.globalIDs))
+			}
 		}
 	}
 	for _, obj := range sel.Decls {
@@ -157,9 +191,88 @@ func (l *lowerer) lowerDecls() error {
 				return fmt.Errorf("%s: type %s: %w", l.posOf(d.Pos()), d.Name(), err)
 			}
 		case *types.Var:
-			return fmt.Errorf("%s: package variable %s is not supported yet", l.posOf(d.Pos()), d.Name())
+			if d.Name() == "_" {
+				continue
+			}
+			if ctx := sel.Context(obj); ctx != nil {
+				l.pkg = ctx
+			}
+			if l.mode == ModeScan && isMutableGlobal(l.pkg, d) {
+				pos := l.posOf(d.Pos())
+				l.pkg = pkg
+				return fmt.Errorf("%s: mutable package variable %s is not supported in scan; write a VerifyXxx Go harness", pos, d.Name())
+			}
+			ty, err := l.types.lower(d.Type())
+			if err != nil {
+				l.pkg = pkg
+				return fmt.Errorf("%s: package variable %s: %w", l.posOf(d.Pos()), d.Name(), err)
+			}
+			name := d.Name()
+			if d.Pkg() != nil && d.Pkg() != pkg.Pkg {
+				name = d.Pkg().Path() + "." + name
+			}
+			var span ir.Span
+			if s := l.spanOfPos(d.Pos()); s != nil {
+				span = *s
+			}
+			l.prog.Globals = append(l.prog.Globals, ir.GlobalDecl{
+				Name: name,
+				Type: ty,
+				Span: span,
+			})
+			l.pkg = pkg
 		}
 	}
+	if l.mode == ModeScan || l.mode == ModeGoProof {
+		if err := l.checkGlobalInputOverlap(); err != nil {
+			return err
+		}
+	}
+	return l.lowerGlobalInit()
+}
+
+func (l *lowerer) lowerGlobalInit() error {
+	if len(l.sel.InitOrder) == 0 && len(l.pkg.AssumedInits) == 0 {
+		return nil
+	}
+	pkg := l.pkg
+	b := funcBuilder{
+		irBuilder: l.newIRBuilder("global_init", nil),
+		locals:    make(map[*types.Var]ir.LocalID),
+	}
+	for _, path := range pkg.AssumedInits {
+		b.emit(ir.Call{Origin: b.origin(nil), Callee: ir.Callee{Kind: ir.CalleeExtern, Name: path + ".init (normal return, modeled state unchanged)"}})
+	}
+	for _, init := range l.sel.InitOrder {
+		if len(init.Lhs) == 0 {
+			continue
+		}
+		if ctx := l.sel.Context(init.Lhs[0]); ctx != nil {
+			l.pkg = ctx
+		}
+		b.order = evalorder.New(l.pkg, &l.types.worlds, &ast.BlockStmt{List: []ast.Stmt{&ast.ExprStmt{X: init.Rhs}}})
+		vals, err := b.exprList([]ast.Expr{init.Rhs})
+		if err != nil {
+			l.pkg = pkg
+			return err
+		}
+		if len(vals) != len(init.Lhs) {
+			l.pkg = pkg
+			return fmt.Errorf("%s: initializer arity mismatch", l.pos(init.Rhs))
+		}
+		for i, v := range init.Lhs {
+			if gid, ok := l.globalIDs[v]; ok {
+				val, err := b.coerceAt(init.Rhs, vals[i], v.Type())
+				if err != nil {
+					l.pkg = pkg
+					return err
+				}
+				b.emit(ir.Assign{Origin: b.at(init.Rhs), Dst: ir.Global{Global: gid}, Src: val})
+			}
+		}
+		l.pkg = pkg
+	}
+	l.prog.Funcs[0] = b.fn
 	return nil
 }
 
@@ -178,6 +291,7 @@ type lowerer struct {
 	types       typeTable
 	fileIDs     map[*token.File]ir.FileID
 	funcIDs     map[*types.Func]ir.FuncID
+	globalIDs   map[*types.Var]ir.GlobalID
 	dispatchIDs map[dispatchKey]ir.FuncID
 	dispatchers []ir.Func
 }
@@ -186,7 +300,14 @@ func (l *lowerer) pos(n ast.Node) token.Position    { return l.posOf(n.Pos()) }
 func (l *lowerer) posOf(p token.Pos) token.Position { return l.pkg.Fset.PositionFor(p, false) }
 
 func (l *lowerer) spanOf(n ast.Node) *ir.Span {
-	pos, end := n.Pos(), n.End()
+	return l.spanOfRange(n.Pos(), n.End())
+}
+
+func (l *lowerer) spanOfPos(pos token.Pos) *ir.Span {
+	return l.spanOfRange(pos, pos)
+}
+
+func (l *lowerer) spanOfRange(pos, end token.Pos) *ir.Span {
 	tf := l.pkg.Fset.File(pos)
 	if tf == nil {
 		return nil

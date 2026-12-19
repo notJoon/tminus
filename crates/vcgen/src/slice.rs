@@ -29,9 +29,18 @@ impl SliceHeader {
     }
 
     pub fn new(terms: &mut Terms, backing: Vec<(usize, TermId)>, len: TermId, cap: TermId) -> Self {
+        Self::with_offset(backing, terms.int_lit(0.into(), GO_INT), len, cap)
+    }
+
+    pub fn with_offset(
+        backing: Vec<(usize, TermId)>,
+        offset: TermId,
+        len: TermId,
+        cap: TermId,
+    ) -> Self {
         Self {
             backing,
-            offset: terms.int_lit(0.into(), GO_INT),
+            offset,
             len,
             cap,
         }
@@ -56,11 +65,7 @@ impl SliceHeader {
         }
         let mut backing = BTreeMap::new();
         for (header, path) in [(y, c), (n, terms.not(c))] {
-            for &(id, selected) in &header.backing {
-                let guard = terms.and(path, selected);
-                let entry = backing.entry(id).or_insert(FALSE);
-                *entry = terms.or(*entry, guard);
-            }
+            header.merge_backings(terms, path, &mut backing);
         }
         Self {
             backing: backing.into_iter().collect(),
@@ -68,6 +73,27 @@ impl SliceHeader {
             len: terms.ite(c, y.len, n.len),
             cap: terms.ite(c, y.cap, n.cap),
         }
+    }
+
+    pub fn merge_backings(
+        &self,
+        terms: &mut Terms,
+        path: TermId,
+        into: &mut BTreeMap<usize, TermId>,
+    ) {
+        for &(id, selected) in &self.backing {
+            let guard = terms.and(path, selected);
+            let entry = into.entry(id).or_insert(FALSE);
+            *entry = terms.or(*entry, guard);
+        }
+    }
+
+    /// A caller holding this header can extend a window up to capacity, starting at or after its offset.
+    pub fn contains_window(&self, terms: &mut Terms, start: TermId, end: TermId) -> TermId {
+        let limit = terms.fold_op(TermOp::Add, Ty::MathInt, vec![self.offset, self.cap]);
+        let starts_inside = terms.le(self.offset, start);
+        let ends_inside = terms.le(end, limit);
+        terms.and(starts_inside, ends_inside)
     }
 
     pub fn snapshot(

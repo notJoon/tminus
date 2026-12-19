@@ -51,11 +51,8 @@ pub fn generate(
 }
 
 fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationConditions, VcError> {
-    if program.has_globals || !program.init_funcs.is_empty() {
-        return unsupported!("globals and init functions");
-    }
-    if !program.func(program.global_init)?.body.is_empty() {
-        return unsupported!("non-empty global_init");
+    if !program.init_funcs.is_empty() {
+        return unsupported!("init functions");
     }
 
     let opaque = spec
@@ -73,6 +70,7 @@ fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationCondi
         program,
         spec,
         storage: Storage::default(),
+        global_objects: Vec::with_capacity(program.globals.len()),
         terms: Terms::new(),
         ifaces: InterfaceStore::default(),
         reports: ReportSink::default(),
@@ -81,12 +79,27 @@ fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationCondi
         obligations: Vec::new(),
         call_counts: HashMap::new(),
         opaque,
-        explicit_panic: FALSE,
+        explicit_panic: None,
     };
 
-    let harness = exec.run_func(spec.harness, Vec::new(), TRUE, None)?;
-    if !harness.results.is_empty() {
-        return invalid_ir!("harness {} must not return values", spec.id);
+    for g in &program.globals {
+        let zero = exec.zero_val(g.ty)?;
+        let obj = exec.storage.alloc(g.ty, zero);
+        exec.storage.objects[obj].input = true;
+        exec.global_objects.push(obj);
+    }
+    let mut entry_path = TRUE;
+    if !program.func(program.global_init)?.body.is_empty() {
+        let init = exec.run_func(program.global_init, Vec::new(), TRUE, None)?;
+        entry_path = init.normal_exit(&mut exec.terms);
+    }
+
+    if entry_path != FALSE {
+        exec.explicit_panic = Some(FALSE);
+        let harness = exec.run_func(spec.harness, Vec::new(), entry_path, None)?;
+        if !harness.results.is_empty() {
+            return invalid_ir!("harness {} must not return values", spec.id);
+        }
     }
 
     for id in spec.contracts.keys() {
@@ -117,6 +130,7 @@ pub(crate) struct Executor<'a> {
     pub program: &'a Program,
     pub spec: &'a Spec,
     pub storage: Storage,
+    pub global_objects: Vec<usize>,
     pub terms: Terms,
     pub ifaces: InterfaceStore<'a>,
     pub reports: ReportSink<'a>,
@@ -125,7 +139,8 @@ pub(crate) struct Executor<'a> {
     obligations: Vec<Obligation>,
     pub call_counts: HashMap<ActiveCall, usize>,
     pub opaque: HashMap<&'a str, CallAssumptionKind>,
-    pub explicit_panic: TermId,
+    /// Set only while executing the harness and its callees.
+    pub explicit_panic: Option<TermId>,
 }
 
 impl<'a> Executor<'a> {
@@ -379,7 +394,7 @@ impl<'a> Executor<'a> {
             } => {
                 let predicate = self.eval_bool(frame, cond, "Assert")?;
                 let guard = if self.spec.allow_panic {
-                    let guard = self.terms.or(active, self.explicit_panic);
+                    let guard = self.terms.or(active, self.explicit_panic.unwrap_or(FALSE));
                     let stopped = self.terms.or(frame.exhausted, frame.unsupported);
                     let live = self.terms.not(stopped);
                     self.terms.and(guard, live)
@@ -567,8 +582,10 @@ impl<'a> Executor<'a> {
         if trap.panics() {
             let panic = self.terms.and(active, condition);
             frame.panicked = self.terms.or(frame.panicked, panic);
-            if trap == TrapKind::Panic {
-                self.explicit_panic = self.terms.or(self.explicit_panic, panic);
+            if trap == TrapKind::Panic
+                && let Some(seen) = &mut self.explicit_panic
+            {
+                *seen = self.terms.or(*seen, panic);
                 if self.spec.allow_panic {
                     return;
                 }
@@ -618,13 +635,18 @@ impl<'a> Executor<'a> {
             let i = usize::try_from(n)
                 .ok()
                 .and_then(|n| n.checked_sub(1))
-                .filter(|&i| self.storage.objects.get(i).is_some_and(|o| o.ty == ty))
+                .filter(|&i| {
+                    self.storage
+                        .objects
+                        .get(i)
+                        .is_some_and(|o| o.backing_capacity.is_none() && o.ty == ty)
+                })
                 .ok_or_else(|| IrError::InvalidIr("invalid object ID".into()))?;
             return Ok(vec![(i, TRUE)]);
         }
         let mut candidates = Vec::new();
         for (i, obj) in self.storage.objects.iter().enumerate() {
-            if obj.ty == ty {
+            if obj.backing_capacity.is_none() && obj.ty == ty {
                 let obj_id = self.terms.math_int(i + 1);
                 candidates.push((i, self.terms.eq(id, obj_id)));
             }
@@ -639,6 +661,10 @@ impl<'a> Executor<'a> {
                     .addresses
                     .get(local)
                     .ok_or_else(|| IrError::InvalidIr("missing local address".into()))?,
+                TRUE,
+            )]),
+            Place::Global { global } => Ok(vec![(
+                *at(&self.global_objects, global.0, "GlobalId")?,
                 TRUE,
             )]),
             Place::Deref { ptr } => {
@@ -695,6 +721,10 @@ impl<'a> Executor<'a> {
                 Some(&i) => Ok(self.storage.value(i)?.clone()),
                 None => Ok(at(&frame.locals, local.0, "LocalId")?.clone()),
             },
+            Place::Global { global } => {
+                let i = *at(&self.global_objects, global.0, "GlobalId")?;
+                Ok(self.storage.value(i)?.clone())
+            }
             Place::Deref { ptr } => {
                 let (id, ty) = self.pointer(frame, ptr)?;
                 self.deref(id, ty)
@@ -721,7 +751,6 @@ impl<'a> Executor<'a> {
                 let idx = self.eval_scalar(frame, index)?;
                 Ok(Val::Scalar(self.terms.select(arr, idx)?))
             }
-            other => unsupported!("load source {other:?}"),
         }
     }
 
@@ -731,6 +760,10 @@ impl<'a> Executor<'a> {
                 Some(&i) => *self.storage.value_mut(i)? = val,
                 None => *at_mut(&mut frame.locals, local.0, "LocalId")? = val,
             },
+            Place::Global { global } => {
+                let i = *at(&self.global_objects, global.0, "GlobalId")?;
+                *self.storage.value_mut(i)? = val;
+            }
             Place::Deref { ptr } => {
                 let (id, ty) = self.pointer(frame, ptr)?;
                 for (i, selected) in self.object_candidates(id, ty)? {
@@ -764,7 +797,6 @@ impl<'a> Executor<'a> {
                 let updated = self.terms.store(arr, idx, value)?;
                 self.write_place(frame, base, Val::Array(updated))?;
             }
-            other => return unsupported!("assignment target {other:?}"),
         }
         Ok(())
     }

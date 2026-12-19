@@ -19,11 +19,6 @@ mod ne {
     }
 }
 
-fn non_empty_seq<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
-    let items: Option<Vec<serde::de::IgnoredAny>> = Option::deserialize(d)?;
-    Ok(items.is_some_and(|v| !v.is_empty()))
-}
-
 id!(
     /// Index into [`Program::contract_targets`].
     ContractId,
@@ -60,14 +55,24 @@ pub struct Program {
     pub type_labels: BTreeMap<TypeId, String>,
     #[serde(with = "ne")]
     pub funcs: Vec<Func>,
-    /// Whether the lowered program declared any package-level globals.
-    #[serde(rename = "globals", deserialize_with = "non_empty_seq")]
-    pub has_globals: bool,
+    /// Package-level global variables in source declaration order.
+    #[serde(with = "ne")]
+    pub globals: Vec<GlobalDecl>,
     pub global_init: FuncId,
     #[serde(with = "ne")]
     pub init_funcs: Vec<FuncId>,
     #[serde(with = "ne")]
     pub specs: Vec<Spec>,
+}
+
+/// Package-level global variable declaration.
+#[derive(Clone, Debug, Deserialize)]
+pub struct GlobalDecl {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: TypeId,
+    #[serde(default)]
+    pub span: Option<Span>,
 }
 
 impl Program {
@@ -499,6 +504,7 @@ pub enum Op {
     Len,
     Cap,
     Slice,
+    StrIndex,
     MapHas,
 }
 

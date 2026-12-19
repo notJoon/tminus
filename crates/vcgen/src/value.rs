@@ -13,7 +13,7 @@ use tminus_ir::{
 use crate::exec::Executor;
 use crate::slice::SliceHeader;
 use crate::state::{Frame, Val};
-use crate::term::{FALSE, GO_INT};
+use crate::term::{FALSE, GO_INT, TRUE};
 use crate::{VcError, scalar_ty, term_ty};
 
 /// Source/call attribution carried into symbolic value and deferred interface payload synthesis.
@@ -185,6 +185,72 @@ impl<'a> Executor<'a> {
         }
     }
 
+    /// Pick one live allocation and constrain the complete input window to its extent.
+    fn input_backing(
+        &mut self,
+        elem: TypeId,
+        fresh: usize,
+        non_nil: TermId,
+        offset: TermId,
+        cap: TermId,
+        ctx: &CreationContext<'_>,
+    ) -> Result<Vec<(usize, TermId)>, VcError> {
+        let end = self
+            .terms
+            .fold_op(TermOp::Add, Ty::MathInt, vec![offset, cap]);
+        let mut available = BTreeMap::new();
+        for &global in &self.global_objects {
+            let obj = &self.storage.objects[global];
+            match self.program.underlying(obj.ty)? {
+                Type::Array { elem: e, .. } if *e == elem => {
+                    available.insert(global, TRUE);
+                }
+                Type::Slice { elem: e } if *e == elem => {
+                    let Val::Slice(s) = self.storage.value(global)? else {
+                        return invalid_ir!("invalid global slice");
+                    };
+                    let within = s.contains_window(&mut self.terms, offset, end);
+                    s.merge_backings(&mut self.terms, within, &mut available);
+                }
+                _ => {}
+            }
+        }
+        for (id, obj) in self.storage.objects.iter().enumerate() {
+            if obj.input && obj.ty == elem && obj.backing_capacity.is_some() {
+                available.insert(id, TRUE);
+            }
+        }
+        let mut backing = Vec::with_capacity(available.len());
+        let mut remaining = non_nil;
+        for (id, guard) in available {
+            let selected = if id == fresh {
+                remaining
+            } else {
+                let pick = self.terms.fresh_var(Ty::Bool);
+                let pick = self.terms.and(guard, pick);
+                let selected = self.terms.and(remaining, pick);
+                let skip = self.terms.not(pick);
+                remaining = self.terms.and(remaining, skip);
+                selected
+            };
+            let obj = &self.storage.objects[id];
+            let extent = if let Some(capacity) = obj.backing_capacity {
+                capacity
+            } else if let Type::Array { len, .. } = self.program.underlying(obj.ty)? {
+                self.terms.math_int(*len)
+            } else {
+                return invalid_ir!("invalid slice backing");
+            };
+            let fits = self.terms.le(end, extent);
+            self.assumptions.push(Assumption {
+                term: self.terms.implies(selected, fits),
+                origin: ctx.origin.clone(),
+            });
+            backing.push((id, selected));
+        }
+        Ok(backing)
+    }
+
     fn fresh_val(
         &mut self,
         id: TypeId,
@@ -198,7 +264,8 @@ impl<'a> Executor<'a> {
                 | Type::Int { .. }
                 | Type::String
                 | Type::Struct { .. }
-                | Type::Array { .. } => {}
+                | Type::Array { .. }
+                | Type::Slice { .. } => {}
                 Type::Pointer { .. } if root => {}
                 _ => return unsupported!("symbolic harness input {ty:?}"),
             }
@@ -274,22 +341,40 @@ impl<'a> Executor<'a> {
                     _ => return self.zero_val(id),
                 };
                 let data = self.fresh_val(*elem, choice.child(), ctx)?;
-                // Address-taken locals already have storage, but callers can only alias other inputs.
+                // Callee stack slots are already allocated here and must stay out of caller input choices.
                 let fresh = self.storage.alloc(*elem, data);
                 self.storage.objects[fresh].input = input_only;
                 let mut ptr = self.terms.math_int(0);
                 for (j, obj) in self.storage.objects.iter().enumerate() {
-                    if obj.ty == *elem && (!input_only || obj.input) {
+                    if obj.backing_capacity.is_none()
+                        && obj.ty == *elem
+                        && (!input_only || obj.input)
+                    {
                         let sel = self.terms.fresh_var(Ty::Bool);
                         let obj_id = self.terms.math_int(j + 1);
                         ptr = self.terms.ite(sel, obj_id, ptr);
                     }
                 }
+                if input_only {
+                    for &global in &self.global_objects {
+                        let obj = &self.storage.objects[global];
+                        if let Type::Pointer { elem: target, .. } =
+                            self.program.underlying(obj.ty)?
+                            && target == elem
+                            && let Val::Ptr(stored) = self.storage.value(global)?
+                        {
+                            let pick = self.terms.fresh_var(Ty::Bool);
+                            ptr = self.terms.ite(pick, *stored, ptr);
+                        }
+                    }
+                }
                 Ok(Val::Ptr(ptr))
             }
             Type::Slice { elem }
-                if matches!(choice, Choice::Declaration | Choice::Payload)
-                    && ctx.call.is_none() =>
+                if matches!(
+                    choice,
+                    Choice::Declaration | Choice::Payload | Choice::Input { .. }
+                ) && ctx.call.is_none() =>
             {
                 let elem_ty = term_ty(self.program, *elem)?;
                 let arr_ty = Ty::Array {
@@ -302,7 +387,11 @@ impl<'a> Executor<'a> {
                     Ty::Bool | Ty::Str => raw,
                     _ => return unsupported!("non-scalar slice element"),
                 };
-                let obj_idx = self.storage.alloc(id, Val::Array(arr));
+                let is_input = matches!(choice, Choice::Input { .. });
+                let max_capacity = self.terms.math_int(i64::MAX);
+                let fresh_idx =
+                    self.storage
+                        .alloc_backing(*elem, Val::Array(arr), max_capacity, is_input);
                 let non_nil = self.terms.fresh_var(Ty::Bool);
                 let raw_len = self.terms.fresh_var(GO_INT);
                 let raw_cap = self.terms.fresh_var(GO_INT);
@@ -318,12 +407,28 @@ impl<'a> Executor<'a> {
                 });
                 let len = self.terms.ite(non_nil, raw_len, zero);
                 let cap = self.terms.ite(non_nil, raw_cap, zero);
-                Ok(Val::Slice(SliceHeader::new(
-                    &mut self.terms,
-                    vec![(obj_idx, non_nil)],
-                    len,
-                    cap,
-                )))
+                if is_input {
+                    let raw_offset = self.terms.fresh_var(GO_INT);
+                    self.assume_domain(raw_offset, ctx.origin.clone())?;
+                    let offset_nonneg = self.terms.le(zero, raw_offset);
+                    self.assumptions.push(Assumption {
+                        term: offset_nonneg,
+                        origin: ctx.origin.clone(),
+                    });
+                    let offset = self.terms.ite(non_nil, raw_offset, zero);
+                    let backing =
+                        self.input_backing(*elem, fresh_idx, non_nil, offset, cap, ctx)?;
+                    Ok(Val::Slice(SliceHeader::with_offset(
+                        backing, offset, len, cap,
+                    )))
+                } else {
+                    Ok(Val::Slice(SliceHeader::new(
+                        &mut self.terms,
+                        vec![(fresh_idx, non_nil)],
+                        len,
+                        cap,
+                    )))
+                }
             }
             Type::Slice { .. } if matches!(choice, Choice::Component) && ctx.call.is_none() => {
                 self.zero_val(id)
@@ -759,7 +864,14 @@ impl<'a> Executor<'a> {
                 *tag
             }
             Val::Scalar(t) | Val::Array(t) | Val::Ptr(t) => *t,
-            Val::Slice(_) => return Ok(()),
+            Val::Slice(slice) => {
+                let Type::Slice { elem } = self.program.underlying(ty)? else {
+                    return Ok(());
+                };
+                let empty = self.empty_slice_array(*elem)?;
+                let backing = slice.snapshot(&mut self.terms, &self.storage, empty)?;
+                slice.view(&mut self.terms, backing, empty)
+            }
         };
         if matches!(scope, WitnessScope::Reachable)
             && suffix.is_empty()

@@ -28,10 +28,13 @@ type effects struct {
 // tracking local address captures, expression read/call effects, and potential
 // memory writes across source functions, copy, and interface dispatchers.
 type Analyzer struct {
-	pkg       *frontend.Package
-	worlds    WorldLookup
-	addressed map[types.Object]bool
-	cache     map[ast.Expr]effects
+	pkg            *frontend.Package
+	worlds         WorldLookup
+	addressed      map[types.Object]bool
+	cache          map[ast.Expr]effects
+	packageStorage bool
+	bodies         map[*types.Func]*ast.BlockStmt
+	globalAccess   map[*types.Func]bool
 }
 
 // New constructs an Analyzer for body, scanning address captures upfront.
@@ -41,6 +44,16 @@ func New(pkg *frontend.Package, worlds WorldLookup, body *ast.BlockStmt) *Analyz
 		worlds:    worlds,
 		addressed: make(map[types.Object]bool),
 		cache:     make(map[ast.Expr]effects),
+	}
+	for source := range pkg.Sources {
+		scope := source.Scope()
+		if slices.ContainsFunc(scope.Names(), func(name string) bool {
+			_, ok := scope.Lookup(name).(*types.Var)
+			return ok
+		}) {
+			a.packageStorage = true
+			break
+		}
 	}
 	a.scanAddressed(body)
 	return a
@@ -111,7 +124,10 @@ func (a *Analyzer) effects(e ast.Expr) effects {
 				}
 			}
 		case *ast.Ident:
-			fx.read = fx.read || a.addressed[info.Uses[x]]
+			obj := info.Uses[x]
+			v, isVar := obj.(*types.Var)
+			isGlobal := isVar && v.Pkg() != nil && v.Parent() == v.Pkg().Scope()
+			fx.read = fx.read || a.addressed[obj] || isGlobal
 		case *ast.StarExpr:
 			fx.read = true
 		case *ast.IndexExpr:
@@ -231,23 +247,31 @@ func (a *Analyzer) CheckReceiver(recvSel *ast.SelectorExpr, args []ast.Expr) err
 func (a *Analyzer) CheckAssign(targets, rhs []ast.Expr) error {
 	info := a.pkg.Info
 	var operands []ast.Expr
-	for _, lhs := range targets {
-		switch x := ast.Unparen(lhs).(type) {
+	// Follow the address calculation down to each value that the lowerer snapshots.
+	var destination func(ast.Expr)
+	destination = func(e ast.Expr) {
+		switch x := ast.Unparen(e).(type) {
 		case *ast.StarExpr:
 			operands = append(operands, x.X)
 		case *ast.SelectorExpr:
-			if info.Selections[x] == nil {
-				continue
-			}
-			if _, ptr := info.TypeOf(x.X).Underlying().(*types.Pointer); ptr {
-				operands = append(operands, x.X)
+			if sel := info.Selections[x]; sel != nil {
+				if sel.Indirect() {
+					operands = append(operands, x.X)
+				}
+				destination(x.X)
 			}
 		case *ast.IndexExpr:
-			if _, ptr := info.TypeOf(x.X).Underlying().(*types.Pointer); ptr {
+			switch info.TypeOf(x.X).Underlying().(type) {
+			case *types.Slice, *types.Pointer:
 				operands = append(operands, x.X)
+			default:
+				destination(x.X)
 			}
 			operands = append(operands, x.Index)
 		}
+	}
+	for _, lhs := range targets {
+		destination(lhs)
 	}
 	if len(operands) == 0 {
 		return nil
@@ -262,6 +286,7 @@ func (a *Analyzer) CheckAssign(targets, rhs []ast.Expr) error {
 		if id, ok := ast.Unparen(read).(*ast.Ident); ok {
 			local = info.Uses[id]
 		}
+		// An addressable read can alias state reached by a callee without any arguments.
 		for j, other := range operands {
 			if i != j && (i < left || j < left) && a.callMayWrite(other, local) {
 				return fmt.Errorf("%s: unsupported assignment evaluation order", a.pos(read))
@@ -339,6 +364,69 @@ func (a *Analyzer) callMayWrite(e ast.Expr, local types.Object) bool {
 	return found
 }
 
+// A callee can reach an addressable read without an argument by following package state.
+func (a *Analyzer) calleeUsesGlobals(f *types.Func) bool {
+	if f == nil {
+		return true
+	}
+	if a.bodies == nil {
+		a.bodies = make(map[*types.Func]*ast.BlockStmt)
+		a.globalAccess = make(map[*types.Func]bool)
+		for _, file := range a.pkg.Files {
+			for _, decl := range file.Decls {
+				if fd, ok := decl.(*ast.FuncDecl); ok {
+					if fn, ok := a.pkg.Info.Defs[fd.Name].(*types.Func); ok {
+						a.bodies[fn.Origin()] = fd.Body
+					}
+				}
+			}
+		}
+	}
+	root := f.Origin()
+	if uses, ok := a.globalAccess[root]; ok {
+		return uses
+	}
+	uses := a.reachesGlobal(root)
+	a.globalAccess[root] = uses
+	return uses
+}
+
+func (a *Analyzer) reachesGlobal(root *types.Func) bool {
+	pending := []*types.Func{root}
+	seen := make(map[*types.Func]bool)
+	for len(pending) > 0 {
+		fn := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		if seen[fn] {
+			continue
+		}
+		seen[fn] = true
+		body := a.bodies[fn]
+		if body == nil {
+			return true
+		}
+		for n := range ast.Preorder(body) {
+			switch x := n.(type) {
+			case *ast.Ident:
+				v, ok := a.pkg.Info.Uses[x].(*types.Var)
+				if ok && v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
+					return true
+				}
+			case *ast.CallExpr:
+				if a.pkg.Info.Types[x.Fun].IsType() || frontend.BuiltinName(a.pkg.Info, x.Fun) != "" {
+					continue
+				}
+				next, _ := frontend.CalleeFunc(a.pkg.Info, x.Fun)
+				if next == nil {
+					return true
+				}
+				pending = append(pending, next.Origin())
+			}
+		}
+	}
+	return false
+}
+
 func (a *Analyzer) callExprMayWrite(c *ast.CallExpr, local types.Object) bool {
 	info := a.pkg.Info
 	if info.Types[c.Fun].IsType() {
@@ -347,7 +435,11 @@ func (a *Analyzer) callExprMayWrite(c *ast.CallExpr, local types.Object) bool {
 	if frontend.BuiltinName(info, c.Fun) == "copy" && len(c.Args) > 0 {
 		return a.argReaches(c.Args[0], info.TypeOf(c.Args[0]), false, local)
 	}
-	if _, sel := frontend.CalleeFunc(info, c.Fun); sel != nil {
+	f, sel := frontend.CalleeFunc(info, c.Fun)
+	if a.packageStorage && a.isStatefulCall(c) && a.calleeUsesGlobals(f) {
+		return true
+	}
+	if sel != nil {
 		if s := info.Selections[sel]; s != nil && s.Kind() == types.MethodVal {
 			addr, _ := frontend.RecvMode(info, sel)
 			recvTy := s.Obj().Type().(*types.Signature).Recv().Type()

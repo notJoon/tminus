@@ -10,7 +10,7 @@ import (
 // evalArity lists every Eval op the checker accepts. Ops missing here are
 // rejected as unsupported.
 var evalArity = map[ir.Op]int{
-	ir.OpLen: 1, ir.OpCap: 1, ir.OpPanicked: 0, ir.OpSlice: 3, ir.OpAdd: 2, ir.OpSub: 2, ir.OpMul: 2, ir.OpQuo: 2, ir.OpRem: 2, ir.OpNeg: 1,
+	ir.OpLen: 1, ir.OpCap: 1, ir.OpPanicked: 0, ir.OpSlice: 3, ir.OpStrIndex: 2, ir.OpAdd: 2, ir.OpSub: 2, ir.OpMul: 2, ir.OpQuo: 2, ir.OpRem: 2, ir.OpNeg: 1,
 	ir.OpEq: 2, ir.OpNe: 2, ir.OpLt: 2, ir.OpLe: 2, ir.OpGt: 2, ir.OpGe: 2,
 	ir.OpConvert: 1, ir.OpShl: 2, ir.OpShr: 2, ir.OpAnd: 2, ir.OpOr: 2, ir.OpXor: 2, ir.OpAndNot: 2, ir.OpCom: 1, ir.OpNot: 1,
 }
@@ -43,6 +43,10 @@ func (fc *funcChecker) checkEvalOp(s ir.Eval, args []ir.TypeID, dst ir.TypeID) e
 		}
 	case ir.OpSlice:
 		return fc.checkSliceOp(args, dst)
+	case ir.OpStrIndex:
+		if _, ok := fc.underlying(args[0]).(ir.StringType); !ok || !fc.isInt(args[1]) || fc.underlying(dst) != (ir.IntType{Bits: 8, Signed: false}) {
+			return fmt.Errorf("invalid str_index operand or result type")
+		}
 	case ir.OpConvert:
 		return fc.checkConvertOp(args[0], dst)
 	case ir.OpShr, ir.OpShl:
@@ -90,8 +94,17 @@ func (fc *funcChecker) checkEvalOp(s ir.Eval, args []ir.TypeID, dst ir.TypeID) e
 }
 
 func (fc *funcChecker) checkSliceOp(args []ir.TypeID, dst ir.TypeID) error {
+	if !fc.isInt(args[1]) || !fc.isInt(args[2]) {
+		return fmt.Errorf("invalid slice types")
+	}
+	if _, ok := fc.underlying(dst).(ir.StringType); ok {
+		if _, ok := fc.underlying(args[0]).(ir.StringType); !ok {
+			return fmt.Errorf("string slice requires string operand")
+		}
+		return nil
+	}
 	sl, ok := fc.underlying(dst).(ir.SliceType)
-	if !ok || !fc.isInt(args[1]) || !fc.isInt(args[2]) {
+	if !ok {
 		return fmt.Errorf("invalid slice types")
 	}
 	var elem ir.TypeID
@@ -164,9 +177,9 @@ func (fc *funcChecker) checkChoice(dst ir.TypeID, named bool) error {
 		return fmt.Errorf("only evaluation order choices allowed outside harness")
 	}
 	switch base.(type) {
-	case ir.IntType, ir.StringType, ir.ArrayType, ir.StructType:
+	case ir.IntType, ir.StringType, ir.ArrayType, ir.StructType, ir.SliceType:
 		return nil
-	case ir.InterfaceType, ir.ExternalType, ir.SliceType:
+	case ir.InterfaceType, ir.ExternalType:
 		if !named {
 			return nil
 		}
