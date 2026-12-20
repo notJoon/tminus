@@ -107,8 +107,9 @@ type ReplayImport struct {
 // Spec is one verification spec. Its harness is a synthetic func with Assume and Assert.
 type Spec struct {
 	// Replay is set on scan specs and excluded from IR hashes.
-	Replay                      *ScanReplay `json:"replay,omitempty"`
-	ReceiverHasUnexportedFields bool        `json:"receiver_has_unexported_fields,omitempty"`
+	Replay                      *ScanReplay       `json:"replay,omitempty"`
+	PrivateInputs               map[string]string `json:"private_inputs,omitempty"`
+	ReceiverHasUnexportedFields bool              `json:"receiver_has_unexported_fields,omitempty"`
 
 	OpaqueFunction []string                   `json:"opaque_function,omitempty"`
 	Opaque         []string                   `json:"opaque,omitempty"`
