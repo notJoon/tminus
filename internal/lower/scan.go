@@ -27,29 +27,36 @@ type inputStorage struct {
 	privateInputs    map[string]string
 }
 
-// Walk accepted source types before field projection discards possible aliases.
-func (s *inputStorage) collect(t types.Type, path string, pos token.Position, private bool, privatePaths *[]string) {
+// collect records the pointers and slices of an accepted input type before field projection
+// discards possible aliases. It returns the input paths that hold unexported state.
+func (s *inputStorage) collect(t types.Type, path string, pos token.Position, private bool) []string {
 	switch u := t.Underlying().(type) {
 	case *types.Slice:
 		s.slices = append(s.slices, inputRef{path, u, pos})
 	case *types.Pointer:
 		s.pointers = append(s.pointers, inputRef{path, u, pos})
-		private = private || hasUnexportedField(u.Elem())
-		s.collect(u.Elem(), path, pos, false, privatePaths)
+		pointee := s.collect(u.Elem(), path, pos, false)
+		if !private && !hasUnexportedField(u.Elem()) {
+			return pointee
+		}
+		// The pointer's choices cover its pointee, so the pointer path alone reports them.
+		return []string{path}
 	case *types.Struct:
+		var paths []string
 		for f := range u.Fields() {
 			if f.Name() != "_" {
-				s.collect(f.Type(), path+"."+f.Name(), pos, private || !f.Exported(), privatePaths)
+				paths = append(paths, s.collect(f.Type(), path+"."+f.Name(), pos, private || !f.Exported())...)
 			}
 		}
-		return
+		return paths
 	}
 	if private {
-		*privatePaths = append(*privatePaths, path)
+		return []string{path}
 	}
+	return nil
 }
 
-func (storage *inputStorage) checkInputs(fset *token.FileSet, f *types.Func, mode FuncMode) error {
+func (s *inputStorage) checkInputs(fset *token.FileSet, f *types.Func, mode FuncMode) error {
 	name := frontend.FuncName(f)
 	for _, p := range frontend.RecvAndParams(f) {
 		if p.Name() == "" || p.Name() == "_" {
@@ -62,22 +69,22 @@ func (storage *inputStorage) checkInputs(fset *token.FileSet, f *types.Func, mod
 			}
 			return fmt.Errorf("func %s: %s: unsupported symbolic input %s (%s): %s", name, pos, p.Name(), p.Type(), reason)
 		}
-		var privatePaths []string
-		before := len(storage.pointers)
-		storage.collect(p.Type(), p.Name(), pos, false, &privatePaths)
-		// Preserve the input model for types accepted before pointer fields.
-		if _, ok := p.Type().Underlying().(*types.Struct); ok && len(storage.pointers) > before {
-			for _, path := range privatePaths {
-				if storage.privateInputs == nil {
-					storage.privateInputs = make(map[string]string)
-				}
-				storage.privateInputs[path] = pos.String()
+		before := len(s.pointers)
+		private := s.collect(p.Type(), p.Name(), pos, false)
+		// Special case: only struct inputs with pointer fields, accepted with this check, track
+		// unexported state. Inputs accepted before keep their unconditional verdicts.
+		if _, ok := p.Type().Underlying().(*types.Struct); ok && len(s.pointers) > before {
+			if s.privateInputs == nil {
+				s.privateInputs = make(map[string]string)
+			}
+			for _, path := range private {
+				s.privateInputs[path] = pos.String()
 			}
 		}
 	}
-	for i, ptr := range storage.pointers {
+	for i, ptr := range s.pointers {
 		if i > 0 {
-			prev := storage.pointers[i-1]
+			prev := s.pointers[i-1]
 			if !types.Identical(prev.ty.Elem(), ptr.ty.Elem()) {
 				return fmt.Errorf("func %s: %s: symbolic pointer inputs %s and %s must point to the same scalar type (%s points to %s, %s points to %s)", name, ptr.pos, prev.path, ptr.path, prev.path, prev.ty.Elem(), ptr.path, ptr.ty.Elem())
 			}
@@ -85,7 +92,7 @@ func (storage *inputStorage) checkInputs(fset *token.FileSet, f *types.Func, mod
 				return fmt.Errorf("func %s: %s: symbolic pointer inputs %s and %s point to %s, which is not a scalar type", name, ptr.pos, prev.path, ptr.path, ptr.ty.Elem())
 			}
 		}
-		for _, sp := range storage.slices {
+		for _, sp := range s.slices {
 			if typeContainsElem(ptr.ty.Elem(), sp.ty.Elem()) {
 				return fmt.Errorf("func %s: %s: symbolic pointer input %s (%s) may alias slice input %s ([]%s)", name, ptr.pos, ptr.path, ptr.ty, sp.path, sp.ty.Elem())
 			}
@@ -116,9 +123,6 @@ func typeContainsElem(t, elem types.Type) bool {
 // storage overlaps before projection erases fields or Go type distinctions.
 func (l *lowerer) checkGlobalInputOverlap() error {
 	refs := slices.Concat(l.inputs.pointers, l.inputs.slices)
-	if len(refs) == 0 {
-		return nil
-	}
 	for _, decl := range l.sel.Decls {
 		g, ok := decl.(*types.Var)
 		if !ok || g.Name() == "_" {
