@@ -5,7 +5,6 @@ mod model;
 mod script;
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use smtenc::{EncoderConfig, SmtQuery, Witness, violation_goal};
@@ -13,7 +12,7 @@ use tminus_ir::ir::{Expect, Program};
 use tminus_ir::{AssumptionId, ObligationId, ReplayValue, VerificationConditions};
 
 pub use backend::{Z3_PARAMS, check_body};
-pub use model::MAX_REPLAY_ELEMENTS;
+pub use model::{MAX_REPLAY_ELEMENTS, quote_bytes};
 pub use script::{CliScript, ScriptError, split_cli_script};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,14 +33,16 @@ pub enum Verdict {
 
 type Models = BTreeMap<ObligationId, BTreeMap<String, String>>;
 
-/// Named concrete inputs from the model behind a counterexample, or why they are unavailable.
-pub type ReplayModel = Result<Vec<(String, ReplayValue)>, String>;
+/// Concrete inputs of one model in capture order, or why they are unavailable.
+pub type ReplayModel = Result<Vec<ReplayValue>, String>;
+
+/// Each model's failing obligations and its replay inputs.
+pub type Replays = Vec<(Vec<ObligationId>, ReplayModel)>;
 
 #[derive(Default)]
 struct Found {
     models: Models,
-    /// Shared by the obligations that fail in the same model.
-    replay: BTreeMap<ObligationId, Arc<ReplayModel>>,
+    replay: Replays,
 }
 
 /// Result of one query, collected in spec input order.
@@ -49,8 +50,8 @@ struct Found {
 pub struct SolverOutcome {
     pub spec: String,
     pub models: Models,
-    /// Replay inputs for each counterexample in [`Self::models`] when the query requests replay.
-    pub replay: BTreeMap<ObligationId, Arc<ReplayModel>>,
+    /// Replay inputs of each model in [`Self::models`] when the query requests replay.
+    pub replay: Replays,
     pub verdict: Verdict,
     pub witness_error: Option<String>,
     pub solver_note: Option<String>,
@@ -194,7 +195,7 @@ fn solve_goal<'a>(
     source: Option<&VerificationConditions>,
     progress: &(impl Fn(&str) + Sync),
 ) -> (Verdict, Result<Found, String>) {
-    let start = Instant::now();
+    let deadline = Instant::now() + timeout;
     let full = format!("{}\n{goal}", query.body);
     let mut models = Ok(Found::default());
     let verdict = backend::solve(
@@ -209,13 +210,7 @@ fn solve_goal<'a>(
                 .get_model()
                 .ok_or_else(|| format!("spec {}: Z3 returned sat without a model", query.spec))
                 .and_then(|model| {
-                    model::extract_witnesses(
-                        query,
-                        witnesses,
-                        &model,
-                        program,
-                        timeout.saturating_sub(start.elapsed()),
-                    )
+                    model::extract_witnesses(query, witnesses, &model, program, deadline)
                 });
         },
     );
@@ -313,7 +308,7 @@ mod tests {
             probes: vec!["site".into(), "ordinary".into()],
             string_literals: vec![],
             raws: vec![],
-            replay: vec![],
+            replay: None,
             witnesses: (0..2)
                 .map(|i| Witness {
                     unsupported: i == 0,
@@ -326,30 +321,40 @@ mod tests {
         }
     }
 
+    fn replay_input(
+        name: &str,
+        value: tminus_ir::ReplayShape<smtenc::ProbeId>,
+    ) -> tminus_ir::ReplayInput<smtenc::ProbeId> {
+        tminus_ir::ReplayInput {
+            name: name.into(),
+            ty: tminus_ir::ir::TypeId(0),
+            value,
+        }
+    }
+
+    fn replay_error(replay: &Replays) -> Option<&str> {
+        replay[0].1.as_ref().err().map(String::as_str)
+    }
+
     #[test]
     fn exhausted_replay_budget_preserves_witness() {
         let mut q = site_query();
-        q.replay.push(tminus_ir::ReplayInput {
-            name: "x".into(),
-            value: Ok(tminus_ir::ReplayShape::Scalar(
-                tminus_ir::ReplayScalar::Bool,
-                smtenc::ProbeId(0),
-            )),
-        });
+        q.replay = Some(Ok(vec![replay_input(
+            "x",
+            tminus_ir::ReplayShape::Scalar(tminus_ir::ReplayScalar::Bool, smtenc::ProbeId(0)),
+        )]));
         let solver = z3::Solver::new();
         solver.assert(z3::ast::Bool::new_const("site").not());
         assert_eq!(solver.check(), z3::SatResult::Sat);
         let model = solver.get_model().unwrap();
         let found =
-            model::extract_witnesses(&q, q.witnesses.iter().take(1), &model, None, Duration::ZERO)
+            model::extract_witnesses(&q, q.witnesses.iter().take(1), &model, None, Instant::now())
                 .unwrap();
         assert!(found.models.contains_key(&ObligationId(0)));
+        assert_eq!(found.replay[0].0, [ObligationId(0)]);
         assert_eq!(
-            found.replay[&ObligationId(0)]
-                .as_ref()
-                .as_ref()
-                .unwrap_err(),
-            "replay extraction stopped to stay within the verification budget"
+            replay_error(&found.replay),
+            Some("input x: replay extraction stopped to stay within the verification budget")
         );
     }
 
@@ -362,19 +367,15 @@ mod tests {
             name: "lit".into(),
             hex: "61".repeat(1 + MAX_REPLAY_ELEMENTS as usize / 2),
         });
-        for name in ["x", "y"] {
-            q.replay.push(tminus_ir::ReplayInput {
-                name: name.into(),
-                value: Ok(tminus_ir::ReplayShape::Scalar(
-                    tminus_ir::ReplayScalar::String,
-                    smtenc::ProbeId(2),
-                )),
-            });
-        }
+        let string =
+            tminus_ir::ReplayShape::Scalar(tminus_ir::ReplayScalar::String, smtenc::ProbeId(2));
+        q.replay = Some(Ok(vec![
+            replay_input("x", string.clone()),
+            replay_input("y", string),
+        ]));
         let result = run(&q, Expect::Error, TEST_TIMEOUT);
-        let reason = result.replay[&ObligationId(0)].as_ref().as_ref().err();
         assert_eq!(
-            reason.map(String::as_str),
+            replay_error(&result.replay),
             Some("input y: needs more than 65536 materialized elements")
         );
     }
@@ -385,9 +386,9 @@ mod tests {
         let mut q = site_query();
         q.body.push_str("(assert ordinary)(declare-const n Int)(assert (= n 1))(declare-const z Int)(assert (= z 0))(declare-const a (Array Int Int))(assert (= (select a 0) 0))");
         q.probes.extend(["n", "z", "a"].map(str::to_owned));
-        q.replay.push(tminus_ir::ReplayInput {
-            name: "s".into(),
-            value: Ok(tminus_ir::ReplayShape::Slice {
+        q.replay = Some(Ok(vec![replay_input(
+            "s",
+            tminus_ir::ReplayShape::Slice {
                 elem: tminus_ir::ReplayScalar::Int,
                 offset: ProbeId(3),
                 len: ProbeId(2),
@@ -397,12 +398,11 @@ mod tests {
                     selected: ProbeId(1),
                     contents: ProbeId(4),
                 }],
-            }),
-        });
+            },
+        )]));
         let result = run(&q, Expect::Error, TEST_TIMEOUT);
-        let reason = result.replay[&ObligationId(0)].as_ref().as_ref().err();
         assert_eq!(
-            reason.map(String::as_str),
+            replay_error(&result.replay),
             Some("input s: slice length exceeds capacity")
         );
     }
@@ -518,7 +518,7 @@ mod tests {
                 goal: format!("(assert {goal})"),
                 assumptions,
                 witnesses: vec![],
-                replay: vec![],
+                replay: None,
                 probes: vec![],
                 raws: vec![],
                 config: EncoderConfig::default(),
@@ -532,7 +532,7 @@ mod tests {
         let ok_query = SmtQuery {
             string_literals: vec![],
             witnesses: vec![],
-            replay: vec![],
+            replay: None,
             probes: vec![],
             spec: "swap_ok".into(),
             logic: "ALL".into(),
@@ -580,7 +580,7 @@ mod tests {
         let restricted_query = SmtQuery {
             string_literals: vec![],
             witnesses: vec![],
-            replay: vec![],
+            replay: None,
             probes: vec![],
             spec: "bv_only".into(),
             logic: "QF_BV".into(),

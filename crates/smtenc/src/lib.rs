@@ -19,8 +19,7 @@
 //!     obligations: vec![],
 //!     smt_defs: vec![],
 //!     model_values: vec![],
-//!     replay_inputs: vec![],
-//!     replay_objects: vec![],
+//!     replay: None,
 //!     assumptions: vec![],
 //!     raws: vec![],
 //!     call_assumptions: vec![],
@@ -118,8 +117,8 @@ pub struct SmtQuery {
     pub goal: String,
     /// Per-obligation witness metadata referencing [`Self::probes`].
     pub witnesses: Vec<Witness>,
-    /// Native playback inputs referencing [`Self::probes`]. Empty unless the VC requests replay.
-    pub replay: Vec<tminus_ir::ReplayInput<ProbeId>>,
+    /// Native playback inputs referencing [`Self::probes`], present when the VC requests replay.
+    pub replay: Option<Result<Vec<tminus_ir::ReplayInput<ProbeId>>, String>>,
     /// Nullary probe constant names declared in [`Self::body`], indexed by [`ProbeId`].
     pub probes: Vec<String>,
     /// Assumption IDs encoded into [`Self::body`].

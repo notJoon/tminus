@@ -68,6 +68,8 @@ pub(crate) struct ReportSink<'a> {
     pub applied_contracts: BTreeMap<ContractId, Vec<ContractWitness>>,
     pub model_values: Vec<ModelValue>,
     pub replay_inputs: Vec<ReplayInput<TermId>>,
+    /// The first input without a replay shape disables playback for the spec.
+    pub replay_error: Option<String>,
     pub call_assumptions: Vec<CallAssumption>,
     seen_assumptions: HashSet<(String, CallAssumptionKind, &'a str, Option<&'a str>)>,
     seen_implementors: HashSet<(TypeId, Option<Span>, Option<SpecPath>)>,
@@ -663,14 +665,15 @@ impl<'a> Executor<'a> {
             let guard = self.terms.and(active, nonnil);
             self.record_value(scope, &format!("*input {name}"), "", guard, *elem, &data)?;
         }
-        if self.record_replay {
-            let value = self
-                .replay_shape(ty, val, REPLAY_DEPTH)
-                .map_err(|err| err.to_string());
-            self.reports.replay_inputs.push(ReplayInput {
-                name: name.into(),
-                value,
-            });
+        if self.record_replay && self.reports.replay_error.is_none() {
+            match self.replay_shape(ty, val, REPLAY_DEPTH) {
+                Ok(value) => self.reports.replay_inputs.push(ReplayInput {
+                    name: name.into(),
+                    ty,
+                    value,
+                }),
+                Err(err) => self.reports.replay_error = Some(format!("input {name}: {err}")),
+            }
         }
         Ok(())
     }
@@ -711,47 +714,48 @@ impl<'a> Executor<'a> {
                 len: *len,
                 term: *term,
             },
-            (Type::Slice { elem }, Val::Slice(slice)) => {
-                let (backing, offset) = slice.parts();
-                ReplayShape::Slice {
-                    elem: scalar(self.program.underlying(*elem)?)?,
-                    offset,
-                    len: slice.len,
-                    cap: slice.cap,
-                    backings: backing
-                        .iter()
-                        .map(|&(object, selected)| {
-                            Ok(ReplayBacking {
-                                object,
-                                selected,
-                                contents: self.storage.backing_array(object)?,
-                            })
+            (Type::Slice { elem }, Val::Slice(slice)) => ReplayShape::Slice {
+                elem: scalar(self.program.underlying(*elem)?)?,
+                offset: slice.offset,
+                len: slice.len,
+                cap: slice.cap,
+                backings: slice
+                    .backing
+                    .iter()
+                    .map(|&(object, selected)| {
+                        Ok(ReplayBacking {
+                            object,
+                            selected,
+                            contents: self.storage.backing_array(object)?,
                         })
-                        .collect::<Result<_, VcError>>()?,
-                }
-            }
+                    })
+                    .collect::<Result<_, VcError>>()?,
+            },
             (ty, Val::Scalar(term)) => ReplayShape::Scalar(scalar(ty)?, *term),
             (ty, _) => return unsupported!("replay of {ty:?}"),
         })
     }
 
+    /// Package variables keep `input` set for pointer choices, so they are classified first.
     pub(crate) fn replay_objects(&self) -> Vec<ReplayObject> {
-        if !self.record_replay {
-            return Vec::new();
-        }
         let mut objects: Vec<_> = self
             .storage
             .objects
             .iter()
-            .map(|obj| ReplayObject {
-                input: obj.input,
-                global: None,
+            .map(|obj| {
+                if obj.input {
+                    ReplayObject::Input
+                } else {
+                    ReplayObject::Outside
+                }
             })
             .collect();
         for (&index, global) in self.global_objects.iter().zip(&self.program.globals) {
-            objects[index] = ReplayObject {
-                input: false,
-                global: (!global.name.contains('.')).then(|| global.name.clone()),
+            // Variables of other packages carry a qualified name.
+            objects[index] = if global.name.contains('.') {
+                ReplayObject::Outside
+            } else {
+                ReplayObject::Global(global.name.clone())
             };
         }
         objects

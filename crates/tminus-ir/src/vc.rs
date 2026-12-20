@@ -27,10 +27,8 @@ pub struct VerificationConditions {
     /// Applied contracts, including predicates without a result-to-predicate witness edge.
     pub applied_contracts: BTreeMap<ContractId, Vec<ContractWitness>>,
     pub model_values: Vec<ModelValue>,
-    /// Initial input values for native playback. Never part of the verification query.
-    pub replay_inputs: Vec<ReplayInput<TermId>>,
-    /// Storage objects that replay inputs can select, indexed by object ID minus one.
-    pub replay_objects: Vec<ReplayObject>,
+    /// Initial inputs for native playback, present only when requested. Never part of the query.
+    pub replay: Option<ReplayCapture>,
     pub call_assumptions: Vec<CallAssumption>,
     pub spec: String,
     pub smt_defs: Vec<String>,
@@ -150,18 +148,32 @@ pub struct ReplayBacking<T> {
     pub contents: T,
 }
 
-/// Initial value of one named harness input. `value` records why replay is unavailable.
+/// Initial value of one named harness input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplayInput<T> {
     pub name: String,
-    pub value: Result<ReplayShape<T>, String>,
+    pub ty: TypeId,
+    pub value: ReplayShape<T>,
 }
 
+/// Harness inputs, or why one of them has no replay shape, and the storage they can select.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplayCapture {
+    pub inputs: Result<Vec<ReplayInput<TermId>>, String>,
+    /// Indexed by object ID minus one.
+    pub objects: Vec<ReplayObject>,
+}
+
+/// Who owns a storage object that a replayed pointer or slice selects.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ReplayObject {
-    pub input: bool,
-    /// Name of the variable in the scanned package that owns this storage.
-    pub global: Option<String>,
+pub enum ReplayObject {
+    /// Allocated for a harness input.
+    Input,
+    /// A variable of the scanned package.
+    Global(String),
+    /// Anything playback cannot name.
+    #[default]
+    Outside,
 }
 
 /// Concrete input value from one solver model.

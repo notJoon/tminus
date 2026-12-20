@@ -496,24 +496,36 @@ fn plan_scan_playback(
     if let Some(reason) = row_reason {
         return Err(format!("{}: {reason}", site(first)?.1));
     }
-    let harness = program.func(spec.harness).map_err(|e| e.to_string())?;
-    let params = crate::scan_playback::callee_params(program, harness)?;
+    let capture = vc.replay.as_ref().ok_or("scan has no replay capture")?;
+    // A model renders at most once, since only the reported site depends on the obligation.
+    let mut failed = vec![false; result.replay.len()];
     let mut reasons = Vec::new();
     for id in result.models.keys() {
         let (ob, site) = site(id)?;
-        let attempt = (|| {
-            if let Some(reason) = Replay::skip_reason(ob.kind) {
-                return Err(reason.to_owned());
-            }
-            let inputs = match result.replay.get(id).map(AsRef::as_ref) {
-                Some(Ok(inputs)) => inputs.as_slice(),
-                Some(Err(reason)) => return Err(reason.clone()),
-                // A call without named inputs needs no model values.
-                None if vc.replay_inputs.is_empty() => &[],
-                None => return Err("no replay model".into()),
-            };
-            crate::scan_playback::render(program, replay, &params, inputs, &vc.replay_objects)
-        })();
+        if let Some(reason) = Replay::skip_reason(ob.kind) {
+            reasons.push(format!("{site}: {reason}"));
+            continue;
+        }
+        let Some(model) = result.replay.iter().position(|(ids, _)| ids.contains(id)) else {
+            reasons.push(format!("{site}: no replay model"));
+            continue;
+        };
+        if std::mem::replace(&mut failed[model], true) {
+            continue;
+        }
+        let attempt = result.replay[model]
+            .1
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|values| {
+                let inputs = capture.inputs.as_ref().map_err(Clone::clone)?;
+                let args: Vec<_> = inputs
+                    .iter()
+                    .zip(values)
+                    .map(|(input, value)| (input.name.as_str(), input.ty, value))
+                    .collect();
+                crate::scan_playback::render(program, replay, &args, &capture.objects)
+            });
         match attempt {
             Ok(test) => return Ok(Replay::scan(program, ob, site, test)),
             Err(reason) => reasons.push(format!("{site}: {reason}")),

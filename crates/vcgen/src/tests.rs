@@ -304,13 +304,7 @@ fn ordinary_generation_ignores_replay_metadata() {
     wire["specs"][0]["replay"] = json!({"package":"p","func":"F"});
     wire["funcs"][2]["body"][0]["input"] = json!("d");
     let p = check(wire);
-    assert_eq!(
-        crate::generate_for_replay(&p, 0)
-            .unwrap()
-            .replay_inputs
-            .len(),
-        1
-    );
-    let vc = generate(&p, 0).unwrap();
-    assert!(vc.replay_inputs.is_empty() && vc.replay_objects.is_empty());
+    let replay = crate::generate_for_replay(&p, 0).unwrap().replay.unwrap();
+    assert_eq!(replay.inputs.unwrap().len(), 1);
+    assert!(generate(&p, 0).unwrap().replay.is_none());
 }

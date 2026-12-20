@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::Duration;
 use tminus_ir::ir::{Func, LocalDecl, Program, Spec, Stmt, TrapKind, Type};
 use tminus_ir::{Obligation, ObligationKind};
@@ -79,41 +80,56 @@ impl Replay {
     }
 
     fn run(&self, pkg_dir: &Path, timeout: Duration) -> PlaybackResult {
-        let result = if let Some(scan) = &self.scan {
-            let start = std::time::Instant::now();
-            let (path, tests) = match scan_package(pkg_dir, timeout) {
-                Ok(pkg) => pkg,
-                Err(result) => return result,
-            };
-            let import_path = (scan.package != "main").then_some(path.as_str());
-            run_test(
-                pkg_dir,
-                Some(&tests),
-                |id| scan_sources(scan, import_path, id),
-                timeout.saturating_sub(start.elapsed()),
-            )
-        } else {
-            let Some(pkg_name) = detect_package_name(pkg_dir) else {
-                return PlaybackResult {
-                    status: "error".into(),
-                    detail: format!(
-                        "could not determine Go package name in {}",
-                        pkg_dir.display()
-                    ),
+        let (result, classify): (_, fn(&Self, bool, &str) -> PlaybackResult) =
+            if let Some(scan) = &self.scan {
+                let start = std::time::Instant::now();
+                let (path, tests) = match scan_package(pkg_dir, timeout) {
+                    Ok(pkg) => pkg,
+                    Err(err) if err.kind() == io::ErrorKind::TimedOut => return timed_out(),
+                    Err(err) => {
+                        return PlaybackResult {
+                            status: "error".into(),
+                            detail: format!("go list: {err}"),
+                        };
+                    }
                 };
-            };
-            run_test(
-                pkg_dir,
-                None,
-                |id| {
+                let import_path = (scan.package != "main").then_some(path.as_str());
+                let files = |id: &str| {
+                    // Existing test files would add initializers and TestMain that the scan never saw.
+                    let mut files: Vec<_> = tests.iter().map(|name| (name.clone(), None)).collect();
+                    files.extend(
+                        scan_sources(scan, import_path, id)
+                            .into_iter()
+                            .map(|(name, source)| (name, Some(source))),
+                    );
+                    files
+                };
+                (
+                    run_test(pkg_dir, files, timeout.saturating_sub(start.elapsed())),
+                    Self::classify_scan,
+                )
+            } else {
+                let Some(pkg_name) = detect_package_name(pkg_dir) else {
+                    return PlaybackResult {
+                        status: "error".into(),
+                        detail: format!(
+                            "could not determine Go package name in {}",
+                            pkg_dir.display()
+                        ),
+                    };
+                };
+                let files = |id: &str| {
                     vec![(
                         format!("z_tminus_playback_{id}_test.go"),
-                        test_source(&pkg_name, &format!("TestTminusPlayback_{id}"), &self.call),
+                        Some(test_source(
+                            &pkg_name,
+                            &format!("TestTminusPlayback_{id}"),
+                            &self.call,
+                        )),
                     )]
-                },
-                timeout,
-            )
-        };
+                };
+                (run_test(pkg_dir, files, timeout), Self::classify)
+            };
         match result {
             Ok(output) => {
                 let combined = format!(
@@ -121,16 +137,9 @@ impl Replay {
                     String::from_utf8_lossy(&output.stdout),
                     String::from_utf8_lossy(&output.stderr)
                 );
-                if self.scan.is_some() {
-                    self.classify_scan(output.status.success(), &combined)
-                } else {
-                    self.classify(output.status.success(), &combined)
-                }
+                classify(self, output.status.success(), &combined)
             }
-            Err(err) if err.kind() == io::ErrorKind::TimedOut => PlaybackResult {
-                status: "timeout".into(),
-                detail: "playback timed out".into(),
-            },
+            Err(err) if err.kind() == io::ErrorKind::TimedOut => timed_out(),
             Err(err) => PlaybackResult {
                 status: "error".into(),
                 detail: format!("run playback test: {err}"),
@@ -138,16 +147,14 @@ impl Replay {
         }
     }
 
+    /// Scans add evidence that the generated test ran and that the call returned or panicked.
     fn classify_scan(&self, success: bool, output: &str) -> PlaybackResult {
-        if output.contains("PLAYBACK_PANIC:") {
+        if marker(output, "PLAYBACK_PANIC:").is_some() {
             return self.classify(success, output);
         }
-        let reason = if let Some((_, reason)) = output
-            .lines()
-            .find_map(|line| line.split_once("PLAYBACK_EXIT:"))
-        {
-            reason.trim().to_owned()
-        } else if success && !output.contains("PLAYBACK_RETURNED") {
+        let reason = if let Some(reason) = marker(output, "PLAYBACK_EXIT:") {
+            reason.to_owned()
+        } else if output.contains("no tests to run") {
             "playback test did not run".into()
         } else if !success && output.contains("[build failed]") {
             let error = output
@@ -167,11 +174,7 @@ impl Replay {
 
     fn classify(&self, success: bool, output: &str) -> PlaybackResult {
         let call = &self.call;
-        let marker = |prefix: &str| {
-            output
-                .lines()
-                .find_map(|line| line.split_once(prefix).map(|(_, msg)| msg.trim()))
-        };
+        let marker = |prefix| marker(output, prefix);
         if let Some(msg) = marker("PLAYBACK_PANIC:") {
             if let Some((file, line)) = marker("PLAYBACK_ASSUME: ").and_then(|s| s.rsplit_once(':'))
                 && !self.panic_site.as_ref().is_some_and(|(path, expected)| {
@@ -216,39 +219,48 @@ fn panic_site(program: &Program, ob: &Obligation) -> Option<(PathBuf, u32)> {
     }
 }
 
-fn scan_package(
-    pkg_dir: &Path,
-    timeout: Duration,
-) -> Result<(String, Vec<String>), PlaybackResult> {
-    let error = |detail: String| PlaybackResult {
-        status: "error".into(),
-        detail,
-    };
-    let output = crate::process::output(
+fn timed_out() -> PlaybackResult {
+    PlaybackResult {
+        status: "timeout".into(),
+        detail: "playback timed out".into(),
+    }
+}
+
+/// Message after the first occurrence of `prefix` in the test output.
+fn marker<'o>(output: &'o str, prefix: &str) -> Option<&'o str> {
+    output
+        .lines()
+        .find_map(|line| line.split_once(prefix).map(|(_, msg)| msg.trim()))
+}
+
+/// Import path and existing test files of a package, asked once per directory for the run.
+fn scan_package(pkg_dir: &Path, timeout: Duration) -> io::Result<(String, Vec<String>)> {
+    static PACKAGES: Mutex<BTreeMap<PathBuf, (String, Vec<String>)>> = Mutex::new(BTreeMap::new());
+    if let Some(known) = PACKAGES.lock().unwrap().get(pkg_dir) {
+        return Ok(known.clone());
+    }
+    let stdout = crate::process::checked_output(
         Command::new("go")
             .current_dir(pkg_dir)
             .args(["list", "-f", "{{.ImportPath}}{{range .TestGoFiles}}{{println}}{{.}}{{end}}{{range .XTestGoFiles}}{{println}}{{.}}{{end}}", "."]),
         &[],
         timeout,
-    )
-    .map_err(|err| match err.kind() {
-        io::ErrorKind::TimedOut => PlaybackResult {
-            status: "timeout".into(),
-            detail: "playback timed out".into(),
-        },
-        _ => error(format!("go list: {err}")),
-    })?;
-    let text = String::from_utf8_lossy(&output.stdout);
+    )?;
+    let text = String::from_utf8_lossy(&stdout);
     let mut lines = text.lines();
-    match lines.next() {
-        Some(path) if output.status.success() && !path.is_empty() => {
-            Ok((path.to_owned(), lines.map(str::to_owned).collect()))
-        }
-        _ => Err(error(format!(
-            "go list: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))),
-    }
+    let path = lines
+        .next()
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| io::Error::other("no import path"))?;
+    let package = (
+        path.to_owned(),
+        lines.map(str::to_owned).collect::<Vec<_>>(),
+    );
+    PACKAGES
+        .lock()
+        .unwrap()
+        .insert(pkg_dir.to_owned(), package.clone());
+    Ok(package)
 }
 
 const RECOVER: &str = r#"defer func() {
@@ -299,7 +311,6 @@ fn scan_sources(scan: &ScanTest, import_path: Option<&str>, id: &str) -> Vec<(St
 	{RECOVER}
 	call()
 	returned = true
-	t.Log("PLAYBACK_RETURNED")
 }}
 "#
         )
@@ -345,11 +356,10 @@ pub fn run_playback(
     }
 }
 
-/// Runs `TestTminusPlayback_<id>` with generated files added to the package by overlay.
+/// Runs `TestTminusPlayback_<id>` with overlay files keyed by name. `None` deletes a file.
 fn run_test(
     pkg_dir: &Path,
-    scan_tests: Option<&[String]>,
-    sources: impl FnOnce(&str) -> Vec<(String, String)>,
+    files: impl FnOnce(&str) -> Vec<(String, Option<String>)>,
     timeout: Duration,
 ) -> io::Result<std::process::Output> {
     // An overlay keeps concurrent go test commands from seeing each other's generated files.
@@ -365,11 +375,12 @@ fn run_test(
         }
     };
     let mut replace = serde_json::Map::new();
-    for name in scan_tests.unwrap_or_default() {
-        replace.insert(name.clone(), "".into());
-    }
     let mut guards = Vec::new();
-    for (n, (name, source)) in sources(&id).into_iter().enumerate() {
+    for (n, (name, source)) in files(&id).into_iter().enumerate() {
+        let Some(source) = source else {
+            replace.insert(name, "".into());
+            continue;
+        };
         let (mut file, guard) =
             TempFileGuard::create(temp.join(format!("_tminus_playback_{id}_{n}.src")))?;
         file.write_all(source.as_bytes())?;
@@ -380,9 +391,7 @@ fn run_test(
     crate::process::output(
         Command::new("go")
             .current_dir(pkg_dir)
-            .arg("test")
-            .args(scan_tests.map(|_| "-v"))
-            .arg("-overlay")
+            .args(["test", "-overlay"])
             .arg(&overlay.0)
             .args([
                 "-count=1",
@@ -567,10 +576,14 @@ mod tests {
         let replay = serde_json::from_value(json!({"package":"p","func":"F",
             "params":[{"name":"s","type":"string"}]}))
         .unwrap();
-        let local = serde_json::from_value(json!({"name":"s","type":0})).unwrap();
-        let inputs = [("s".into(), tminus_ir::ReplayValue::Bytes(b"@ID@".to_vec()))];
-        let scan =
-            crate::scan_playback::render(&program, &replay, &[&local], &inputs, &[]).unwrap();
+        let value = tminus_ir::ReplayValue::Bytes(b"@ID@".to_vec());
+        let scan = crate::scan_playback::render(
+            &program,
+            &replay,
+            &[("s", tminus_ir::ir::TypeId(0), &value)],
+            &[],
+        )
+        .unwrap();
         for path in [None, Some("example.org/p")] {
             assert!(scan_sources(&scan, path, "7")[0].1.contains(r#""@ID@""#));
         }
@@ -624,15 +637,15 @@ mod tests {
             (panic.status.as_str(), panic.detail.as_str()),
             ("reproduced", "nil_deref at p.go:3:1 -> runtime error: boom")
         );
-        assert_eq!(replay.classify_scan(true, "ok").status, "error");
-        assert!(
-            replay
-                .classify_scan(true, "ok")
-                .detail
-                .contains("playback test did not run")
+        let idle = replay.classify_scan(true, "ok  \texample.org/p\t0.1s [no tests to run]");
+        assert_eq!(
+            (idle.status.as_str(), idle.detail.as_str()),
+            ("error", "nil_deref at p.go:3:1: playback test did not run")
         );
         assert_eq!(
-            replay.classify_scan(true, "PLAYBACK_RETURNED").status,
+            replay
+                .classify_scan(true, "ok  \texample.org/p\t0.1s")
+                .status,
             "spurious"
         );
         assert!(

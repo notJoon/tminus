@@ -1148,7 +1148,7 @@ fn safety_scan_keeps_a_model_when_the_remaining_goal_is_unknown() {
                 values: vec![],
             })
             .collect(),
-        replay: vec![],
+        replay: None,
         string_literals: vec![],
         assumptions: vec![],
         raws: vec![],

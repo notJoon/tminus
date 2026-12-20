@@ -98,7 +98,7 @@ def main():
                 raise SystemExit(f"{package}: scan failed with exit {run.returncode}")
             rows = json.loads(report.read_text())
             if args.playback:
-                playback_rows[package] = [row for row in rows if row["verdict"] == "sat"]
+                playback_rows[package] = rows
             timeouts[package] = [row["id"] for row in rows if row["verdict"] == "timeout"]
             timeout_stages[package] = {
                 row["id"]: (row.get("error") or {}).get("stage", "solver")

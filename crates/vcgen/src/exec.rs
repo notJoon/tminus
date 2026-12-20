@@ -10,7 +10,7 @@ use tminus_ir::ir::{
 use tminus_ir::term::{TermId, TermOp, Ty};
 use tminus_ir::{
     Assumption, CallAssumptionKind, CheckedProgram, IrError, Obligation, ObligationKind, Origin,
-    RawBind, RawId, RawSmt, VerificationConditions, WitnessScope,
+    RawBind, RawId, RawSmt, ReplayCapture, VerificationConditions, WitnessScope,
 };
 
 use crate::call::ActiveCall;
@@ -134,8 +134,13 @@ fn generate_on_stack(
     }
 
     Ok(VerificationConditions {
-        replay_objects: exec.replay_objects(),
-        replay_inputs: exec.reports.replay_inputs,
+        replay: record_replay.then(|| ReplayCapture {
+            objects: exec.replay_objects(),
+            inputs: match exec.reports.replay_error.take() {
+                Some(reason) => Err(reason),
+                None => Ok(std::mem::take(&mut exec.reports.replay_inputs)),
+            },
+        }),
         applied_contracts: exec.reports.applied_contracts,
         spec: spec.id.clone(),
         smt_defs: spec.smt_defs.iter().map(|d| d.text.clone()).collect(),
