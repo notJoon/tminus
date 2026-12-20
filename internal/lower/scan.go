@@ -421,9 +421,11 @@ func scanReplay(pkg *types.Package, f *types.Func) *ir.ScanReplay {
 		r.Skip = "generic entry point"
 	}
 	for _, name := range pkg.Scope().Names() {
+		if r.Skip != "" {
+			break
+		}
 		if strings.HasPrefix(name, "tminus") || strings.HasPrefix(name, "Tminus") || slices.Contains([]string{"true", "new", "make", "int", "any"}, name) {
 			r.Skip = fmt.Sprintf("package declares %s, which playback reserves", name)
-			break
 		}
 	}
 	imports := make(map[*types.Package]string)
