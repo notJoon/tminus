@@ -5,7 +5,7 @@ use crate::playback::{Replay, run_playback};
 use runner::report::{BuildError, ReportedAssumption, ReportedObligation, SpecResult};
 use smtenc::{EncoderConfig, encode};
 use smtsolve::{SolverOutcome, Verdict, run_for_spec_with_progress};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::env;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -409,29 +409,29 @@ fn private_input_assumptions(
         return Vec::new();
     }
     let included = obligations.iter().enumerate().filter(|(_, ob)| ob.included);
-    let mut roots = vc.private_inputs.premises.clone();
-    let mut include =
-        |i: usize| roots.extend([vc.obligations[i].guard, vc.obligations[i].predicate]);
-    if verdict == "sat" {
+    // A sat verdict depends on the counterexample the report shows, unsat on every included check.
+    let selected: Vec<usize> = if verdict == "sat" {
         let mut failures = included
             .filter(|(_, ob)| ob.model.is_some())
             .map(|(i, _)| i);
         let failure = if opts.query == QueryKind::Scan {
             failures.min_by_key(|&i| crate::output::scan_priority(&obligations[i]))
         } else if opts.plan_playback {
-            playback_obligation(vc, failures)
+            playback_obligation(vc, failures.map(|i| ObligationId(i as u32)))
+                .map(ObligationId::index)
         } else {
             failures.next()
         };
-        if let Some(i) = failure {
-            include(i);
-        }
+        failure.into_iter().collect()
     } else {
-        for (i, _) in included {
-            include(i);
-        }
-    }
-    let choices = referenced_choices(vc, roots);
+        included.map(|(i, _)| i).collect()
+    };
+    let roots = vc.private_inputs.premises.iter().copied().chain(
+        selected
+            .iter()
+            .flat_map(|&i| [vc.obligations[i].guard, vc.obligations[i].predicate]),
+    );
+    let choices = referenced_choices(vc, roots.collect());
     vc.private_inputs
         .term_ranges
         .iter()
@@ -446,12 +446,23 @@ fn private_input_assumptions(
         .collect()
 }
 
+/// Choice variables reachable from `pending`, following the same edges as witness collection.
 fn referenced_choices(vc: &VerificationConditions, mut pending: Vec<TermId>) -> BTreeSet<usize> {
+    let mut contracts = HashMap::<TermId, Vec<TermId>>::new();
+    for witness in vc.applied_contracts.values().flatten() {
+        contracts
+            .entry(witness.result)
+            .or_default()
+            .push(witness.predicate);
+    }
     let mut choices = BTreeSet::new();
     let mut visited = vec![false; vc.terms.len()];
     while let Some(id) = pending.pop() {
         if std::mem::replace(&mut visited[id.index()], true) {
             continue;
+        }
+        if let Some(predicates) = contracts.get(&id) {
+            pending.extend(predicates);
         }
         let node = &vc.terms[id];
         match node.op {
@@ -518,15 +529,12 @@ fn solve(
     ))
 }
 
+/// The first candidate whose obligation can be replayed, or the first candidate.
 fn playback_obligation(
     vc: &VerificationConditions,
-    candidates: impl Iterator<Item = usize>,
-) -> Option<usize> {
-    candidates.min_by_key(|&i| {
-        vc.obligations
-            .get(i)
-            .is_none_or(|ob| Replay::skip_reason(ob.kind).is_some())
-    })
+    candidates: impl Iterator<Item = ObligationId>,
+) -> Option<ObligationId> {
+    candidates.min_by_key(|id| Replay::skip_reason(vc.obligations[id.index()].kind).is_some())
 }
 
 fn plan_playback(
@@ -538,10 +546,14 @@ fn plan_playback(
     if !vc.call_assumptions.is_empty() {
         return Err("harness depends on abstract/external assumptions".into());
     }
-    let i = playback_obligation(vc, result.models.keys().map(|id| id.index()))
+    let id = playback_obligation(vc, result.models.keys().copied())
         .ok_or("no counterexample model available")?;
-    let ob = vc.obligations.get(i).ok_or("missing witness obligation")?;
-    Replay::prepare(program, spec, ob, &result.models[&ObligationId(i as u32)])
+    Replay::prepare(
+        program,
+        spec,
+        &vc.obligations[id.index()],
+        &result.models[&id],
+    )
 }
 
 /// Renders the first failing obligation, in obligation order, whose model can be rebuilt in Go.

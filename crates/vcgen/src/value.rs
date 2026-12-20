@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use num_bigint::BigInt;
-use tminus_ir::ir::{ContractId, File, LocalDecl, Operand, Program, Span, SpecPath, Type, TypeId};
+use tminus_ir::ir::{
+    ContractId, Field, File, LocalDecl, Operand, Program, Span, SpecPath, Type, TypeId,
+};
 use tminus_ir::term::{TermId, TermOp, Ty, int_range};
 use tminus_ir::{
     Assumption, CallAssumption, CallAssumptionKind, CallTarget, ContractWitness, ModelValue,
@@ -328,40 +330,19 @@ impl<'a> Executor<'a> {
                     payload: self.terms.math_int(self.ifaces.boxes.len()),
                 })
             }
-            Type::Struct { fields } => Ok(Val::Struct(
-                fields
+            Type::Struct { fields } => Ok(Val::Struct(match choice {
+                Choice::Input {
+                    allow_pointer,
+                    path,
+                } => fields
                     .iter()
-                    .map(|f| {
-                        let Choice::Input {
-                            allow_pointer,
-                            path,
-                        } = choice
-                        else {
-                            return self.fresh_val(f.ty, Choice::Component, ctx);
-                        };
-                        if f.name == "_" {
-                            return self.zero_val(f.ty);
-                        }
-                        let field = format!("{path}.{}", f.name);
-                        let start = self.terms.table.len();
-                        let value = self.fresh_val(
-                            f.ty,
-                            Choice::Input {
-                                allow_pointer,
-                                path: &field,
-                            },
-                            ctx,
-                        )?;
-                        if self.spec.private_inputs.contains_key(&field) {
-                            self.reports
-                                .private_inputs
-                                .term_ranges
-                                .insert(field, start..self.terms.table.len());
-                        }
-                        Ok(value)
-                    })
+                    .map(|f| self.fresh_input_field(f, allow_pointer, path, ctx))
                     .collect::<Result<_, _>>()?,
-            )),
+                _ => fields
+                    .iter()
+                    .map(|f| self.fresh_val(f.ty, Choice::Component, ctx))
+                    .collect::<Result<_, _>>()?,
+            })),
             Type::Pointer { elem, .. } => {
                 let pointee = match choice {
                     _ if ctx.call.is_some() => return unsupported!("symbolic pointer result"),
@@ -472,6 +453,33 @@ impl<'a> Executor<'a> {
                 self.domain_value(id, ctx.origin.clone(), var_tid)
             }
         }
+    }
+
+    /// Synthesizes one field of a struct input and records the terms of a tracked private field.
+    fn fresh_input_field(
+        &mut self,
+        field: &Field,
+        allow_pointer: bool,
+        path: &str,
+        ctx: &CreationContext<'a>,
+    ) -> Result<Val, VcError> {
+        if field.name == "_" {
+            return self.zero_val(field.ty);
+        }
+        let path = format!("{path}.{}", field.name);
+        let start = self.terms.table.len();
+        let choice = Choice::Input {
+            allow_pointer,
+            path: &path,
+        };
+        let value = self.fresh_val(field.ty, choice, ctx)?;
+        if self.spec.private_inputs.contains_key(&path) {
+            self.reports
+                .private_inputs
+                .term_ranges
+                .insert(path, start..self.terms.table.len());
+        }
+        Ok(value)
     }
 
     pub(crate) fn zero_val(&mut self, ty_id: TypeId) -> Result<Val, VcError> {
@@ -694,42 +702,14 @@ impl<'a> Executor<'a> {
                 Err(err) => self.reports.replay_error = Some(format!("input {name}: {err}")),
             }
         }
-        self.record_input_witness(name, ty, val, active)
-    }
-
-    fn record_input_witness(
-        &mut self,
-        name: &str,
-        ty: TypeId,
-        val: &Val,
-        active: TermId,
-    ) -> Result<(), VcError> {
-        let input_type = self.program.underlying(ty)?;
-        if let (Val::Struct(values), Type::Struct { fields }) = (val, input_type) {
-            for (field, value) in fields.iter().zip(values) {
-                if field.name == "_" {
-                    continue;
-                }
-                self.record_input_witness(
-                    &format!("{name}.{}", field.name),
-                    field.ty,
-                    value,
-                    active,
-                )?;
-            }
-            return Ok(());
-        }
-        let scope = WitnessScope::Input;
-        self.record_value(scope, &format!("input {name}"), "", active, ty, val)?;
-        if let (Val::Ptr(ptr), Type::Pointer { elem, .. }) = (val, input_type) {
-            let data = self.deref(*ptr, *elem)?;
-            let zero = self.terms.math_int(0);
-            let nil = self.terms.eq(*ptr, zero);
-            let nonnil = self.terms.not(nil);
-            let guard = self.terms.and(active, nonnil);
-            self.record_value(scope, &format!("*input {name}"), "", guard, *elem, &data)?;
-        }
-        Ok(())
+        self.record_value(
+            WitnessScope::Input,
+            &format!("input {name}"),
+            "",
+            active,
+            ty,
+            val,
+        )
     }
 
     /// Initial value structure of a harness input, read before the harness writes to it.
@@ -1042,6 +1022,17 @@ impl<'a> Executor<'a> {
             active,
             ty,
         });
+        // An input pointer also shows its pointee while it is non-nil.
+        if scope == WitnessScope::Input
+            && let (Val::Ptr(ptr), Type::Pointer { elem, .. }) = (val, self.program.underlying(ty)?)
+        {
+            let data = self.deref(*ptr, *elem)?;
+            let zero = self.terms.math_int(0);
+            let nil = self.terms.eq(*ptr, zero);
+            let nonnil = self.terms.not(nil);
+            let guard = self.terms.and(active, nonnil);
+            self.record_value(scope, &format!("*{label}"), suffix, guard, *elem, &data)?;
+        }
         Ok(())
     }
 }

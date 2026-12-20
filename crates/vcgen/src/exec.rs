@@ -396,9 +396,7 @@ impl<'a> Executor<'a> {
             Stmt::Assume { origin, cond } => {
                 let cond = self.eval_bool(frame, cond, "Assume")?;
                 let term = self.terms.implies(active, cond);
-                if !self.spec.private_inputs.is_empty() {
-                    self.reports.private_inputs.premises.push(term);
-                }
+                self.reports.private_inputs.premises.push(term);
                 self.assumptions.push(Assumption {
                     term,
                     origin: frame.to_origin(origin),
