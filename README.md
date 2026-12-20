@@ -107,6 +107,9 @@ inputs. Slices of scalar elements can share overlapping windows, including with
 package arrays and slices. Scans reject mutable package state and storage
 overlaps the executor cannot represent. Interface and nested pointer inputs
 produce a diagnostic.
+
+Method scans allow nil pointer receivers. Struct inputs can include arbitrary values for unexported fields. A witness in this model may violate a receiver invariant or a documented caller precondition. To check states reachable through a public API, construct the receiver and make the calls in a Go harness.
+
 A leading `tm.Assume(d != 0)` in the target function restricts its
 scan inputs. Entry premises accept expressions over inputs without function
 calls or address-taking. At ordinary Go runtime a false premise panics.
