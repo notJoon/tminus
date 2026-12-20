@@ -19,6 +19,15 @@ pub fn checked_output(cmd: &mut Command, input: &[u8], timeout: Duration) -> io:
 }
 
 pub fn output(cmd: &mut Command, input: &[u8], timeout: Duration) -> io::Result<Output> {
+    output_with_timeout(cmd, input, timeout, |_| {})
+}
+
+pub fn output_with_timeout(
+    cmd: &mut Command,
+    input: &[u8],
+    timeout: Duration,
+    on_timeout: impl FnOnce(&[u8]),
+) -> io::Result<Output> {
     if timeout.is_zero() {
         return Err(io::ErrorKind::TimedOut.into());
     }
@@ -59,6 +68,9 @@ pub fn output(cmd: &mut Command, input: &[u8], timeout: Duration) -> io::Result<
                     .status();
                 let _ = child.kill();
                 child.wait()?;
+                if let Ok(bytes) = out.join().unwrap() {
+                    on_timeout(&bytes);
+                }
                 return Err(io::ErrorKind::TimedOut.into());
             }
             thread::sleep(remaining.min(Duration::from_millis(2)));

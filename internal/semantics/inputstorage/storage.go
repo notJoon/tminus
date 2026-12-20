@@ -60,3 +60,13 @@ func StatelessAssignment(i *int) {
 	}
 	_ = a
 }
+
+type Window struct {
+	Bounds struct{ offset int }
+}
+
+func (w Window) Offset() int { return w.Bounds.offset }
+
+type Position struct{ Offset int }
+
+func (p *Position) Valid() bool { return p != nil && p.Offset >= 0 }

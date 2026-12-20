@@ -195,6 +195,9 @@ impl Report {
         }
         for row in &self.rows {
             let mut details = Vec::new();
+            if row.receiver_has_unexported_fields {
+                details.push("The symbolic receiver contains unexported fields. Reachability through the public API has not been checked.".into());
+            }
             if let Some(drift) = &row.ir_drift {
                 details.push(if drift.previous_verdict == row.verdict {
                     "covered code changed, verdict unchanged".into()

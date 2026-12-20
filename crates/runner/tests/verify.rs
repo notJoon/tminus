@@ -1866,8 +1866,13 @@ fn timeout_stops_vc_generation_and_continues_with_the_next_spec() {
         "{md}"
     );
     assert_eq!(rows[0]["error"]["message"], "timed out");
+    assert_eq!(rows[0]["error"]["stage"], "vc");
     assert!(
-        md.contains("verify: timed out within the --timeout 1s per-spec budget, which also covers discovery and lowering"),
+        rows[0]["timeout_stage_started_ms"].as_u64().unwrap()
+            <= rows[0]["elapsed_ms"].as_u64().unwrap()
+    );
+    assert!(
+        md.contains("vc: timed out within the --timeout 1s per-spec budget, which also covers discovery and lowering"),
         "{md}"
     );
     let hash = rows[0]["ir_hash"].as_str().unwrap();
@@ -2758,6 +2763,18 @@ fn symbolic_input_storage_agrees_with_go() {
             serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
         let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
         if mode == "scan" {
+            assert_eq!(row("Window.Offset")["verdict"], "unsat");
+            assert_eq!(row("Window.Offset")["receiver_has_unexported_fields"], true);
+            assert_eq!(row("Window.Offset")["conditional"], false);
+            assert!(
+                row("Position.Valid")
+                    .get("receiver_has_unexported_fields")
+                    .is_none()
+            );
+            assert!(
+                String::from_utf8_lossy(&out.stdout)
+                    .contains("Reachability through the public API")
+            );
             for name in [
                 "ConsistentWindow",
                 "DistinctBacking",
