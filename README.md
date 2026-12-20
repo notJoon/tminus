@@ -18,7 +18,9 @@ Requires Go 1.27, Rust 1.100, and the Z3 library. For a custom Z3 install, set `
 mise run install
 ```
 
-Add Cargo’s bin directory (normally `~/.cargo/bin`) to your PATH. Go imports use the active toolchain with `GOTOOLCHAIN=local`. See [Package loading](docs/specification.md#package-loading) for details.
+Add Cargo’s bin directory (normally `~/.cargo/bin`) to your PATH. Go imports use the active toolchain with `GOTOOLCHAIN=local`. If you set `GOROOT`, it must match the `go` binary on `PATH`. See [Package loading](docs/specification.md#package-loading) for details.
+
+For a coverage baseline on the 11 standard-library calibration packages, run `python3 scripts/scan_stdlib.py > coverage.json` with the installed binaries on PATH. The report counts decided verdicts separately from functions with safety obligations. Playback and classification are unmeasured.
 
 ## Usage
 

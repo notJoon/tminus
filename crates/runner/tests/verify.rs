@@ -2674,7 +2674,7 @@ func NeverReached(s []byte) byte {
         serde_json::from_slice(&fs::read(panic_report).unwrap()).unwrap();
     assert_eq!(rows[0]["obligations"][0]["kind"], "div_zero", "{}", rows[0]);
 
-    fs::write(panic_dir.0.join("panicinit.go"), "package panicinit\nvar x int\nvar _ = func() int {x=2; return 1}()\nfunc Constant() int {return 0}").unwrap();
+    fs::write(panic_dir.0.join("panicinit.go"), "package panicinit\nvar x int\nvar _ = func() int {x=2; return 1}()\nfunc Constant() int {return 0}\nfunc ReadGlobal() int {return x}").unwrap();
     fs::write(
         panic_dir.0.join("init_tminus_test.go"),
         r#"package panicinit
@@ -2692,7 +2692,7 @@ func VerifyStateful() { tm.Assert(x==0) }
         report.to_str().unwrap(),
     ]);
     assert_eq!(out.status.code(), Some(1));
-    let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
     let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
     assert_eq!(row("VerifyStateless")["verdict"], "unsat");
     assert_eq!(row("VerifyStateless")["conditional"], true);
@@ -2703,9 +2703,36 @@ func VerifyStateful() { tm.Assert(x==0) }
             .contains("successful package initialization")
     );
     assert_eq!(row("VerifyStateful")["error"]["stage"], "lower");
-    let out = cli(&["scan", panic_dir.0.to_str().unwrap(), "--only", "Constant"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stdout).contains("lower:"));
+    let stateful = cli(&[
+        "scan",
+        panic_dir.0.to_str().unwrap(),
+        "--only",
+        "ReadGlobal",
+    ]);
+    assert_eq!(stateful.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&stateful.stdout).contains("lower:"));
+    let out = cli(&[
+        "scan",
+        panic_dir.0.to_str().unwrap(),
+        "--only",
+        "Constant",
+        "--json",
+        report.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let rows: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(rows[0]["verdict"], "unsat");
+    assert_eq!(rows[0]["conditional"], true);
+    assert!(
+        rows[0]["assumptions"][0]["target"]
+            .as_str()
+            .unwrap()
+            .contains("successful package initialization")
+    );
 }
 
 #[test]
