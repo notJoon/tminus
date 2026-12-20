@@ -20,7 +20,7 @@ use verify::{QueryKind, VerificationMode, WorkerOptions};
 #[command(
     name = "tminus",
     subcommand_negates_reqs = true,
-    version,
+    version = concat!(env!("CARGO_PKG_VERSION"), " (", env!("TMINUS_REVISION"), ")"),
     about = "Verify specs and report counterexamples"
 )]
 struct Cli {

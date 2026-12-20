@@ -1,10 +1,13 @@
 """Measure the fixed Go standard-library calibration set. Emit one JSON report."""
 
+import argparse
 import collections
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -13,23 +16,46 @@ PACKAGES = ("encoding/hex", "encoding/binary", "unicode/utf8", "container/list",
             "math/bits", "strconv", "encoding/base64", "bytes", "strings", "sort", "net/netip")
 
 
-TIMEOUT_SECONDS = 5
+def executable(name):
+    path = shutil.which(name)
+    if path is None:
+        raise SystemExit(f"missing executable: {name}")
+    return Path(path).resolve()
+
+
+def fingerprint(path):
+    return dict(path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
 
 
 def main():
-    env = dict(os.environ, GOTOOLCHAIN="local")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--timeout", type=int, default=5, metavar="SECONDS")
+    args = parser.parse_args()
+    if args.timeout < 1:
+        parser.error("--timeout must be positive")
+    runner = executable(os.environ.get("TMINUS", "tminus"))
+    sibling = runner.with_name("tminus-lower")
+    lower = executable(os.environ.get("TMINUS_LOWER", str(sibling) if sibling.is_file() else "tminus-lower"))
+    env = dict(os.environ, GOTOOLCHAIN="local", TMINUS_LOWER=str(lower))
     root = Path(subprocess.check_output(["go", "env", "GOROOT"], env=env, text=True).strip())
+    version = subprocess.check_output([runner, "--version"], text=True).strip()
+    info = subprocess.check_output(["go", "version", "-m", lower], text=True, env=env)
+    revision = re.search(r"vcs\.revision=(\w+)", info)
+    tools = dict(runner=dict(**fingerprint(runner), version=version),
+                 lower=dict(**fingerprint(lower), revision=revision[1] if revision else None))
+    timeouts = {}
     packages = {}
     total = collections.Counter()
     rejected = collections.Counter()
     with tempfile.TemporaryDirectory() as temp:
         for package in PACKAGES:
             report = Path(temp, package.replace("/", "-") + ".json")
-            run = subprocess.run([os.environ.get("TMINUS", "tminus"), "scan", root / "src" / package,
-                                  "--timeout", str(TIMEOUT_SECONDS), "--json", report], env=env, stdout=subprocess.DEVNULL)
+            run = subprocess.run([runner, "scan", root / "src" / package,
+                                  "--timeout", str(args.timeout), "--json", report], env=env, stdout=subprocess.DEVNULL)
             if run.returncode not in (0, 1) or not report.exists():
                 raise SystemExit(f"{package}: scan failed with exit {run.returncode}")
             rows = json.loads(report.read_text())
+            timeouts[package] = [row["id"] for row in rows if row["verdict"] == "timeout"]
             counts = collections.Counter(functions=len(rows), lowered=0, with_obligations=0,
                                          decided=0, conditional=0, sat=0)
             for row in rows:
@@ -47,7 +73,7 @@ def main():
             packages[package] = counts
             total.update(counts)
     print(json.dumps(dict(go=subprocess.check_output(["go", "version"], text=True, env=env).strip(),
-                          timeout_seconds=TIMEOUT_SECONDS, packages=packages, total=total, errors=rejected,
+                          tools=tools, timeout_seconds=args.timeout, timeouts=timeouts, packages=packages, total=total, errors=rejected,
                           playback_confirmed=None, classification=None), indent=2))
 
 
