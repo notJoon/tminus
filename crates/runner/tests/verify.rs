@@ -1867,6 +1867,10 @@ fn timeout_stops_vc_generation_and_continues_with_the_next_spec() {
     );
     assert_eq!(rows[0]["error"]["message"], "timed out");
     assert_eq!(rows[0]["error"]["stage"], "vc");
+    assert!(rows[0].get("generated_obligation_count").is_none());
+    let reported = rows[1]["obligations"].as_array().unwrap();
+    assert!(!reported.is_empty());
+    assert_eq!(rows[1]["generated_obligation_count"], reported.len());
     assert!(
         rows[0]["timeout_stage_started_ms"].as_u64().unwrap()
             <= rows[0]["elapsed_ms"].as_u64().unwrap()

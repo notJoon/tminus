@@ -1,9 +1,9 @@
 # Roadmap: from experiment to tool
 
-Written 2026-12-14. This records why the project exists, where it stands
-against those reasons, and the order of work that turns it into something
-people other than its author can use. The spec-format decision this plan
-depends on is analysed in [Harness specs](HARNESS_SPECS.md).
+Written 2026-12-14, revised 2026-12-20. This records why the project exists,
+where it stands against those reasons, and the order of work that turns it
+into something people other than its author can use. The spec-format decision
+this plan depends on is analysed in [Harness specs](HARNESS_SPECS.md).
 
 ## Why the tool exists
 
@@ -14,94 +14,166 @@ Three motivations started the project.
 3. Stop proofs from going stale: a proof over a function is worthless the
    moment the function changes and nobody notices.
 
-The first two are met. The runner, the report format, counterexample
-rendering and the [verifier criteria](VERIFIER_CRITERIA.md) cover them, and
+All three are met. The runner, the report format, counterexample rendering
+and the [verifier criteria](VERIFIER_CRITERIA.md) cover the first two, and
 the L0 criteria (never lie quietly) are tested properties rather than
-intentions.
-
-The third is not met. The tool verifies the original package in place, so a
-rerun always reflects current code, but nothing triggers that rerun. Specs
-live in JSON files beside the code. Renaming a function breaks the spec, and
-the break is only visible to someone who runs tminus.
-
-## What blocks real use
-
-In order of cost to a new user.
-
-| Blocker | Evidence |
-| --- | --- |
-| Authoring cost. Predicates are raw SMT-LIB inside JSON strings with memorised symbol conventions (`pre_d`, `post_r`, `saved_i.X`). | Every spec under `experiments/` and `testdata/`. Tracked as #31. |
-| Narrow Go coverage. Maps, package variables and `init`, string operations beyond equality, calls through function values, generics and `defer` are rejected. | The `unsupported` errors in `internal/lower/`, about 45 distinct reasons. Experiments cluster on arithmetic-heavy packages because those lower. |
-| Criterion 16, finding a defect nobody pointed the tool at, is open. | [Verifier criteria](VERIFIER_CRITERIA.md). Every result so far confirms a property a person already suspected. |
+intentions. Go harnesses in `*_tminus_test.go` files fail `go test` on a
+rename before any verifier runs, `tminus test ./...` reruns every proof in
+CI, and the IR hash reports when a proof's subject changed under an
+unchanged verdict.
 
 ## Direction
 
 The combination worth building is a verifier that can run with no spec at
 all. Static analysers scale to whole programs but are imprecise and give no
 witness. tminus is precise and gives a witness but only moves when handed a
-spec. Closing that gap turns the existing safety obligations (`div_zero`,
-nil dereference, index bounds, shifts, loop exhaustion) into a bounded model
-checker for Go panics with concrete inputs attached to every finding. That is
-also the only realistic route to criterion 16.
+spec. `tminus scan` closes that gap by turning the safety obligations
+(`div_zero`, nil dereference, index bounds, shifts, loop exhaustion) into a
+bounded model checker for Go panics with concrete inputs attached to every
+finding. That is the only realistic route to criterion 16, the open
+milestone: a defect in code nobody pointed the tool at.
 
-Two things have to land first, because they fix motivation 3 and make the
-scan mode usable.
+Criterion 16 is a product of three factors. The scan has to reach the
+function (coverage), the finding has to survive triage (precision), and the
+package has to contain a defect the tool's strengths can expose (corpus).
+Raising one factor while the others stay near zero produces nothing, so the
+plan below alternates between them and measures each on its own.
 
-### 1. Specs as Go harness functions
+## Where it stands
 
-Replace JSON plus SMT-LIB with ordinary Go functions in `*_tminus_test.go`
-files, Kani style. Parameters are symbolic inputs, `tm.Assume` adds premises,
-`tm.Assert` adds obligations, and sequences, snapshots and reusable predicates
-are plain Go statements and helpers. The frontend already lowers a JSON case
-into one IR harness function, so this aligns what the user writes with what
-the verifier runs.
+| Step | State | Evidence |
+| --- | --- | --- |
+| Go harness specs | Done | `tm.Assume`, `tm.Assert`, `tm.Expect`, `tm.LoopFuel`; JSON kept for packages the project does not own. [Harness specs](HARNESS_SPECS.md). |
+| CI entry point and drift signal | Done | `tminus test ./...`, `--json`, `--baseline`, `ir_hash` and `ir_drift`. |
+| Spec-less safety scan | Done | `tminus scan ./pkg`, per-function harnesses, playback of scalar witnesses, initialisation assumptions reported as conditional verdicts (#61, #62). |
+| Measurement | Done | `scripts/scan_stdlib.py` measures eleven standard-library packages in one command and records binaries, rejection reasons, timeouts and the stage each timeout was in (#63, #64). |
+| Noise classification | Partial | Receivers with unexported fields are marked as unconfirmed through the public API (#64). The remaining classes are listed below. |
+| Coverage | Diagnosed | The rejection histogram and the timeout stages are measured. No model extension from the list below has landed yet. |
+| External corpus, upstream defect | Not started | Criterion 16 remains open. |
+| Stateful sequences, relational properties | Not started | |
 
-This is the structural fix for stale proofs. A compiled harness fails
-`go test` and gopls on a rename or signature change before any verifier
-runs. JSON stays for packages the project does not own (GOROOT, module
-cache) and for specs that need unbounded SMT arithmetic. Design, candidates,
-survey and first slice: [Harness specs](HARNESS_SPECS.md).
+### Baseline
 
-### 2. A CI entry point and a drift signal
+Eleven standard-library packages (`encoding/hex`, `encoding/binary`,
+`unicode/utf8`, `container/list`, `math/bits`, `strconv`, `encoding/base64`,
+`bytes`, `strings`, `sort`, `net/netip`), Go 1.27, five seconds per
+function, measured at `2d35fa0`.
 
-A `tminus test ./...` command that discovers harnesses and specs, verifies
-them and exits nonzero on failure. One line in CI reruns every proof on
-every commit. Because lowering is deterministic (criterion 10), the hash of
-each harness's lowered IR is a free drift signal: record it with the result
-and report "verdict unchanged, covered code changed" so a reviewer sees that
-a proof's subject moved even when it still holds.
+| Measure | Baseline |
+| --- | ---: |
+| Exported functions and methods | 445 |
+| Lowered to IR | 128 (28.8%) |
+| `sat` or `unsat` verdict | 108 (24.3%) |
+| At least one generated obligation (`with_obligations`) | 69 |
+| Obligation details reported before timeout (`with_reported_obligations`) | 53 |
+| `sat` | 29 |
+| Timed out at both five and ten seconds | 17 |
 
-### 3. Spec-less safety scan
+The 29 `sat` results, classified by hand: 22 nil receivers, 3 index
+arguments outside the caller's contract (`sort.IntSlice.Less` and similar),
+3 documented preconditions or panics (`bits.Rem32`, `base64.WithPadding`,
+`utf8.EncodeRune`), 1 receiver state unreachable through the public API
+(`bytes.Buffer.Bytes` with `off > len(buf)`). None is a defect. The standard
+library has been fuzzed for years; it is the calibration set, not the hunting
+ground. Success is measured on the corpus in step 3.
 
-`tminus scan ./pkg` generates, for every exported function, a harness with
-all parameters symbolic and no postcondition, and reports every reachable
-safety violation with its witness. Most of the mechanism exists: this is spec
-generation over the current pipeline.
+Rejections at baseline, largest first: a pointer field inside a struct
+input (`netip.Addr.z`, 57; `*list.List`, 15; `*strings.Builder.addr`, 9);
+string and byte conversion (13); function-typed inputs (11); `io.Reader` and
+`io.Writer` inputs (11); package arrays of struct elements (8); slices of
+non-scalar elements (6); `append` (5).
 
-Expected noise: pointer parameters always yield a nil-dereference witness.
-Report everything at first, rank witnesses that need only nil or zero inputs
-lowest, and let a one-line `tm.Assume` silence a finding. Inferring
-preconditions from call sites is later work.
+Of the 17 timeouts, 14 were inside a Z3 check when the budget ended, 2 in SMT
+encoding, 1 in VC generation. `strings.Count` entered its last check 18 ms
+after worker entry; `bytes.Runes` entered its at 9,885 ms. The two need
+different fixes and neither is scheduled until step 3 shows the pattern on
+another workload.
 
-### 4. Coverage driven by measurement
+## Remaining work
 
-Which of maps, package variables, strings, closures and generics to support
-first should not be guessed. Run the lowerer over every non-test function in
-a target corpus and histogram the rejection reasons. The metric is the share
-of corpus functions that lower. The scan mode produces this histogram as a
-by-product.
+### 1. Triage without hiding
 
-Pick one corpus. Arithmetic and byte manipulation with few maps and no
-goroutines match current strengths: encoding and parsing packages, or Gno
-realms where financial arithmetic is the safety-critical part and a harness
-already exists.
+Every finding stays in the report. The work is to label it and rank it so
+the reader sees the one worth their time first.
 
-### 5. Solver performance, when scan demands it
+1. Replay every scan `sat` natively, extending `--playback` to slice, struct
+   and nil inputs. A finding that does not reproduce under `go test` is
+   reported as such. This makes the false-positive rate for the panic class
+   a measured number and fills `playback_confirmed` in the measurement JSON.
+2. Classify automatically, on top of the replayed input: nil receiver;
+   documented precondition or panic, recognised from the doc comment
+   (`panics if`, `panics when`, `must be`); index argument on a
+   `sort.Interface`-style method; receiver state unconfirmed through the
+   public API (already marked). This fills `classification`.
+3. Rank by input depth. A witness that needs only zero, nil or empty inputs
+   ranks lowest; one that needs a specific nontrivial value ranks highest.
 
-Known timeouts (#9, the `block.insert` case under `experiments/x-tools/`)
-matter once scan mode emits many obligations per package. Decide between
-per-obligation incremental solving and a bit-vector encoding on measurements
-from that workload, not before.
+Done when the 29 standard-library findings are all replayed and all carry a
+class, and the report's "needs attention" list for the calibration set is
+empty without any finding having been suppressed.
+
+### 2. Coverage from the histogram
+
+Two goals on the calibration set, same corpus, toolchain and budget.
+
+| Measure | Baseline | Goal |
+| --- | ---: | ---: |
+| Exported functions and methods with a verdict | 108 / 445 (24.3%) | At least 40% (178) |
+| Functions with at least one generated obligation | 69 | About 100 |
+
+The verdict denominator includes rejected and timed-out functions. A
+decided function with zero obligations counts only toward the first goal.
+Order of work, by functions unlocked per unit of effort:
+
+1. Function-typed parameters as uninterpreted functions. Sound as an
+   assumption, cheap, and the same mechanism serves interface inputs
+   (`io.Reader`, `io.Writer`) when no implementor is configured: an open
+   call whose result is reported as an assumption.
+2. One level of pointer field inside a struct input, nil or a fresh object.
+   This alone covers 81 rejections (`netip.Addr`, `*list.List`,
+   `*strings.Builder`). Shared and self-referential pointers are not needed
+   for that count and wait for measurement on the step 3 corpus.
+3. String and byte conversion, `copy` and `append` on strings. These block
+   the encoding and parsing packages the corpus favours.
+4. Slices of struct elements and package arrays of struct elements.
+
+### 3. A corpus with defects in it
+
+Pick packages where the tool's strengths meet code that has not been fuzzed
+to exhaustion: inputs that are scalars, byte slices and flat structs; a panic
+or an arithmetic error that matters to a caller; binary protocol parsers,
+varint and bit readers, CIDR, date and unit parsers, small encoders. Candidate
+modules are ranked by the tool itself: run the scan, read the rejection
+histogram, start with modules it can already read more than half of.
+
+The deliverable is one finding with a replayed input, reported upstream and
+acknowledged as a defect. That closes criterion 16.
+
+### 4. What a fuzzer cannot do
+
+Single-call panics on symbolic inputs are also what `go test -fuzz` finds,
+and well-used modules have already had that done to them. The tool's edge is
+elsewhere, and step 3 will show where the panic class runs out.
+
+- Call sequences on one receiver: constructor, then two or three methods.
+  The storage model from #61 keeps state between calls, and the receivers
+  marked in #64 as unconfirmed through the public API are exactly the inputs
+  this mode should construct instead of leaving symbolic.
+- Relational properties inferred from names, reported as suggestions and
+  confirmed by playback: `Encode`/`Decode`, `Marshal`/`Unmarshal` and
+  `Parse`/`String` round trips, `Sort` then `IsSorted`, `Len` nonnegative,
+  `Clone` equal to its source. This is the only route to defects that do not
+  panic.
+- Arithmetic edge cases that need a specific large value, which a fuzzer
+  reaches by luck and a solver reaches directly.
+
+### 5. Solver performance, when the corpus demands it
+
+Known timeouts (#9, the `block.insert` case under `experiments/x-tools/`,
+and the 17 calibration functions above) matter once scan mode emits many
+obligations per package. Decide between per-obligation incremental solving,
+a smaller default loop fuel and a bit-vector encoding on measurements from
+the step 3 workload, not before.
 
 ## Not now
 
@@ -112,6 +184,9 @@ from that workload, not before.
   demonstrations and do not create users.
 - Modular function contracts (a harness's proof becoming an assumption at
   call sites). Valuable, separate design, after the harness format exists.
+- Precondition inference from call sites inside a module. Useful once
+  unexported functions are scanned; exported entry points are the current
+  trust boundary.
 
 ## Done when
 

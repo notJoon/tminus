@@ -27,6 +27,21 @@ def fingerprint(path):
     return dict(path=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest())
 
 
+def coverage_goals(total):
+    functions = total["functions"]
+    decided = total["decided"]
+    obligations = total["with_obligations"]
+    # Round the required count up before comparing. A displayed 40.0% may fall short.
+    required = (40 * functions + 99) // 100
+    return {
+        "decided": {"count": decided, "functions": functions,
+                    "percent": round(100 * decided / functions, 1) if functions else None,
+                    "target_percent": 40, "required_count": required,
+                    "met": functions > 0 and decided >= required},
+        "with_obligations": {"count": obligations, "target_count": 100, "met": obligations >= 100},
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timeout", type=int, default=5, metavar="SECONDS")
@@ -66,14 +81,16 @@ def main():
                 row["id"]: row["timeout_stage_started_ms"] for row in rows
                 if row.get("timeout_stage_started_ms") is not None
             }
-            counts = collections.Counter(functions=len(rows), lowered=0, with_obligations=0,
+            counts = collections.Counter(functions=len(rows), lowered=0, with_obligations=0, with_reported_obligations=0,
                                          decided=0, conditional=0, sat=0)
             for row in rows:
                 error = row.get("error")
                 if error and row["id"] == str(root / "src" / package):
                     raise SystemExit(f"{package}: {error}")
                 counts["lowered"] += bool(row.get("ir_hash"))
-                counts["with_obligations"] += bool(row.get("obligations"))
+                reported = len(row["obligations"])
+                counts["with_reported_obligations"] += reported > 0
+                counts["with_obligations"] += row.get("generated_obligation_count", reported) > 0
                 counts["decided"] += row.get("verdict") in ("sat", "unsat")
                 counts["conditional"] += bool(row.get("conditional"))
                 counts["sat"] += row.get("verdict") == "sat"
@@ -84,7 +101,7 @@ def main():
             total.update(counts)
     print(json.dumps(dict(go=subprocess.check_output(["go", "version"], text=True, env=env).strip(),
                           tools=tools, timeout_seconds=args.timeout, timeouts=timeouts, timeout_stages=timeout_stages, timeout_stage_started_ms=timeout_stage_started_ms, packages=packages, total=total, errors=rejected,
-                          playback_confirmed=None, classification=None), indent=2))
+                          coverage_goals=coverage_goals(total), playback_confirmed=None, classification=None), indent=2))
 
 
 if __name__ == "__main__":
