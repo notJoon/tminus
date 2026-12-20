@@ -12,7 +12,7 @@ pub const Z3_PARAMS: &[(&str, &str)] = &[
 ///
 /// The timeout bounds only `check()`, unlike the CLI `-T` process limit, so overall deadlines belong to the caller.
 pub fn check_body(logic: Option<&str>, body: &str, timeout: Duration) -> Verdict {
-    solve(logic, body, timeout, None, |_| {})
+    solve(logic, body, timeout, None, &|_| {}, |_| {})
 }
 
 pub(super) fn solve(
@@ -20,8 +20,10 @@ pub(super) fn solve(
     body: &str,
     timeout: Duration,
     source: Option<(&tminus_ir::VerificationConditions, smtenc::EncoderConfig)>,
+    progress: &(impl Fn(&str) + Sync),
     on_sat: impl FnOnce(&z3::Solver) + Send + Sync,
 ) -> Verdict {
+    progress("solver.prepare");
     if timeout.is_zero() {
         return Verdict::Timeout;
     }
@@ -60,6 +62,7 @@ pub(super) fn solve(
             return Verdict::Error(err.to_string());
         }
 
+        progress("solver.check");
         match solver.check() {
             z3::SatResult::Sat => {
                 on_sat(&solver);

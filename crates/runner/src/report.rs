@@ -39,6 +39,9 @@ pub struct SpecResult {
     pub expect: String,
     pub verdict: String,
     pub elapsed_ms: u128,
+    /// Worker-relative start time of the active stage when the parent killed the worker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_stage_started_ms: Option<u128>,
     pub check_safety: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_order: Vec<String>,

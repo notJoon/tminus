@@ -4,7 +4,7 @@ use crate::output::error_row;
 use crate::playback::{Replay, run_playback};
 use runner::report::{BuildError, ReportedAssumption, ReportedObligation, SpecResult};
 use smtenc::{EncoderConfig, encode};
-use smtsolve::{SolverOutcome, Verdict, run_for_spec};
+use smtsolve::{SolverOutcome, Verdict, run_for_spec_with_progress};
 use std::env;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -163,7 +163,7 @@ pub fn worker(index: usize, opts: WorkerOptions, timeout: Duration) -> io::Resul
     let progress = env::var_os("TMINUS_WORKER_PROGRESS").is_some();
     let stage = |name: &str| {
         if progress {
-            println!("{name}");
+            println!("{} {name}", start.elapsed().as_millis());
         }
     };
     stage("ir");
@@ -214,7 +214,8 @@ impl VerificationMode<'_> {
     ) -> SpecResult {
         let start = Instant::now();
         let opts = self.worker_options(raw_model);
-        let mut timeout_stage = "verify";
+        let mut timeout_stage = String::from("verify");
+        let mut stage_started_ms = None;
         let mut invoke_worker = || -> io::Result<WorkerResult> {
             let mut cmd = Command::new(env::current_exe()?);
             cmd.env("TMINUS_WORKER_PROGRESS", "1")
@@ -234,14 +235,16 @@ impl VerificationMode<'_> {
             // may have written only part of that result or its last marker.
             let output = crate::process::output_with_timeout(&mut cmd, raw, timeout, |bytes| {
                 for line in bytes.split_inclusive(|&b| b == b'\n') {
-                    timeout_stage = match line {
-                        b"ir\n" => "ir",
-                        b"vc\n" => "vc",
-                        b"encode\n" => "encode",
-                        b"solver\n" => "solver",
-                        b"report\n" => "report",
-                        _ => break,
+                    let Some((ms, name)) = std::str::from_utf8(line)
+                        .ok()
+                        .and_then(|text| text.strip_suffix('\n'))
+                        .and_then(|text| text.split_once(' '))
+                    else {
+                        break;
                     };
+                    let Ok(ms) = ms.parse::<u128>() else { break };
+                    timeout_stage = name.to_owned();
+                    stage_started_ms = Some(ms);
                 }
             })?;
             let stdout = crate::process::check(output)
@@ -277,7 +280,8 @@ impl VerificationMode<'_> {
             }
             Err(err) => SpecResult {
                 elapsed_ms: start.elapsed().as_millis(),
-                ..error_row(base.into_row(), timeout_stage, &err)
+                timeout_stage_started_ms: stage_started_ms,
+                ..error_row(base.into_row(), &timeout_stage, &err)
             },
         }
     }
@@ -289,7 +293,7 @@ fn verify(
     spec_index: usize,
     timeout: Duration,
     opts: WorkerOptions,
-    stage: &impl Fn(&str),
+    stage: &(impl Fn(&str) + Sync),
 ) -> WorkerResult {
     let start = Instant::now();
     let base = IndexedSpec::new(spec, None).into_row();
@@ -385,7 +389,7 @@ fn solve(
     spec: &Spec,
     timeout: Duration,
     names: Option<&Program>,
-    stage: &impl Fn(&str),
+    stage: &(impl Fn(&str) + Sync),
 ) -> Result<SolverOutcome, smtenc::EncodeError> {
     let start = Instant::now();
     stage("encode");
@@ -397,13 +401,14 @@ fn solve(
     )?;
     let remaining = timeout.saturating_sub(start.elapsed());
     stage("solver");
-    Ok(run_for_spec(
+    Ok(run_for_spec_with_progress(
         &query,
         spec.expect,
         remaining,
         names,
         Some(vc),
         query_kind == QueryKind::Scan,
+        stage,
     ))
 }
 

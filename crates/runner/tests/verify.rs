@@ -1868,6 +1868,10 @@ fn timeout_stops_vc_generation_and_continues_with_the_next_spec() {
     assert_eq!(rows[0]["error"]["message"], "timed out");
     assert_eq!(rows[0]["error"]["stage"], "vc");
     assert!(
+        rows[0]["timeout_stage_started_ms"].as_u64().unwrap()
+            <= rows[0]["elapsed_ms"].as_u64().unwrap()
+    );
+    assert!(
         md.contains("vc: timed out within the --timeout 1s per-spec budget, which also covers discovery and lowering"),
         "{md}"
     );

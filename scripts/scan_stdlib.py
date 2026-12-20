@@ -45,6 +45,7 @@ def main():
                  lower=dict(**fingerprint(lower), revision=revision[1] if revision else None))
     timeouts = {}
     timeout_stages = {}
+    timeout_stage_started_ms = {}
     packages = {}
     total = collections.Counter()
     rejected = collections.Counter()
@@ -60,6 +61,10 @@ def main():
             timeout_stages[package] = {
                 row["id"]: (row.get("error") or {}).get("stage", "solver")
                 for row in rows if row["verdict"] == "timeout"
+            }
+            timeout_stage_started_ms[package] = {
+                row["id"]: row["timeout_stage_started_ms"] for row in rows
+                if row.get("timeout_stage_started_ms") is not None
             }
             counts = collections.Counter(functions=len(rows), lowered=0, with_obligations=0,
                                          decided=0, conditional=0, sat=0)
@@ -78,7 +83,7 @@ def main():
             packages[package] = counts
             total.update(counts)
     print(json.dumps(dict(go=subprocess.check_output(["go", "version"], text=True, env=env).strip(),
-                          tools=tools, timeout_seconds=args.timeout, timeouts=timeouts, timeout_stages=timeout_stages, packages=packages, total=total, errors=rejected,
+                          tools=tools, timeout_seconds=args.timeout, timeouts=timeouts, timeout_stages=timeout_stages, timeout_stage_started_ms=timeout_stage_started_ms, packages=packages, total=total, errors=rejected,
                           playback_confirmed=None, classification=None), indent=2))
 
 

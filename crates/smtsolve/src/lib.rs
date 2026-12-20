@@ -71,13 +71,41 @@ pub fn run_for_spec(
     source: Option<&VerificationConditions>,
     scan: bool,
 ) -> SolverOutcome {
+    run_for_spec_with_progress(query, expected, timeout, program, source, scan, &|_| {})
+}
+
+/// Reports transitions into solver preparation, satisfiability checking and model extraction.
+pub fn run_for_spec_with_progress(
+    query: &SmtQuery,
+    expected: Expect,
+    timeout: Duration,
+    program: Option<&Program>,
+    source: Option<&VerificationConditions>,
+    scan: bool,
+    progress: &(impl Fn(&str) + Sync),
+) -> SolverOutcome {
     let start = Instant::now();
     let remaining = || timeout.saturating_sub(start.elapsed());
     let (verdict, models) = check_goals(query, timeout, remaining, |goal, witnesses, budget| {
-        solve_goal(query, goal, witnesses.into_iter(), budget, program, source)
+        solve_goal(
+            query,
+            goal,
+            witnesses.into_iter(),
+            budget,
+            program,
+            source,
+            progress,
+        )
     });
     let verdict = if verdict == Verdict::Unsat && !query.assumptions.is_empty() {
-        match check_body(query.logic(), &query.body, remaining()) {
+        match backend::solve(
+            query.logic(),
+            &query.body,
+            remaining(),
+            None,
+            progress,
+            |_| {},
+        ) {
             Verdict::Sat => Verdict::Unsat,
             Verdict::Unsat => Verdict::Vacuous,
             other => other,
@@ -103,7 +131,7 @@ pub fn run_for_spec(
         elapsed: start.elapsed(),
     };
     if scan {
-        scan_remaining(query, timeout, program, start, outcome)
+        scan_remaining(query, timeout, program, start, outcome, progress)
     } else {
         outcome
     }
@@ -146,6 +174,7 @@ fn solve_goal<'a>(
     timeout: Duration,
     program: Option<&Program>,
     source: Option<&VerificationConditions>,
+    progress: &(impl Fn(&str) + Sync),
 ) -> (Verdict, Result<Models, String>) {
     let full = format!("{}\n{goal}", query.body);
     let mut models = Ok(Models::new());
@@ -154,13 +183,16 @@ fn solve_goal<'a>(
         &full,
         timeout,
         source.map(|vc| (vc, query.config)),
+        progress,
         |solver| {
+            progress("solver.witness");
             models = solver
                 .get_model()
                 .ok_or_else(|| format!("spec {}: Z3 returned sat without a model", query.spec))
                 .and_then(|model| model::extract_witnesses(query, witnesses, &model, program));
         },
     );
+    progress("solver");
     (verdict, models)
 }
 
@@ -182,6 +214,7 @@ fn scan_remaining(
     program: Option<&Program>,
     start: Instant,
     mut result: SolverOutcome,
+    progress: &(impl Fn(&str) + Sync),
 ) -> SolverOutcome {
     if result.verdict != Verdict::Sat || result.witness_error.is_some() {
         result.elapsed = start.elapsed();
@@ -207,6 +240,7 @@ fn scan_remaining(
             remaining,
             program,
             None,
+            progress,
         );
         break match verdict {
             Verdict::Unsat => None,
@@ -261,6 +295,25 @@ mod tests {
                 .collect(),
             config: EncoderConfig::default(),
         }
+    }
+
+    #[test]
+    fn sat_reports_check_before_model_extraction() {
+        let stages = std::sync::Mutex::new(Vec::new());
+        let result = run_for_spec_with_progress(
+            &site_query(),
+            Expect::Error,
+            TEST_TIMEOUT,
+            None,
+            None,
+            false,
+            &|phase| stages.lock().unwrap().push(phase.to_owned()),
+        );
+        assert!(matches!(result.verdict, Verdict::Unsupported(Some(_))));
+        assert_eq!(
+            stages.into_inner().unwrap(),
+            ["solver.prepare", "solver.check", "solver.witness", "solver"]
+        );
     }
 
     #[test]
