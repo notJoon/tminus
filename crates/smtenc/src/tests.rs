@@ -40,6 +40,8 @@ impl TestVc {
                 obligations: vec![],
                 smt_defs: vec![],
                 model_values: vec![],
+                replay_inputs: vec![],
+                replay_objects: vec![],
                 assumptions: vec![],
                 raws: vec![],
                 call_assumptions: vec![],

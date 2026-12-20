@@ -45,9 +45,9 @@ plan below alternates between them and measures each on its own.
 | --- | --- | --- |
 | Go harness specs | Done | `tm.Assume`, `tm.Assert`, `tm.Expect`, `tm.LoopFuel`; JSON kept for packages the project does not own. [Harness specs](HARNESS_SPECS.md). |
 | CI entry point and drift signal | Done | `tminus test ./...`, `--json`, `--baseline`, `ir_hash` and `ir_drift`. |
-| Spec-less safety scan | Done | `tminus scan ./pkg`, per-function harnesses, playback of scalar witnesses, initialisation assumptions reported as conditional verdicts (#61, #62). |
+| Spec-less safety scan | Done | `tminus scan ./pkg`, per-function harnesses, initialisation assumptions reported as conditional verdicts (#61, #62), and `--playback` that rebuilds scan counterexamples, including slices, structs and pointers, as native Go calls. |
 | Measurement | Done | `scripts/scan_stdlib.py` measures eleven standard-library packages in one command and records binaries, rejection reasons, timeouts and the stage each timeout was in (#63, #64). |
-| Noise classification | Partial | Receivers with unexported fields are marked as unconfirmed through the public API (#64). The remaining classes are listed below. |
+| Noise classification | Partial | Receivers with unexported fields are marked as unconfirmed through the public API (#64). Native playback confirms 25 of the 29 calibration findings and refutes none. Automatic classes and ranking remain. |
 | Coverage | Diagnosed | The rejection histogram and the timeout stages are measured. No model extension from the list below has landed yet. |
 | External corpus, upstream defect | Not started | Criterion 16 remains open. |
 | Stateful sequences, relational properties | Not started | |
@@ -96,10 +96,20 @@ another workload.
 Every finding stays in the report. The work is to label it and rank it so
 the reader sees the one worth their time first.
 
-1. Replay every scan `sat` natively, extending `--playback` to slice, struct
-   and nil inputs. A finding that does not reproduce under `go test` is
-   reported as such. This makes the false-positive rate for the panic class
-   a measured number and fills `playback_confirmed` in the measurement JSON.
+1. Done. `tminus scan --playback` replays every scan `sat` natively, and
+   `scripts/scan_stdlib.py --playback` fills `playback_confirmed`. On the
+   calibration set 25 findings reproduce, 4 are skipped with a reason, and
+   none is spurious. Playback leaves the verification totals unchanged. The
+   skips point at follow-ups:
+   - Allow playback when the only assumption is package initialization,
+     since native execution runs the real initializers. This covers
+     `base64.Encoding.WithPadding`, `EncodedLen` and `DecodedLen`.
+   - Give a representative to a symbolic string that the failing obligation
+     does not reference, as in `strings.Reader.Reset`.
+   - Outside the calibration set, unconstrained slices can receive solver
+     chosen sizes above the 65,536 element limit. A playback query that
+     bounds input sizes would recover them.
+   - Rebuild inputs that alias the backing of a package slice variable.
 2. Classify automatically, on top of the replayed input: nil receiver;
    documented precondition or panic, recognised from the doc comment
    (`panics if`, `panics when`, `must be`); index argument on a

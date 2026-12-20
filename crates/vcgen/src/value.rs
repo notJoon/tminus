@@ -7,7 +7,7 @@ use tminus_ir::ir::{ContractId, File, LocalDecl, Operand, Program, Span, SpecPat
 use tminus_ir::term::{TermId, TermOp, Ty, int_range};
 use tminus_ir::{
     Assumption, CallAssumption, CallAssumptionKind, CallTarget, ContractWitness, ModelValue,
-    Origin, WitnessScope,
+    Origin, ReplayBacking, ReplayInput, ReplayObject, ReplayScalar, ReplayShape, WitnessScope,
 };
 
 use crate::exec::Executor;
@@ -67,6 +67,7 @@ pub(crate) struct InterfaceStore<'a> {
 pub(crate) struct ReportSink<'a> {
     pub applied_contracts: BTreeMap<ContractId, Vec<ContractWitness>>,
     pub model_values: Vec<ModelValue>,
+    pub replay_inputs: Vec<ReplayInput<TermId>>,
     pub call_assumptions: Vec<CallAssumption>,
     seen_assumptions: HashSet<(String, CallAssumptionKind, &'a str, Option<&'a str>)>,
     seen_implementors: HashSet<(TypeId, Option<Span>, Option<SpecPath>)>,
@@ -136,6 +137,9 @@ impl<'a> ReportSink<'a> {
         Ok(())
     }
 }
+
+/// Bounds recursion through pointer types.
+const REPLAY_DEPTH: usize = 32;
 
 /// Field path of the first pointer below the top level of a payload type, e.g. `Holder.P`.
 /// The heap model has no symbolic object for it, so defaulting it to nil would be unsound.
@@ -659,7 +663,98 @@ impl<'a> Executor<'a> {
             let guard = self.terms.and(active, nonnil);
             self.record_value(scope, &format!("*input {name}"), "", guard, *elem, &data)?;
         }
+        if self.record_replay {
+            let value = self
+                .replay_shape(ty, val, REPLAY_DEPTH)
+                .map_err(|err| err.to_string());
+            self.reports.replay_inputs.push(ReplayInput {
+                name: name.into(),
+                value,
+            });
+        }
         Ok(())
+    }
+
+    /// Initial value structure of a harness input, read before the harness writes to it.
+    fn replay_shape(
+        &mut self,
+        ty: TypeId,
+        val: &Val,
+        depth: usize,
+    ) -> Result<ReplayShape<TermId>, VcError> {
+        let Some(depth) = depth.checked_sub(1) else {
+            return unsupported!("replay input nests more than {REPLAY_DEPTH} levels");
+        };
+        let scalar = |ty: &Type| match ty {
+            Type::Int { .. } => Ok(ReplayScalar::Int),
+            Type::Bool => Ok(ReplayScalar::Bool),
+            Type::String => Ok(ReplayScalar::String),
+            other => unsupported!("replay of {other:?}"),
+        };
+        Ok(match (self.program.underlying(ty)?, val) {
+            (Type::Struct { fields }, Val::Struct(values)) => ReplayShape::Struct(
+                fields
+                    .iter()
+                    .zip(values)
+                    .map(|(f, v)| self.replay_shape(f.ty, v, depth))
+                    .collect::<Result<_, _>>()?,
+            ),
+            (Type::Pointer { elem, .. }, Val::Ptr(id)) => {
+                let pointee = self.deref(*id, *elem)?;
+                ReplayShape::Pointer {
+                    id: *id,
+                    pointee: Box::new(self.replay_shape(*elem, &pointee, depth)?),
+                }
+            }
+            (Type::Array { len, elem }, Val::Array(term)) => ReplayShape::Array {
+                elem: scalar(self.program.underlying(*elem)?)?,
+                len: *len,
+                term: *term,
+            },
+            (Type::Slice { elem }, Val::Slice(slice)) => {
+                let (backing, offset) = slice.parts();
+                ReplayShape::Slice {
+                    elem: scalar(self.program.underlying(*elem)?)?,
+                    offset,
+                    len: slice.len,
+                    cap: slice.cap,
+                    backings: backing
+                        .iter()
+                        .map(|&(object, selected)| {
+                            Ok(ReplayBacking {
+                                object,
+                                selected,
+                                contents: self.storage.backing_array(object)?,
+                            })
+                        })
+                        .collect::<Result<_, VcError>>()?,
+                }
+            }
+            (ty, Val::Scalar(term)) => ReplayShape::Scalar(scalar(ty)?, *term),
+            (ty, _) => return unsupported!("replay of {ty:?}"),
+        })
+    }
+
+    pub(crate) fn replay_objects(&self) -> Vec<ReplayObject> {
+        if !self.record_replay {
+            return Vec::new();
+        }
+        let mut objects: Vec<_> = self
+            .storage
+            .objects
+            .iter()
+            .map(|obj| ReplayObject {
+                input: obj.input,
+                global: None,
+            })
+            .collect();
+        for (&index, global) in self.global_objects.iter().zip(&self.program.globals) {
+            objects[index] = ReplayObject {
+                input: false,
+                global: (!global.name.contains('.')).then(|| global.name.clone()),
+            };
+        }
+        objects
     }
 
     /// Projects an operand into the `TermId` bound inside a `Raw` or contract predicate.

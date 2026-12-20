@@ -221,19 +221,20 @@ impl WorkerProgress {
 
 pub enum VerificationMode<'a> {
     Check,
-    Scan,
+    /// Safety scan, replaying counterexamples natively in the package directory when present.
+    Scan(Option<&'a Path>),
     Playback(&'a Path),
 }
 
 impl VerificationMode<'_> {
     fn worker_options(&self, raw_model: bool) -> WorkerOptions {
         WorkerOptions {
-            query: if matches!(self, Self::Scan) {
+            query: if matches!(self, Self::Scan(_)) {
                 QueryKind::Scan
             } else {
                 QueryKind::Check
             },
-            plan_playback: matches!(self, Self::Playback(_)),
+            plan_playback: matches!(self, Self::Playback(_) | Self::Scan(Some(_))),
             raw_model,
         }
     }
@@ -281,27 +282,19 @@ impl VerificationMode<'_> {
 
         match invoke_worker() {
             Ok((row, plan)) => {
-                let row = SpecResult {
+                let mut row = SpecResult {
                     ir_hash: base.ir_hash,
                     ..row
                 };
-                match (self, plan) {
-                    (Self::Playback(dir), Some(plan)) => {
-                        let pb = run_playback(dir, plan, timeout.saturating_sub(start.elapsed()));
-                        let verdict = if pb.status == "timeout" {
-                            "timeout".into()
-                        } else {
-                            row.verdict
-                        };
-                        SpecResult {
-                            verdict,
-                            playback: Some(pb),
-                            elapsed_ms: start.elapsed().as_millis(),
-                            ..row
-                        }
+                if let (Self::Playback(dir) | Self::Scan(Some(dir)), Some(plan)) = (self, plan) {
+                    let pb = run_playback(dir, plan, timeout.saturating_sub(start.elapsed()));
+                    if matches!(self, Self::Playback(_)) && pb.status == "timeout" {
+                        row.verdict = "timeout".into();
                     }
-                    _ => row,
+                    row.playback = Some(pb);
+                    row.elapsed_ms = start.elapsed().as_millis();
                 }
+                row
             }
             Err(err) => SpecResult {
                 elapsed_ms: start.elapsed().as_millis(),
@@ -324,6 +317,11 @@ fn verify(
     let start = Instant::now();
     let base = IndexedSpec::new(spec, None).into_row();
     stage("vc");
+    let generate = if opts.plan_playback && opts.query == QueryKind::Scan {
+        vcgen::generate_for_replay
+    } else {
+        generate
+    };
     let vc = match generate(program, spec_index) {
         Ok(vc) => vc,
         Err(e) => {
@@ -369,7 +367,10 @@ fn verify(
         .filter(|result| {
             opts.plan_playback && result.verdict == Verdict::Sat && result.witness_error.is_none()
         })
-        .map(|result| plan_playback(program, spec, &vc, result));
+        .map(|result| match opts.query {
+            QueryKind::Scan => plan_scan_playback(program, spec, &vc, result),
+            QueryKind::Check => plan_playback(program, spec, &vc, result),
+        });
     let input_order = vc
         .model_values
         .iter()
@@ -463,6 +464,62 @@ fn plan_playback(
         .get(id.0 as usize)
         .ok_or("missing witness obligation")?;
     Replay::prepare(program, spec, ob, model)
+}
+
+/// Renders the first failing obligation, in obligation order, whose model can be rebuilt in Go.
+fn plan_scan_playback(
+    program: &Program,
+    spec: &Spec,
+    vc: &VerificationConditions,
+    result: &SolverOutcome,
+) -> Result<Replay, String> {
+    let replay = spec.replay.as_ref().ok_or("scan has no replay metadata")?;
+    let row_reason = replay.skip.as_deref().or_else(|| {
+        (!vc.call_assumptions.is_empty())
+            .then_some("harness depends on abstract/external assumptions")
+    });
+    let first = result.models.keys().next().ok_or("no failing obligation")?;
+    let site = |id: &ObligationId| {
+        let ob = vc
+            .obligations
+            .get(id.index())
+            .ok_or("missing witness obligation")?;
+        Ok::<_, String>((
+            ob,
+            format!(
+                "{} at {}",
+                obligation_kind_label(ob.kind),
+                ob.origin.location(&program.files)
+            ),
+        ))
+    };
+    if let Some(reason) = row_reason {
+        return Err(format!("{}: {reason}", site(first)?.1));
+    }
+    let harness = program.func(spec.harness).map_err(|e| e.to_string())?;
+    let params = crate::scan_playback::callee_params(program, harness)?;
+    let mut reasons = Vec::new();
+    for id in result.models.keys() {
+        let (ob, site) = site(id)?;
+        let attempt = (|| {
+            if let Some(reason) = Replay::skip_reason(ob.kind) {
+                return Err(reason.to_owned());
+            }
+            let inputs = match result.replay.get(id).map(AsRef::as_ref) {
+                Some(Ok(inputs)) => inputs.as_slice(),
+                Some(Err(reason)) => return Err(reason.clone()),
+                // A call without named inputs needs no model values.
+                None if vc.replay_inputs.is_empty() => &[],
+                None => return Err("no replay model".into()),
+            };
+            crate::scan_playback::render(program, replay, &params, inputs, &vc.replay_objects)
+        })();
+        match attempt {
+            Ok(test) => return Ok(Replay::scan(program, ob, site, test)),
+            Err(reason) => reasons.push(format!("{site}: {reason}")),
+        }
+    }
+    Err(reasons.join("; "))
 }
 
 fn reported_verdict(
@@ -726,6 +783,39 @@ mod tests {
                     assert!(!report.all_passed());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn row_wide_skip_names_first_failing_site() {
+        use serde_json::json;
+        for skip in [Some("generic entry point"), None] {
+            let mut wire = quotient_wire();
+            wire["specs"][0]["replay"] = json!({"package":"p","func":"F","skip":skip});
+            let harness = wire["funcs"][2]["body"].as_array_mut().unwrap();
+            harness[6]["text"] = json!("false");
+            harness.insert(0,json!({"kind":"call","stmt":8,"args":[],"dsts":[],"callee":{"kind":"extern","name":"abstract","func":0,"iface":0}}));
+            let p = tminus_ir::parse_program(&serde_json::to_vec(&wire).unwrap()).unwrap();
+            let (_, plan) = verify(
+                &p,
+                &p.specs[0],
+                0,
+                Duration::from_secs(5),
+                WorkerOptions {
+                    query: QueryKind::Scan,
+                    plan_playback: true,
+                    raw_model: false,
+                },
+                &|_| {},
+            );
+            let reason = plan.unwrap().err().unwrap();
+            assert!(
+                reason.contains(" at ")
+                    && reason.ends_with(
+                        skip.unwrap_or("harness depends on abstract/external assumptions")
+                    ),
+                "{reason}"
+            );
         }
     }
 

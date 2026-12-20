@@ -153,6 +153,7 @@ impl<'a> TermEncoder<'a> {
             goal: built.goal,
             probes: built.probes,
             witnesses: built.witnesses,
+            replay: built.replay,
             assumptions: (0..self.vc.assumptions.len() as u32)
                 .map(AssumptionId)
                 .collect(),

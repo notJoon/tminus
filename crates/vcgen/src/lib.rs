@@ -30,7 +30,7 @@ mod state;
 mod term;
 mod value;
 
-pub use exec::generate;
+pub use exec::{generate, generate_for_replay};
 
 use tminus_ir::IrError;
 use tminus_ir::ir::{Program, Type, TypeId};

@@ -42,9 +42,31 @@ def coverage_goals(total):
     }
 
 
+def playback_summary(packages):
+    counts = dict.fromkeys(("reproduced", "spurious", "skipped", "timeout", "error"), 0)
+    ids = {"spurious": [], "error": []}
+    for package, rows in packages.items():
+        for row in rows:
+            if row["verdict"] != "sat":
+                continue
+            name = f"{package}.{row['id']}"
+            playback = row.get("playback") or {}
+            status = playback.get("status")
+            if status not in counts:
+                raise ValueError(f"{name}: missing or invalid playback status {status!r}")
+            if status == "skipped" and not (playback.get("detail") or "").strip():
+                raise ValueError(f"{name}: missing playback skip reason")
+            counts[status] += 1
+            if status in ids:
+                ids[status].append(name)
+    return dict(counts, spurious_ids=ids["spurious"], error_ids=ids["error"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timeout", type=int, default=5, metavar="SECONDS")
+    parser.add_argument("--playback", action="store_true", default=os.environ.get("TMINUS_PLAYBACK") == "1",
+                        help="replay each sat row natively and summarize the playback statuses")
     args = parser.parse_args()
     if args.timeout < 1:
         parser.error("--timeout must be positive")
@@ -62,16 +84,21 @@ def main():
     timeout_stages = {}
     timeout_stage_started_ms = {}
     packages = {}
+    playback_rows = {}
     total = collections.Counter()
     rejected = collections.Counter()
     with tempfile.TemporaryDirectory() as temp:
         for package in PACKAGES:
             report = Path(temp, package.replace("/", "-") + ".json")
-            run = subprocess.run([runner, "scan", root / "src" / package,
-                                  "--timeout", str(args.timeout), "--json", report], env=env, stdout=subprocess.DEVNULL)
+            command = [runner, "scan", root / "src" / package, "--timeout", str(args.timeout), "--json", report]
+            if args.playback:
+                command.append("--playback")
+            run = subprocess.run(command, env=env, stdout=subprocess.DEVNULL)
             if run.returncode not in (0, 1) or not report.exists():
                 raise SystemExit(f"{package}: scan failed with exit {run.returncode}")
             rows = json.loads(report.read_text())
+            if args.playback:
+                playback_rows[package] = [row for row in rows if row["verdict"] == "sat"]
             timeouts[package] = [row["id"] for row in rows if row["verdict"] == "timeout"]
             timeout_stages[package] = {
                 row["id"]: (row.get("error") or {}).get("stage", "solver")
@@ -99,9 +126,13 @@ def main():
                     rejected[error["stage"] + ": " + reason] += 1
             packages[package] = counts
             total.update(counts)
+    try:
+        playback = playback_summary(playback_rows) if args.playback else None
+    except ValueError as err:
+        raise SystemExit(str(err)) from err
     print(json.dumps(dict(go=subprocess.check_output(["go", "version"], text=True, env=env).strip(),
                           tools=tools, timeout_seconds=args.timeout, timeouts=timeouts, timeout_stages=timeout_stages, timeout_stage_started_ms=timeout_stage_started_ms, packages=packages, total=total, errors=rejected,
-                          coverage_goals=coverage_goals(total), playback_confirmed=None, classification=None), indent=2))
+                          coverage_goals=coverage_goals(total), playback_confirmed=playback, classification=None), indent=2))
 
 
 if __name__ == "__main__":

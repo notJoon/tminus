@@ -46,6 +46,11 @@ impl SliceHeader {
         }
     }
 
+    /// Candidate backings and window offset, for replay.
+    pub fn parts(&self) -> (&[(usize, TermId)], TermId) {
+        (&self.backing, self.offset)
+    }
+
     // Bounds are checked by the preceding traps. Preserve the backing beyond hi.
     pub fn reslice(self, terms: &mut Terms, lo: TermId, hi: TermId) -> Self {
         Self {

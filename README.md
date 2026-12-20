@@ -44,6 +44,8 @@ Scan a package directory to check its exported functions and methods with symbol
 tminus scan ./testdata/quotient --only Quotient
 ```
 
+Add `--playback` to run each counterexample natively with `go test` and report whether it reproduces.
+
 ## Documentation
 
 - [Write your first JSON spec](experiments/net-http/README.md)

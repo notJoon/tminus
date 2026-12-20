@@ -178,9 +178,50 @@ pub struct Predicate {
     pub literals: Vec<LiteralBind>,
 }
 
+/// Go call shape of a scanned entry point for native playback.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ScanReplay {
+    pub package: String,
+    /// Function or method name.
+    pub func: String,
+    /// The first parameter is the method receiver.
+    #[serde(default)]
+    pub method: bool,
+    #[serde(default)]
+    pub variadic: bool,
+    /// Receiver first, then parameters, in declaration order.
+    #[serde(default, with = "ne")]
+    pub params: Vec<ReplayParam>,
+    #[serde(default, with = "ne")]
+    pub imports: Vec<ReplayImport>,
+    /// Why playback cannot spell this call.
+    #[serde(default)]
+    pub skip: Option<String>,
+}
+
+/// A parameter declaration as spelled inside the scanned package.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ReplayParam {
+    #[serde(default, with = "ne")]
+    pub inaccessible: Vec<String>,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: String,
+}
+
+/// Import needed to spell replay parameter types.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ReplayImport {
+    pub name: String,
+    pub path: String,
+}
+
 /// Verification specification entry in [`Program::specs`].
 #[derive(Debug, Deserialize)]
 pub struct Spec {
+    /// Present on scan specs. Excluded from IR hashes.
+    #[serde(default)]
+    pub replay: Option<ScanReplay>,
     #[serde(default)]
     pub receiver_has_unexported_fields: bool,
     #[serde(default)]
