@@ -47,6 +47,9 @@ pub struct SpecResult {
     pub check_safety: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_order: Vec<String>,
+    /// Available after VC generation, even if the worker times out before serializing details.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated_obligation_count: Option<usize>,
     pub obligations: Vec<ReportedObligation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playback: Option<PlaybackResult>,

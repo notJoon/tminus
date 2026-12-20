@@ -81,14 +81,16 @@ def main():
                 row["id"]: row["timeout_stage_started_ms"] for row in rows
                 if row.get("timeout_stage_started_ms") is not None
             }
-            counts = collections.Counter(functions=len(rows), lowered=0, with_obligations=0,
+            counts = collections.Counter(functions=len(rows), lowered=0, with_obligations=0, with_reported_obligations=0,
                                          decided=0, conditional=0, sat=0)
             for row in rows:
                 error = row.get("error")
                 if error and row["id"] == str(root / "src" / package):
                     raise SystemExit(f"{package}: {error}")
                 counts["lowered"] += bool(row.get("ir_hash"))
-                counts["with_obligations"] += bool(row.get("obligations"))
+                reported = len(row["obligations"])
+                counts["with_reported_obligations"] += reported > 0
+                counts["with_obligations"] += row.get("generated_obligation_count", reported) > 0
                 counts["decided"] += row.get("verdict") in ("sat", "unsat")
                 counts["conditional"] += bool(row.get("conditional"))
                 counts["sat"] += row.get("verdict") == "sat"

@@ -188,6 +188,37 @@ pub fn worker(index: usize, opts: WorkerOptions, timeout: Duration) -> io::Resul
     Ok(())
 }
 
+#[derive(Default)]
+struct WorkerProgress {
+    stage: String,
+    started_ms: Option<u128>,
+    generated_obligations: Option<usize>,
+}
+
+impl WorkerProgress {
+    fn read(&mut self, bytes: &[u8]) {
+        for line in bytes.split_inclusive(|&b| b == b'\n') {
+            let Some((ms, marker)) = std::str::from_utf8(line)
+                .ok()
+                .and_then(|text| text.strip_suffix('\n'))
+                .and_then(|text| text.split_once(' '))
+            else {
+                break;
+            };
+            let Ok(ms) = ms.parse() else { break };
+            let stage = if let Some(count) = marker.strip_prefix("encode ") {
+                let Ok(count) = count.parse() else { break };
+                self.generated_obligations = Some(count);
+                "encode"
+            } else {
+                marker
+            };
+            self.stage = stage.to_owned();
+            self.started_ms = Some(ms);
+        }
+    }
+}
+
 pub enum VerificationMode<'a> {
     Check,
     Scan,
@@ -217,8 +248,10 @@ impl VerificationMode<'_> {
     ) -> SpecResult {
         let start = Instant::now();
         let opts = self.worker_options(raw_model);
-        let mut timeout_stage = String::from("verify");
-        let mut stage_started_ms = None;
+        let mut progress = WorkerProgress {
+            stage: "verify".into(),
+            ..Default::default()
+        };
         let mut invoke_worker = || -> io::Result<WorkerResult> {
             let mut cmd = Command::new(env::current_exe()?);
             cmd.env("TMINUS_WORKER_PROGRESS", "1")
@@ -237,18 +270,7 @@ impl VerificationMode<'_> {
             // Complete lines precede the single-line JSON result. A killed worker
             // may have written only part of that result or its last marker.
             let output = crate::process::output_with_timeout(&mut cmd, raw, timeout, |bytes| {
-                for line in bytes.split_inclusive(|&b| b == b'\n') {
-                    let Some((ms, name)) = std::str::from_utf8(line)
-                        .ok()
-                        .and_then(|text| text.strip_suffix('\n'))
-                        .and_then(|text| text.split_once(' '))
-                    else {
-                        break;
-                    };
-                    let Ok(ms) = ms.parse::<u128>() else { break };
-                    timeout_stage = name.to_owned();
-                    stage_started_ms = Some(ms);
-                }
+                progress.read(bytes);
             })?;
             let stdout = crate::process::check(output)
                 .map_err(|e| io::Error::other(format!("worker: {e}")))?;
@@ -283,8 +305,9 @@ impl VerificationMode<'_> {
             }
             Err(err) => SpecResult {
                 elapsed_ms: start.elapsed().as_millis(),
-                timeout_stage_started_ms: stage_started_ms,
-                ..error_row(base.into_row(), &timeout_stage, &err)
+                timeout_stage_started_ms: progress.started_ms,
+                generated_obligation_count: progress.generated_obligations,
+                ..error_row(base.into_row(), &progress.stage, &err)
             },
         }
     }
@@ -359,6 +382,7 @@ fn verify(
         SpecResult {
             verdict,
             error,
+            generated_obligation_count: Some(obligations.len()),
             obligations,
             input_order,
             conditional: !assumptions.is_empty(),
@@ -395,7 +419,7 @@ fn solve(
     stage: &(impl Fn(&str) + Sync),
 ) -> Result<SolverOutcome, smtenc::EncodeError> {
     let start = Instant::now();
-    stage("encode");
+    stage(&format!("encode {}", vc.obligations.len()));
     let query = encode(
         vc,
         EncoderConfig {
@@ -565,6 +589,24 @@ fn verdict_label(v: &Verdict) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeout_preserves_completed_vc_count_across_later_markers() {
+        for (bytes, count, stage) in [
+            (
+                &b"0 vc\n3 encode 12\n8 solver.check\n9 report"[..],
+                Some(12),
+                "solver.check",
+            ),
+            (&b"0 vc\n3 encode 0\n"[..], Some(0), "encode"),
+            (&b"0 vc\n3 encode 1"[..], None, "vc"),
+        ] {
+            let mut progress = WorkerProgress::default();
+            progress.read(bytes);
+            assert_eq!(progress.generated_obligations, count);
+            assert_eq!(progress.stage, stage);
+        }
+    }
 
     #[test]
     fn lowered_parse_timeouts_keep_distinct_baseline_ids() {
