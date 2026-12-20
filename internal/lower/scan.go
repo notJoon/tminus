@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"slices"
+	"strings"
 
 	"github.com/notJoon/tminus/internal/evalorder"
 	"github.com/notJoon/tminus/internal/frontend"
@@ -337,6 +338,7 @@ func (l *lowerer) addScanHarness(f *types.Func, decl *ast.FuncDecl) error {
 	}
 	b.emit(ir.Call{Origin: b.origin(fn.Span), Callee: ir.Callee{Kind: ir.CalleeFunc, Func: target}, Args: args, Dsts: dsts})
 	spec := harnessSpec(name, ir.FuncID(len(l.prog.Funcs)))
+	spec.Replay = scanReplay(l.pkg.Pkg, f)
 	if recv := f.Type().(*types.Signature).Recv(); recv != nil && recv.Name() != "" && recv.Name() != "_" {
 		t := recv.Type()
 		if p, ok := t.Underlying().(*types.Pointer); ok {
@@ -403,4 +405,144 @@ func scanInput(t types.Type, pointer bool, path string) string {
 		return fmt.Sprintf("field %s has unsupported type %s (%s)", path, t, reason)
 	}
 	return reason
+}
+
+// scanReplay spells the scanned call inside its own package, before aliases are resolved.
+func scanReplay(pkg *types.Package, f *types.Func) *ir.ScanReplay {
+	sig := f.Type().(*types.Signature)
+	r := &ir.ScanReplay{
+		Package:  pkg.Name(),
+		Func:     f.Name(),
+		Method:   sig.Recv() != nil,
+		Variadic: sig.Variadic(),
+		Params:   []ir.ReplayParam{},
+	}
+	if sig.TypeParams().Len() > 0 || sig.RecvTypeParams().Len() > 0 {
+		r.Skip = "generic entry point"
+	}
+	for _, name := range pkg.Scope().Names() {
+		if strings.HasPrefix(name, "tminus") || strings.HasPrefix(name, "Tminus") || slices.Contains([]string{"true", "new", "make", "int", "any"}, name) {
+			r.Skip = fmt.Sprintf("package declares %s, which playback reserves", name)
+			break
+		}
+	}
+	imports := make(map[*types.Package]string)
+	qualifier := func(p *types.Package) string {
+		if p == pkg {
+			return ""
+		}
+		name, ok := imports[p]
+		if !ok {
+			name = fmt.Sprintf("tminusImport%d", len(imports))
+			imports[p] = name
+			r.Imports = append(r.Imports, ir.ReplayImport{Name: name, Path: importPath(p.Path())})
+		}
+		return name
+	}
+	for _, p := range frontend.RecvAndParams(f) {
+		if r.Skip == "" {
+			r.Skip = unspellable(pkg, p.Type())
+		}
+		r.Params = append(r.Params, ir.ReplayParam{Name: p.Name(), Type: types.TypeString(p.Type(), qualifier), Inaccessible: inaccessibleFields(pkg, p.Type())})
+	}
+	return r
+}
+
+func inaccessibleFields(pkg *types.Package, typ types.Type) []string {
+	var paths []string
+	seen := make(map[types.Type]bool)
+	var walk func(types.Type, string)
+	walk = func(t types.Type, path string) {
+		if len(seen) >= 16 || seen[t] {
+			return
+		}
+		seen[t] = true
+		defer delete(seen, t)
+		switch u := t.Underlying().(type) {
+		case *types.Struct:
+			for f := range u.Fields() {
+				next := path + "." + f.Name()
+				if !f.Exported() && f.Pkg() != nil && f.Pkg() != pkg {
+					paths = append(paths, next)
+				} else {
+					walk(f.Type(), next)
+				}
+			}
+		case *types.Pointer:
+			walk(u.Elem(), path+"*")
+		case *types.Array:
+			walk(u.Elem(), path+"[]")
+		}
+	}
+	walk(typ, "")
+	return paths
+}
+
+// importPath strips the vendor directory that source imports omit.
+func importPath(path string) string {
+	if i := strings.LastIndex(path, "/vendor/"); i >= 0 {
+		return path[i+len("/vendor/"):]
+	}
+	return strings.TrimPrefix(path, "vendor/")
+}
+
+// unspellable names the first part of t that pkg cannot refer to.
+func unspellable(pkg *types.Package, t types.Type) string {
+	seen := make(map[types.Type]bool)
+	var walk func(types.Type) string
+	named := func(obj *types.TypeName, args *types.TypeList) string {
+		if obj.Pkg() != nil && obj.Pkg() != pkg && !obj.Exported() {
+			return fmt.Sprintf("type %s.%s is not visible from package %s", obj.Pkg().Name(), obj.Name(), pkg.Name())
+		}
+		for t := range args.Types() {
+			if reason := walk(t); reason != "" {
+				return reason
+			}
+		}
+		return ""
+	}
+	walk = func(t types.Type) string {
+		if seen[t] {
+			return ""
+		}
+		seen[t] = true
+		switch u := t.(type) {
+		case *types.Named:
+			return named(u.Obj(), u.TypeArgs())
+		case *types.Alias:
+			return named(u.Obj(), u.TypeArgs())
+		case *types.Pointer:
+			return walk(u.Elem())
+		case *types.Slice:
+			return walk(u.Elem())
+		case *types.Array:
+			return walk(u.Elem())
+		case *types.Map:
+			if reason := walk(u.Key()); reason != "" {
+				return reason
+			}
+			return walk(u.Elem())
+		case *types.Chan:
+			return walk(u.Elem())
+		case *types.Struct:
+			for field := range u.Fields() {
+				if !field.Exported() && field.Pkg() != pkg {
+					return fmt.Sprintf("struct field %s of package %s is not visible from package %s", field.Name(), field.Pkg().Name(), pkg.Name())
+				}
+				if reason := walk(field.Type()); reason != "" {
+					return reason
+				}
+			}
+		case *types.Signature:
+			for _, tuple := range []*types.Tuple{u.Params(), u.Results()} {
+				for v := range tuple.Variables() {
+					if reason := walk(v.Type()); reason != "" {
+						return reason
+					}
+				}
+			}
+		}
+		return ""
+	}
+	return walk(t)
 }

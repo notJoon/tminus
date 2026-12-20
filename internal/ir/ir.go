@@ -77,9 +77,38 @@ type Predicate struct {
 	Literals []LiteralBind `json:"literals,omitempty"`
 }
 
+// ScanReplay is the Go call shape of a scanned entry point for native playback.
+type ScanReplay struct {
+	Package string `json:"package"`
+	Func    string `json:"func"`
+	// Method reports that the first parameter is the receiver.
+	Method   bool `json:"method,omitempty"`
+	Variadic bool `json:"variadic,omitempty"`
+	// Params lists the receiver and parameters in declaration order.
+	Params  []ReplayParam  `json:"params"`
+	Imports []ReplayImport `json:"imports,omitempty"`
+	// Skip explains why playback cannot spell the call.
+	Skip string `json:"skip,omitempty"`
+}
+
+// ReplayParam is a parameter whose type is spelled inside the scanned package.
+type ReplayParam struct {
+	Inaccessible []string `json:"inaccessible,omitempty"`
+	Name         string   `json:"name"`
+	Type         string   `json:"type"`
+}
+
+// ReplayImport is an import needed to spell ReplayParam types.
+type ReplayImport struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
 // Spec is one verification spec. Its harness is a synthetic func with Assume and Assert.
 type Spec struct {
-	ReceiverHasUnexportedFields bool `json:"receiver_has_unexported_fields,omitempty"`
+	// Replay is set on scan specs and excluded from IR hashes.
+	Replay                      *ScanReplay `json:"replay,omitempty"`
+	ReceiverHasUnexportedFields bool        `json:"receiver_has_unexported_fields,omitempty"`
 
 	OpaqueFunction []string                   `json:"opaque_function,omitempty"`
 	Opaque         []string                   `json:"opaque,omitempty"`
