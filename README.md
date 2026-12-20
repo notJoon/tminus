@@ -20,7 +20,7 @@ mise run install
 
 Add Cargo’s bin directory (normally `~/.cargo/bin`) to your PATH. Go imports use the active toolchain with `GOTOOLCHAIN=local`. If you set `GOROOT`, it must match the `go` binary on `PATH`. See [Package loading](docs/specification.md#package-loading) for details.
 
-For a coverage baseline on the 11 standard-library calibration packages, run `python3 scripts/scan_stdlib.py > coverage.json` with the installed binaries on PATH. Use `--timeout 10` for a ten-second per-function budget. Set `TMINUS` and `TMINUS_LOWER` to the binaries from the intended build, especially when using `CARGO_TARGET_DIR`. The JSON records their paths and hashes, the runner version, available revision metadata, and timed-out function names. The report counts decided verdicts separately from functions with safety obligations. Playback and classification are unmeasured.
+For a coverage baseline on the 11 standard-library calibration packages, run `python3 scripts/scan_stdlib.py > coverage.json` with the installed binaries on PATH. Use `--timeout 10` for a ten-second per-function budget. Set `TMINUS` and `TMINUS_LOWER` to the binaries from the intended build, especially when using `CARGO_TARGET_DIR`. The JSON records their paths and hashes, the runner version, available revision metadata, and timed-out function names. The `timeout_stages` map records the last stage reached by each timed-out function. A `solver` entry includes work in the solver driver, such as witness extraction. A `verify` entry means the worker deadline expired before its first stage marker arrived. The report counts decided verdicts separately from functions with safety obligations. Playback and classification are unmeasured.
 
 ## Usage
 

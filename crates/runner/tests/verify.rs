@@ -1866,8 +1866,9 @@ fn timeout_stops_vc_generation_and_continues_with_the_next_spec() {
         "{md}"
     );
     assert_eq!(rows[0]["error"]["message"], "timed out");
+    assert_eq!(rows[0]["error"]["stage"], "vc");
     assert!(
-        md.contains("verify: timed out within the --timeout 1s per-spec budget, which also covers discovery and lowering"),
+        md.contains("vc: timed out within the --timeout 1s per-spec budget, which also covers discovery and lowering"),
         "{md}"
     );
     let hash = rows[0]["ir_hash"].as_str().unwrap();

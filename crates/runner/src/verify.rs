@@ -160,6 +160,13 @@ pub fn read_ir(path: Option<&Path>, hash: bool) -> io::Result<()> {
 
 pub fn worker(index: usize, opts: WorkerOptions, timeout: Duration) -> io::Result<()> {
     let start = Instant::now();
+    let progress = env::var_os("TMINUS_WORKER_PROGRESS").is_some();
+    let stage = |name: &str| {
+        if progress {
+            println!("{name}");
+        }
+    };
+    stage("ir");
     let mut raw = Vec::new();
     io::stdin().read_to_end(&mut raw)?;
     let program = tminus_ir::parse_program(&raw).map_err(io::Error::other)?;
@@ -172,6 +179,7 @@ pub fn worker(index: usize, opts: WorkerOptions, timeout: Duration) -> io::Resul
         index,
         timeout.saturating_sub(start.elapsed()),
         opts,
+        &stage,
     );
     serde_json::to_writer(io::stdout().lock(), &result)?;
     Ok(())
@@ -206,9 +214,11 @@ impl VerificationMode<'_> {
     ) -> SpecResult {
         let start = Instant::now();
         let opts = self.worker_options(raw_model);
-        let invoke_worker = || -> io::Result<WorkerResult> {
+        let mut timeout_stage = "verify";
+        let mut invoke_worker = || -> io::Result<WorkerResult> {
             let mut cmd = Command::new(env::current_exe()?);
-            cmd.arg("worker")
+            cmd.env("TMINUS_WORKER_PROGRESS", "1")
+                .arg("worker")
                 .arg(index.to_string())
                 .arg(timeout.as_millis().min(u64::MAX.into()).to_string());
             if opts.query == QueryKind::Scan {
@@ -220,14 +230,25 @@ impl VerificationMode<'_> {
             if opts.raw_model {
                 cmd.arg("--raw-model");
             }
-            let stdout =
-                crate::process::checked_output(&mut cmd, raw, timeout).map_err(|e| {
-                    match e.kind() {
-                        io::ErrorKind::TimedOut => e,
-                        _ => io::Error::other(format!("worker: {e}")),
-                    }
-                })?;
-            Ok(serde_json::from_slice(&stdout)?)
+            // Complete lines precede the single-line JSON result. A killed worker
+            // may have written only part of that result or its last marker.
+            let output = crate::process::output_with_timeout(&mut cmd, raw, timeout, |bytes| {
+                for line in bytes.split_inclusive(|&b| b == b'\n') {
+                    timeout_stage = match line {
+                        b"ir\n" => "ir",
+                        b"vc\n" => "vc",
+                        b"encode\n" => "encode",
+                        b"solver\n" => "solver",
+                        b"report\n" => "report",
+                        _ => break,
+                    };
+                }
+            })?;
+            let stdout = crate::process::check(output)
+                .map_err(|e| io::Error::other(format!("worker: {e}")))?;
+            Ok(serde_json::from_slice(
+                stdout.rsplit(|&b| b == b'\n').next().unwrap_or_default(),
+            )?)
         };
 
         match invoke_worker() {
@@ -256,7 +277,7 @@ impl VerificationMode<'_> {
             }
             Err(err) => SpecResult {
                 elapsed_ms: start.elapsed().as_millis(),
-                ..error_row(base.into_row(), "verify", &err)
+                ..error_row(base.into_row(), timeout_stage, &err)
             },
         }
     }
@@ -268,9 +289,11 @@ fn verify(
     spec_index: usize,
     timeout: Duration,
     opts: WorkerOptions,
+    stage: &impl Fn(&str),
 ) -> WorkerResult {
     let start = Instant::now();
     let base = IndexedSpec::new(spec, None).into_row();
+    stage("vc");
     let vc = match generate(program, spec_index) {
         Ok(vc) => vc,
         Err(e) => {
@@ -295,6 +318,7 @@ fn verify(
         spec,
         timeout.saturating_sub(start.elapsed()),
         names,
+        stage,
     ) {
         Ok(result) => {
             let (verdict, error) = reported_verdict(&result, program, &vc);
@@ -309,6 +333,7 @@ fn verify(
             None,
         ),
     };
+    stage("report");
     let playback = outcome
         .as_ref()
         .filter(|result| {
@@ -360,8 +385,10 @@ fn solve(
     spec: &Spec,
     timeout: Duration,
     names: Option<&Program>,
+    stage: &impl Fn(&str),
 ) -> Result<SolverOutcome, smtenc::EncodeError> {
     let start = Instant::now();
+    stage("encode");
     let query = encode(
         vc,
         EncoderConfig {
@@ -369,6 +396,7 @@ fn solve(
         },
     )?;
     let remaining = timeout.saturating_sub(start.elapsed());
+    stage("solver");
     Ok(run_for_spec(
         &query,
         spec.expect,
@@ -607,6 +635,7 @@ mod tests {
                         plan_playback: true,
                         raw_model: false,
                     },
+                    &|_| {},
                 );
                 assert_eq!(
                     row.verdict,
