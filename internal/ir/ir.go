@@ -79,6 +79,8 @@ type Predicate struct {
 
 // Spec is one verification spec. Its harness is a synthetic func with Assume and Assert.
 type Spec struct {
+	ReceiverHasUnexportedFields bool `json:"receiver_has_unexported_fields,omitempty"`
+
 	OpaqueFunction []string                   `json:"opaque_function,omitempty"`
 	Opaque         []string                   `json:"opaque,omitempty"`
 	Contracts      map[ContractID][]Predicate `json:"contracts,omitempty"`

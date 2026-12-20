@@ -38,6 +38,7 @@ pub struct WorkerOptions {
 /// Metadata available before a spec has been verified.
 #[derive(serde::Deserialize, serde::Serialize)]
 pub struct IndexedSpec {
+    receiver_has_unexported_fields: bool,
     pub id: String,
     expect: String,
     check_safety: bool,
@@ -47,6 +48,7 @@ pub struct IndexedSpec {
 impl IndexedSpec {
     fn new(spec: &Spec, ir_hash: Option<String>) -> Self {
         Self {
+            receiver_has_unexported_fields: spec.receiver_has_unexported_fields,
             id: spec.id.clone(),
             expect: expect_label(spec.expect).into(),
             check_safety: spec.check_safety,
@@ -56,6 +58,7 @@ impl IndexedSpec {
 
     fn into_row(self) -> SpecResult {
         SpecResult {
+            receiver_has_unexported_fields: self.receiver_has_unexported_fields,
             id: self.id,
             expect: self.expect,
             check_safety: self.check_safety,

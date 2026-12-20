@@ -2763,6 +2763,18 @@ fn symbolic_input_storage_agrees_with_go() {
             serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
         let row = |id: &str| rows.iter().find(|r| r["id"] == id).unwrap();
         if mode == "scan" {
+            assert_eq!(row("Window.Offset")["verdict"], "unsat");
+            assert_eq!(row("Window.Offset")["receiver_has_unexported_fields"], true);
+            assert_eq!(row("Window.Offset")["conditional"], false);
+            assert!(
+                row("Position.Valid")
+                    .get("receiver_has_unexported_fields")
+                    .is_none()
+            );
+            assert!(
+                String::from_utf8_lossy(&out.stdout)
+                    .contains("Reachability through the public API")
+            );
             for name in [
                 "ConsistentWindow",
                 "DistinctBacking",

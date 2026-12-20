@@ -182,6 +182,8 @@ pub struct Predicate {
 #[derive(Debug, Deserialize)]
 pub struct Spec {
     #[serde(default)]
+    pub receiver_has_unexported_fields: bool,
+    #[serde(default)]
     pub opaque: Vec<String>,
     #[serde(default)]
     pub opaque_function: Vec<String>,

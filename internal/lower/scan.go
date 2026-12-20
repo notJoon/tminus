@@ -336,9 +336,32 @@ func (l *lowerer) addScanHarness(f *types.Func, decl *ast.FuncDecl) error {
 		dsts = append(dsts, b.allocValue(ty))
 	}
 	b.emit(ir.Call{Origin: b.origin(fn.Span), Callee: ir.Callee{Kind: ir.CalleeFunc, Func: target}, Args: args, Dsts: dsts})
-	l.prog.Specs = append(l.prog.Specs, harnessSpec(name, ir.FuncID(len(l.prog.Funcs))))
+	spec := harnessSpec(name, ir.FuncID(len(l.prog.Funcs)))
+	if recv := f.Type().(*types.Signature).Recv(); recv != nil && recv.Name() != "" && recv.Name() != "_" {
+		t := recv.Type()
+		if p, ok := t.Underlying().(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		spec.ReceiverHasUnexportedFields = hasUnexportedField(t)
+	}
+	l.prog.Specs = append(l.prog.Specs, spec)
 	l.prog.Funcs = append(l.prog.Funcs, b.fn)
 	return nil
+}
+
+// Follow value fields before projection can erase their source visibility.
+func hasUnexportedField(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Struct:
+		for f := range u.Fields() {
+			if f.Name() != "_" && (!f.Exported() || hasUnexportedField(f.Type())) {
+				return true
+			}
+		}
+	case *types.Array:
+		return hasUnexportedField(u.Elem())
+	}
+	return false
 }
 
 func scanInput(t types.Type, pointer bool, path string) string {

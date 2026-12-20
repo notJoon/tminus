@@ -27,6 +27,8 @@ pub fn md_cell(text: &str) -> String {
 
 #[derive(Default, Serialize, Deserialize)]
 pub struct SpecResult {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub receiver_has_unexported_fields: bool,
     #[serde(default)]
     pub assumptions: Vec<ReportedAssumption>,
     #[serde(default)]
