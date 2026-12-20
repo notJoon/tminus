@@ -258,6 +258,8 @@ The row passes when its verdict matches `expect`. Accepted expectations are `uns
 
 ### Counterexample reports
 
+The JSON field `generated_obligation_count` counts obligations after VC generation completes. Zero means the completed VC contains no obligations. A timeout during VC generation leaves the count absent. If the worker reports the count and then times out during encoding or solving, the count remains available even when `obligations` contains no details. A generated obligation can still await a solver result.
+
 Each failing check includes its source or Case location and relevant values. Arrays and slices show up to 32 elements, followed by `...` when truncated. Nil slices show `nil` and empty non-nil slices show `[]`. Non-nil pointers show object IDs, preserving visible aliases. Strings outside the known literals receive distinct representatives of the modeled byte length where possible. Native playback skips symbolic inputs without faithful representatives, including generated strings longer than 4,096 bytes. The JSON row’s `input_order` lists input names in parameter order. Markdown lists inputs in parameter order and omits local values that match their same-named inputs. Go `tm.Assert` failures show `failed assertion at` followed by the source location. An interface with an unobserved payload shows its dynamic type followed by `(…)`, using a short name from the IR type when no label is available. The CLI option `--raw-model` exposes solver values. Failed witness extraction produces `error`.
 
 ## Limitations

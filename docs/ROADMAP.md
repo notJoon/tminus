@@ -88,10 +88,15 @@ preconditions from call sites is later work.
 Track two goals on the eleven standard-library packages in
 `scripts/scan_stdlib.py`, with a five-second budget per function.
 
-| Measure | Baseline after #64 | Goal |
+| Measure | Five-second baseline | Goal |
 | --- | ---: | ---: |
 | Exported functions and methods with a `sat` or `unsat` verdict | 108 / 445 (24.3%) | At least 40% (178 at this corpus size) |
-| Functions with at least one safety obligation in the report | 53 | Approximately 100 (the JSON milestone uses 100) |
+| Functions with at least one generated obligation | 69 | Approximately 100 (the JSON milestone uses 100) |
+
+In the five-second run at `2d35fa0`, 53 functions returned obligation details
+and another 16 completed VC generation before their workers timed out. The
+former count is preserved as `with_reported_obligations` for comparison with
+#64. The milestone uses `with_obligations`, which includes both groups.
 
 The verdict denominator includes rejected and timed-out functions. A decided
 function with zero obligations counts only toward the first goal. Several
