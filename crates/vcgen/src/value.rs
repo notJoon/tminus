@@ -27,7 +27,8 @@ pub(crate) struct CreationContext<'a> {
 pub(crate) enum Choice<'b> {
     Declaration,
     Input {
-        root: bool,
+        allow_pointer: bool,
+        path: &'b str,
     },
     Payload,
     Component,
@@ -36,15 +37,6 @@ pub(crate) enum Choice<'b> {
         symbol: String,
         inputs: &'b [TermId],
     },
-}
-
-impl Choice<'_> {
-    fn child(&self) -> Choice<'static> {
-        if matches!(self, Self::Input { .. }) {
-            return Choice::Input { root: false };
-        }
-        Choice::Component
-    }
 }
 
 /// Boxed interface payload slot; symbolic boxes set `creation` to materialize per-type payloads on demand.
@@ -65,6 +57,7 @@ pub(crate) struct InterfaceStore<'a> {
 /// Deduplicated witness, contract-application, and call-assumption collector.
 #[derive(Default)]
 pub(crate) struct ReportSink<'a> {
+    pub private_inputs: tminus_ir::PrivateInputChoices,
     pub applied_contracts: BTreeMap<ContractId, Vec<ContractWitness>>,
     pub model_values: Vec<ModelValue>,
     pub replay_inputs: Vec<ReplayInput<TermId>>,
@@ -264,7 +257,7 @@ impl<'a> Executor<'a> {
         ctx: &CreationContext<'a>,
     ) -> Result<Val, VcError> {
         let ty = self.program.underlying(id)?;
-        if let Choice::Input { root } = choice {
+        if let Choice::Input { allow_pointer, .. } = choice {
             match ty {
                 Type::Bool
                 | Type::Int { .. }
@@ -272,7 +265,10 @@ impl<'a> Executor<'a> {
                 | Type::Struct { .. }
                 | Type::Array { .. }
                 | Type::Slice { .. } => {}
-                Type::Pointer { .. } if root => {}
+                Type::Pointer { .. } if !allow_pointer => {
+                    return unsupported!("second pointer level in symbolic input is unsupported");
+                }
+                Type::Pointer { .. } => {}
                 _ => return unsupported!("symbolic harness input {ty:?}"),
             }
         }
@@ -335,18 +331,50 @@ impl<'a> Executor<'a> {
             Type::Struct { fields } => Ok(Val::Struct(
                 fields
                     .iter()
-                    .map(|f| self.fresh_val(f.ty, choice.child(), ctx))
+                    .map(|f| {
+                        let Choice::Input {
+                            allow_pointer,
+                            path,
+                        } = choice
+                        else {
+                            return self.fresh_val(f.ty, Choice::Component, ctx);
+                        };
+                        if f.name == "_" {
+                            return self.zero_val(f.ty);
+                        }
+                        let field = format!("{path}.{}", f.name);
+                        let start = self.terms.table.len();
+                        let value = self.fresh_val(
+                            f.ty,
+                            Choice::Input {
+                                allow_pointer,
+                                path: &field,
+                            },
+                            ctx,
+                        )?;
+                        if self.spec.private_inputs.contains_key(&field) {
+                            self.reports
+                                .private_inputs
+                                .term_ranges
+                                .insert(field, start..self.terms.table.len());
+                        }
+                        Ok(value)
+                    })
                     .collect::<Result<_, _>>()?,
             )),
             Type::Pointer { elem, .. } => {
-                let input_only = match (ctx.call.is_some(), &choice) {
-                    (true, _) => return unsupported!("symbolic pointer result"),
-                    (_, Choice::Declaration) => return unsupported!("symbolic pointer"),
-                    (_, Choice::Payload) => false,
-                    (_, Choice::Input { root: true }) => true,
+                let pointee = match choice {
+                    _ if ctx.call.is_some() => return unsupported!("symbolic pointer result"),
+                    Choice::Declaration => return unsupported!("symbolic pointer"),
+                    Choice::Payload => Choice::Component,
+                    Choice::Input { path, .. } => Choice::Input {
+                        path,
+                        allow_pointer: false,
+                    },
                     _ => return self.zero_val(id),
                 };
-                let data = self.fresh_val(*elem, choice.child(), ctx)?;
+                let input_only = matches!(pointee, Choice::Input { .. });
+                let data = self.fresh_val(*elem, pointee, ctx)?;
                 // Callee stack slots are already allocated here and must stay out of caller input choices.
                 let fresh = self.storage.alloc(*elem, data);
                 self.storage.objects[fresh].input = input_only;
@@ -655,16 +683,7 @@ impl<'a> Executor<'a> {
         val: &Val,
         active: TermId,
     ) -> Result<(), VcError> {
-        let scope = WitnessScope::Input;
-        self.record_value(scope, &format!("input {name}"), "", active, ty, val)?;
-        if let (Val::Ptr(ptr), Type::Pointer { elem, .. }) = (val, self.program.underlying(ty)?) {
-            let data = self.deref(*ptr, *elem)?;
-            let zero = self.terms.math_int(0);
-            let nil = self.terms.eq(*ptr, zero);
-            let nonnil = self.terms.not(nil);
-            let guard = self.terms.and(active, nonnil);
-            self.record_value(scope, &format!("*input {name}"), "", guard, *elem, &data)?;
-        }
+        // Replay rebuilds whole parameters, while witnesses list each field.
         if self.record_replay && self.reports.replay_error.is_none() {
             match self.replay_shape(ty, val, REPLAY_DEPTH) {
                 Ok(value) => self.reports.replay_inputs.push(ReplayInput {
@@ -674,6 +693,41 @@ impl<'a> Executor<'a> {
                 }),
                 Err(err) => self.reports.replay_error = Some(format!("input {name}: {err}")),
             }
+        }
+        self.record_input_witness(name, ty, val, active)
+    }
+
+    fn record_input_witness(
+        &mut self,
+        name: &str,
+        ty: TypeId,
+        val: &Val,
+        active: TermId,
+    ) -> Result<(), VcError> {
+        let input_type = self.program.underlying(ty)?;
+        if let (Val::Struct(values), Type::Struct { fields }) = (val, input_type) {
+            for (field, value) in fields.iter().zip(values) {
+                if field.name == "_" {
+                    continue;
+                }
+                self.record_input_witness(
+                    &format!("{name}.{}", field.name),
+                    field.ty,
+                    value,
+                    active,
+                )?;
+            }
+            return Ok(());
+        }
+        let scope = WitnessScope::Input;
+        self.record_value(scope, &format!("input {name}"), "", active, ty, val)?;
+        if let (Val::Ptr(ptr), Type::Pointer { elem, .. }) = (val, input_type) {
+            let data = self.deref(*ptr, *elem)?;
+            let zero = self.terms.math_int(0);
+            let nil = self.terms.eq(*ptr, zero);
+            let nonnil = self.terms.not(nil);
+            let guard = self.terms.and(active, nonnil);
+            self.record_value(scope, &format!("*input {name}"), "", guard, *elem, &data)?;
         }
         Ok(())
     }
@@ -939,6 +993,9 @@ impl<'a> Executor<'a> {
             Val::Struct(values) => {
                 if let Type::Struct { fields } = self.program.underlying(ty)? {
                     for (f, v) in fields.iter().zip(values) {
+                        if scope == WitnessScope::Input && f.name == "_" {
+                            continue;
+                        }
                         self.record_value(
                             scope,
                             &format!("{label}.{}", f.name),

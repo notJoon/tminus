@@ -35,6 +35,7 @@ impl TestVc {
         let guard = terms.intern(TermOp::Bool(true), Ty::Bool, []);
         Self {
             vc: VerificationConditions {
+                private_inputs: Default::default(),
                 spec: "test".into(),
                 terms,
                 obligations: vec![],

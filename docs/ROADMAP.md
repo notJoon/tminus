@@ -139,10 +139,10 @@ Order of work, by functions unlocked per unit of effort:
    assumption, cheap, and the same mechanism serves interface inputs
    (`io.Reader`, `io.Writer`) when no implementor is configured: an open
    call whose result is reported as an assumption.
-2. One level of pointer field inside a struct input, nil or a fresh object.
-   This alone covers 81 rejections (`netip.Addr`, `*list.List`,
-   `*strings.Builder`). Shared and self-referential pointers are not needed
-   for that count and wait for measurement on the step 3 corpus.
+2. Implemented one pointer level per struct input path, including nil and
+   shared object IDs. On Go 1.27.0 seven more `net/netip` functions
+   reached conditional `unsat` verdicts. Another 50 reached a different rejection, and 32 still
+   exceeded the depth budget, including `*list.List` and `*strings.Builder`.
 3. String and byte conversion, `copy` and `append` on strings. These block
    the encoding and parsing packages the corpus favours.
 4. Slices of struct elements and package arrays of struct elements.

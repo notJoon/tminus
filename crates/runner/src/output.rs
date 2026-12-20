@@ -37,6 +37,16 @@ pub(super) struct ScanSummary {
     pub playback: bool,
 }
 
+pub(super) fn scan_priority(ob: &ReportedObligation) -> u8 {
+    ob.model.as_ref().map_or(2, |model| {
+        u8::from(
+            model
+                .values()
+                .all(|v| matches!(v.as_str(), "0" | "nil" | "false" | "\"\"")),
+        )
+    })
+}
+
 impl Report {
     pub(super) fn all_passed(&self) -> bool {
         self.rows.iter().all(passes)
@@ -47,24 +57,11 @@ impl Report {
     }
 
     pub(super) fn sort_for_scan(&mut self) {
-        fn priority(ob: &ReportedObligation) -> u8 {
-            match &ob.model {
-                None => 2,
-                Some(model)
-                    if model
-                        .values()
-                        .all(|v| matches!(v.as_str(), "0" | "nil" | "false" | "\"\"")) =>
-                {
-                    1
-                }
-                Some(_) => 0,
-            }
-        }
         for row in &mut self.rows {
-            row.obligations.sort_by_key(priority);
+            row.obligations.sort_by_key(scan_priority);
         }
         self.rows
-            .sort_by_key(|r| r.obligations.first().map_or(2, priority));
+            .sort_by_key(|r| r.obligations.first().map_or(2, scan_priority));
     }
 
     fn unique_row_id(&mut self, preferred: String) -> String {

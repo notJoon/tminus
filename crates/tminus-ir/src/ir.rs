@@ -223,6 +223,8 @@ pub struct Spec {
     #[serde(default)]
     pub replay: Option<ScanReplay>,
     #[serde(default)]
+    pub private_inputs: BTreeMap<String, String>,
+    #[serde(default)]
     pub receiver_has_unexported_fields: bool,
     #[serde(default)]
     pub opaque: Vec<String>,
