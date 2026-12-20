@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 
 use smtenc::{EncoderConfig, SmtQuery, Witness, violation_goal};
 use tminus_ir::ir::{Expect, Program};
-use tminus_ir::{AssumptionId, ObligationId, VerificationConditions};
+use tminus_ir::{AssumptionId, ObligationId, ReplayValue, VerificationConditions};
 
 pub use backend::{Z3_PARAMS, check_body};
+pub use model::{MAX_REPLAY_ELEMENTS, quote_bytes};
 pub use script::{CliScript, ScriptError, split_cli_script};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,11 +33,25 @@ pub enum Verdict {
 
 type Models = BTreeMap<ObligationId, BTreeMap<String, String>>;
 
+/// Concrete inputs of one model in capture order, or why they are unavailable.
+pub type ReplayModel = Result<Vec<ReplayValue>, String>;
+
+/// Each model's failing obligations and its replay inputs.
+pub type Replays = Vec<(Vec<ObligationId>, ReplayModel)>;
+
+#[derive(Default)]
+struct Found {
+    models: Models,
+    replay: Replays,
+}
+
 /// Result of one query, collected in spec input order.
 #[derive(Debug)]
 pub struct SolverOutcome {
     pub spec: String,
     pub models: Models,
+    /// Replay inputs of each model in [`Self::models`] when the query requests replay.
+    pub replay: Replays,
     pub verdict: Verdict,
     pub witness_error: Option<String>,
     pub solver_note: Option<String>,
@@ -113,12 +128,13 @@ pub fn run_for_spec_with_progress(
     } else {
         verdict
     };
-    let (models, witness_error) = match models {
-        Ok(models) => (models, None),
-        Err(err) => (Models::new(), Some(err)),
+    let (found, witness_error) = match models {
+        Ok(found) => (found, None),
+        Err(err) => (Found::default(), Some(err)),
     };
     let outcome = SolverOutcome {
-        models,
+        models: found.models,
+        replay: found.replay,
         witness_error,
         solver_note: None,
         spec: query.spec.clone(),
@@ -141,8 +157,8 @@ fn check_goals<'a>(
     query: &'a SmtQuery,
     timeout: Duration,
     remaining: impl Fn() -> Duration,
-    mut solve: impl FnMut(&str, Vec<&'a Witness>, Duration) -> (Verdict, Result<Models, String>),
-) -> (Verdict, Result<Models, String>) {
+    mut solve: impl FnMut(&str, Vec<&'a Witness>, Duration) -> (Verdict, Result<Found, String>),
+) -> (Verdict, Result<Found, String>) {
     if !query.witnesses.iter().any(|w| w.unsupported) {
         return solve(&query.goal, query.witnesses.iter().collect(), timeout);
     }
@@ -151,7 +167,10 @@ fn check_goals<'a>(
     let (priority, models) = solve(&reachability, sites, remaining() / 2);
     match priority {
         Verdict::Sat => {
-            let site = models.as_ref().ok().and_then(|m| m.keys().next().copied());
+            let site = models
+                .as_ref()
+                .ok()
+                .and_then(|m| m.models.keys().next().copied());
             return (Verdict::Unsupported(site), models);
         }
         Verdict::Unsat | Verdict::Unknown(_) | Verdict::Timeout => {}
@@ -175,9 +194,10 @@ fn solve_goal<'a>(
     program: Option<&Program>,
     source: Option<&VerificationConditions>,
     progress: &(impl Fn(&str) + Sync),
-) -> (Verdict, Result<Models, String>) {
+) -> (Verdict, Result<Found, String>) {
+    let deadline = Instant::now() + timeout;
     let full = format!("{}\n{goal}", query.body);
-    let mut models = Ok(Models::new());
+    let mut models = Ok(Found::default());
     let verdict = backend::solve(
         query.logic(),
         &full,
@@ -189,7 +209,9 @@ fn solve_goal<'a>(
             models = solver
                 .get_model()
                 .ok_or_else(|| format!("spec {}: Z3 returned sat without a model", query.spec))
-                .and_then(|model| model::extract_witnesses(query, witnesses, &model, program));
+                .and_then(|model| {
+                    model::extract_witnesses(query, witnesses, &model, program, deadline)
+                });
         },
     );
     progress("solver");
@@ -245,8 +267,9 @@ fn scan_remaining(
         break match verdict {
             Verdict::Unsat => None,
             Verdict::Sat => match models {
-                Ok(models) => {
-                    result.models.extend(models);
+                Ok(found) => {
+                    result.models.extend(found.models);
+                    result.replay.extend(found.replay);
                     continue;
                 }
                 Err(reason) => Some((count, reason)),
@@ -285,6 +308,7 @@ mod tests {
             probes: vec!["site".into(), "ordinary".into()],
             string_literals: vec![],
             raws: vec![],
+            replay: None,
             witnesses: (0..2)
                 .map(|i| Witness {
                     unsupported: i == 0,
@@ -295,6 +319,92 @@ mod tests {
                 .collect(),
             config: EncoderConfig::default(),
         }
+    }
+
+    fn replay_input(
+        name: &str,
+        value: tminus_ir::ReplayShape<smtenc::ProbeId>,
+    ) -> tminus_ir::ReplayInput<smtenc::ProbeId> {
+        tminus_ir::ReplayInput {
+            name: name.into(),
+            ty: tminus_ir::ir::TypeId(0),
+            value,
+        }
+    }
+
+    fn replay_error(replay: &Replays) -> Option<&str> {
+        replay[0].1.as_ref().err().map(String::as_str)
+    }
+
+    #[test]
+    fn exhausted_replay_budget_preserves_witness() {
+        let mut q = site_query();
+        q.replay = Some(Ok(vec![replay_input(
+            "x",
+            tminus_ir::ReplayShape::Scalar(tminus_ir::ReplayScalar::Bool, smtenc::ProbeId(0)),
+        )]));
+        let solver = z3::Solver::new();
+        solver.assert(z3::ast::Bool::new_const("site").not());
+        assert_eq!(solver.check(), z3::SatResult::Sat);
+        let model = solver.get_model().unwrap();
+        let found =
+            model::extract_witnesses(&q, q.witnesses.iter().take(1), &model, None, Instant::now())
+                .unwrap();
+        assert!(found.models.contains_key(&ObligationId(0)));
+        assert_eq!(found.replay[0].0, [ObligationId(0)]);
+        assert_eq!(
+            replay_error(&found.replay),
+            Some("input x: replay extraction stopped to stay within the verification budget")
+        );
+    }
+
+    #[test]
+    fn literal_bytes_count_against_replay_budget() {
+        let mut q = site_query();
+        q.body.push_str("(declare-sort GoStr 0)(declare-const lit GoStr)(declare-const s GoStr)(assert (= s lit))");
+        q.probes.push("s".into());
+        q.string_literals.push(smtenc::StringLiteral {
+            name: "lit".into(),
+            hex: "61".repeat(1 + MAX_REPLAY_ELEMENTS as usize / 2),
+        });
+        let string =
+            tminus_ir::ReplayShape::Scalar(tminus_ir::ReplayScalar::String, smtenc::ProbeId(2));
+        q.replay = Some(Ok(vec![
+            replay_input("x", string.clone()),
+            replay_input("y", string),
+        ]));
+        let result = run(&q, Expect::Error, TEST_TIMEOUT);
+        assert_eq!(
+            replay_error(&result.replay),
+            Some("input y: needs more than 65536 materialized elements")
+        );
+    }
+
+    #[test]
+    fn replay_rejects_length_above_capacity() {
+        use smtenc::ProbeId;
+        let mut q = site_query();
+        q.body.push_str("(assert ordinary)(declare-const n Int)(assert (= n 1))(declare-const z Int)(assert (= z 0))(declare-const a (Array Int Int))(assert (= (select a 0) 0))");
+        q.probes.extend(["n", "z", "a"].map(str::to_owned));
+        q.replay = Some(Ok(vec![replay_input(
+            "s",
+            tminus_ir::ReplayShape::Slice {
+                elem: tminus_ir::ReplayScalar::Int,
+                offset: ProbeId(3),
+                len: ProbeId(2),
+                cap: ProbeId(3),
+                backings: vec![tminus_ir::ReplayBacking {
+                    object: 0,
+                    selected: ProbeId(1),
+                    contents: ProbeId(4),
+                }],
+            },
+        )]));
+        let result = run(&q, Expect::Error, TEST_TIMEOUT);
+        assert_eq!(
+            replay_error(&result.replay),
+            Some("input s: slice length exceeds capacity")
+        );
     }
 
     #[test]
@@ -362,7 +472,7 @@ mod tests {
                     witnesses.iter().map(|w| w.obligation.0).collect::<Vec<_>>(),
                     budget,
                 ));
-                (result, Ok(Models::new()))
+                (result, Ok(Found::default()))
             },
         );
         assert_eq!(verdict, expected);
@@ -408,6 +518,7 @@ mod tests {
                 goal: format!("(assert {goal})"),
                 assumptions,
                 witnesses: vec![],
+                replay: None,
                 probes: vec![],
                 raws: vec![],
                 config: EncoderConfig::default(),
@@ -421,6 +532,7 @@ mod tests {
         let ok_query = SmtQuery {
             string_literals: vec![],
             witnesses: vec![],
+            replay: None,
             probes: vec![],
             spec: "swap_ok".into(),
             logic: "ALL".into(),
@@ -468,6 +580,7 @@ mod tests {
         let restricted_query = SmtQuery {
             string_literals: vec![],
             witnesses: vec![],
+            replay: None,
             probes: vec![],
             spec: "bv_only".into(),
             logic: "QF_BV".into(),

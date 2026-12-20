@@ -11,8 +11,8 @@ use crate::term::{FALSE, GO_INT, TRUE, Terms};
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SliceHeader {
     // Object index and selection condition for each possible backing array.
-    backing: Vec<(usize, TermId)>,
-    offset: TermId,
+    pub backing: Vec<(usize, TermId)>,
+    pub offset: TermId,
     pub len: TermId,
     pub cap: TermId,
 }

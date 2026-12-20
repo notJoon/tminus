@@ -1,12 +1,17 @@
 //! Render a failing obligation using the Go type of each witness.
-use super::Models;
+use super::Found;
 use smtenc::{ProbeId, SmtQuery, Witness, WitnessSource, WitnessValue};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
+use std::time::Instant;
 use tminus_ir::ir::{Program, Type, TypeId};
+use tminus_ir::{ReplayScalar, ReplayShape, ReplaySlice, ReplayValue};
 use z3::ast::{Array, Ast, Dynamic, Int, Seq};
 
 const MAX_STRING_BYTES: u64 = 4096;
+
+/// Elements one playback may materialize across all inputs, checked before reading them.
+pub const MAX_REPLAY_ELEMENTS: u64 = 1 << 16;
 
 struct Printer<'a> {
     program: &'a Program,
@@ -14,7 +19,8 @@ struct Printer<'a> {
     strings: HashMap<String, String>,
 }
 
-fn quote_bytes(bytes: impl IntoIterator<Item = u8>) -> String {
+/// Go string literal that preserves arbitrary bytes.
+pub fn quote_bytes(bytes: impl IntoIterator<Item = u8>) -> String {
     let mut quoted = String::from("\"");
     for byte in bytes {
         match byte {
@@ -112,15 +118,26 @@ fn format_byte_sequence(model: &z3::Model, seq: &Seq) -> Option<String> {
     if len > MAX_STRING_BYTES {
         return Some(format!("<string length {len}>"));
     }
-    let mut bytes = Vec::with_capacity(len as usize);
-    for i in 0..len {
-        let byte = model
-            .eval(&seq.nth(Int::from_u64(i)), true)?
-            .as_bv()?
-            .as_u64()?;
-        bytes.push(byte as u8);
-    }
-    Some(quote_bytes(bytes))
+    sequence_bytes(model, seq, len).map(quote_bytes)
+}
+
+/// The first `len` bytes of a modeled byte sequence.
+fn sequence_bytes(model: &z3::Model, seq: &Seq, len: u64) -> Option<Vec<u8>> {
+    (0..len)
+        .map(|i| {
+            let byte = model
+                .eval(&seq.nth(Int::from_u64(i)), true)?
+                .as_bv()?
+                .as_u64()?;
+            Some(byte as u8)
+        })
+        .collect()
+}
+
+fn select(model: &z3::Model, array: &Array, index: u64) -> Result<Dynamic, String> {
+    model
+        .eval(&array.select(&Int::from_u64(index)), true)
+        .ok_or_else(|| format!("missing model value at index {index}"))
 }
 
 fn modeled_string_length(model: &z3::Model, ast: &Dynamic) -> Option<u64> {
@@ -131,35 +148,46 @@ fn modeled_string_length(model: &z3::Model, ast: &Dynamic) -> Option<u64> {
     model.eval(&length.apply(&[ast]), false)?.as_int()?.as_u64()
 }
 
-impl<'a> Printer<'a> {
-    fn new(program: &'a Program, model: &'a z3::Model, query: &SmtQuery) -> Self {
-        let by_name: HashMap<_, _> = query
-            .string_literals
-            .iter()
-            .map(|lit| (lit.name.as_str(), lit.hex.as_str()))
-            .collect();
-        let mut literals = HashMap::new();
-        for decl in model.iter() {
-            if let Some(hex) = by_name.get(decl.name().as_str())
-                && let Some(value) = model.get_const_interp(&decl.apply(&[]))
-            {
-                let bytes = (0..hex.len()).step_by(2).map(|i| {
-                    u8::from_str_radix(&hex[i..i + 2], 16).expect("validated string literal")
-                });
-                literals.insert(value.to_string(), quote_bytes(bytes));
-            }
+/// Model value of each string literal constant, mapped to its Go bytes.
+fn string_literals(model: &z3::Model, query: &SmtQuery) -> HashMap<String, Vec<u8>> {
+    let by_name: HashMap<_, _> = query
+        .string_literals
+        .iter()
+        .map(|lit| (lit.name.as_str(), lit.hex.as_str()))
+        .collect();
+    let mut literals = HashMap::new();
+    for decl in model.iter() {
+        if let Some(hex) = by_name.get(decl.name().as_str())
+            && let Some(value) = model.get_const_interp(&decl.apply(&[]))
+        {
+            let bytes = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("validated string literal"))
+                .collect();
+            literals.insert(value.to_string(), bytes);
         }
+    }
+    literals
+}
+
+impl<'a> Printer<'a> {
+    fn new(
+        program: &'a Program,
+        model: &'a z3::Model,
+        literals: &HashMap<String, Vec<u8>>,
+    ) -> Self {
         Self {
             program,
             model,
-            strings: literals,
+            strings: literals
+                .iter()
+                .map(|(value, bytes)| (value.clone(), quote_bytes(bytes.iter().copied())))
+                .collect(),
         }
     }
 
     fn select(&self, array: &Array, index: u64) -> Result<Dynamic, String> {
-        self.model
-            .eval(&array.select(&Int::from_u64(index)), true)
-            .ok_or_else(|| format!("missing model value at index {index}"))
+        select(self.model, array, index)
     }
 
     fn slice(&mut self, id: TypeId, len: u64, ast: &Dynamic) -> Result<String, String> {
@@ -381,23 +409,212 @@ pub(super) fn extract_witnesses<'a>(
     witnesses: impl Iterator<Item = &'a Witness>,
     model: &z3::Model,
     program: Option<&Program>,
-) -> Result<Models, String> {
+    deadline: Instant,
+) -> Result<Found, String> {
     let probes = ModelProbes::new(query, model);
-    let mut printer = program.map(|p| Printer::new(p, model, query));
-    let mut models = Models::new();
+    let literals = if program.is_some() || query.replay.is_some() {
+        string_literals(model, query)
+    } else {
+        HashMap::new()
+    };
+    let mut printer = program.map(|p| Printer::new(p, model, &literals));
+    let mut found = Found::default();
     for witness in witnesses {
         if !probes.boolean(witness.holds)? {
             let values = witness_values(witness, &probes, printer.as_mut())?;
-            models.insert(witness.obligation, values);
+            found.models.insert(witness.obligation, values);
         }
     }
-    if models.is_empty() {
+    if found.models.is_empty() {
         return Err(format!(
             "spec {}: sat model has no failing obligation",
             query.spec
         ));
     }
-    Ok(models)
+    if let Some(inputs) = &query.replay {
+        // Replay may use a quarter of the time left, so the verification result survives.
+        let now = Instant::now();
+        let mut replayer = Replayer {
+            probes: &probes,
+            model,
+            literals: &literals,
+            budget: MAX_REPLAY_ELEMENTS,
+            deadline: now + deadline.saturating_duration_since(now) / 4,
+        };
+        let values = inputs.as_ref().map_err(Clone::clone).and_then(|inputs| {
+            inputs
+                .iter()
+                .map(|input| {
+                    replayer
+                        .value(&input.value)
+                        .map_err(|err| format!("input {}: {err}", input.name))
+                })
+                .collect()
+        });
+        found
+            .replay
+            .push((found.models.keys().copied().collect(), values));
+    }
+    Ok(found)
+}
+
+fn check_deadline(deadline: Instant) -> Result<(), String> {
+    if Instant::now() >= deadline {
+        return Err("replay extraction stopped to stay within the verification budget".into());
+    }
+    Ok(())
+}
+
+/// Reads the concrete inputs of one model within an element budget and a deadline.
+struct Replayer<'a> {
+    probes: &'a ModelProbes<'a>,
+    model: &'a z3::Model,
+    literals: &'a HashMap<String, Vec<u8>>,
+    budget: u64,
+    deadline: Instant,
+}
+
+impl Replayer<'_> {
+    fn value(&mut self, shape: &ReplayShape<ProbeId>) -> Result<ReplayValue, String> {
+        check_deadline(self.deadline)?;
+        Ok(match shape {
+            ReplayShape::Scalar(kind, probe) => {
+                let ast = self.probes.value(*probe)?;
+                self.scalar(*kind, &ast)?
+            }
+            ReplayShape::Array { elem, len, term } => {
+                let ast = self.probes.value(*term)?;
+                ReplayValue::Array(self.elements(*elem, &ast, *len)?)
+            }
+            ReplayShape::Struct(fields) => ReplayValue::Struct(
+                fields
+                    .iter()
+                    .map(|field| self.value(field))
+                    .collect::<Result<_, _>>()?,
+            ),
+            ReplayShape::Pointer { id, pointee } => match self.count(*id)? {
+                0 => ReplayValue::Pointer(None),
+                id => ReplayValue::Pointer(Some((id, Box::new(self.value(pointee)?)))),
+            },
+            ReplayShape::Slice {
+                elem,
+                offset,
+                len,
+                cap,
+                backings,
+            } => {
+                let mut selected = None;
+                for (i, backing) in (0u64..).zip(backings) {
+                    self.check_progress(i)?;
+                    if self.probes.boolean(backing.selected)? {
+                        selected = Some(backing);
+                        break;
+                    }
+                }
+                let Some(backing) = selected else {
+                    return Ok(ReplayValue::Slice(None));
+                };
+                let (offset, len, cap) =
+                    (self.count(*offset)?, self.count(*len)?, self.count(*cap)?);
+                if len > cap {
+                    return Err("slice length exceeds capacity".into());
+                }
+                let extent = offset
+                    .checked_add(cap)
+                    .ok_or("slice window exceeds the address space")?;
+                let ast = self.probes.value(backing.contents)?;
+                ReplayValue::Slice(Some(ReplaySlice {
+                    object: backing.object,
+                    offset,
+                    len,
+                    cap,
+                    contents: self.elements(*elem, &ast, extent)?,
+                }))
+            }
+        })
+    }
+
+    fn count(&self, probe: ProbeId) -> Result<u64, String> {
+        let ast = self.probes.value(probe)?;
+        ast.as_int()
+            .and_then(|n| n.as_u64())
+            .ok_or_else(|| format!("expected a nonnegative integer in the model, got {ast}"))
+    }
+
+    fn check_progress(&self, index: u64) -> Result<(), String> {
+        if index.is_multiple_of(256) {
+            check_deadline(self.deadline)?;
+        }
+        Ok(())
+    }
+
+    fn reserve(&mut self, n: u64) -> Result<(), String> {
+        self.budget = self.budget.checked_sub(n).ok_or_else(|| {
+            format!("needs more than {MAX_REPLAY_ELEMENTS} materialized elements")
+        })?;
+        Ok(())
+    }
+
+    fn elements(
+        &mut self,
+        elem: ReplayScalar,
+        ast: &Dynamic,
+        len: u64,
+    ) -> Result<Vec<ReplayValue>, String> {
+        self.reserve(len)?;
+        let array = ast.as_array().ok_or("expected an array in the model")?;
+        (0..len)
+            .map(|i| {
+                self.check_progress(i)?;
+                let value = select(self.model, &array, i)?;
+                self.scalar(elem, &value)
+            })
+            .collect()
+    }
+
+    fn scalar(&mut self, kind: ReplayScalar, ast: &Dynamic) -> Result<ReplayValue, String> {
+        match kind {
+            ReplayScalar::Bool => ast
+                .as_bool()
+                .and_then(|b| b.as_bool())
+                .map(ReplayValue::Bool)
+                .ok_or_else(|| format!("expected a Boolean in the model, got {ast}")),
+            ReplayScalar::Int => {
+                let text = format_scalar(ast.to_string());
+                let digits = text.strip_prefix('-').unwrap_or(&text);
+                if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(format!("expected an integer in the model, got {ast}"));
+                }
+                Ok(ReplayValue::Int(text))
+            }
+            ReplayScalar::String => self.string(ast).map(ReplayValue::Bytes),
+        }
+    }
+
+    fn string(&mut self, ast: &Dynamic) -> Result<Vec<u8>, String> {
+        if let Some(seq) = ast.as_seq() {
+            let len = self
+                .model
+                .eval(&seq.length(), true)
+                .and_then(|n| n.as_u64())
+                .ok_or("symbolic string length")?;
+            self.reserve(len)?;
+            check_deadline(self.deadline)?;
+            return sequence_bytes(self.model, &seq, len)
+                .ok_or_else(|| "symbolic string byte".into());
+        }
+        if let Some(bytes) = self.literals.get(&ast.to_string()) {
+            self.reserve(bytes.len() as u64)?;
+            return Ok(bytes.clone());
+        }
+        // Zero length determines the value only when no other value already represents "".
+        if modeled_string_length(self.model, ast) == Some(0)
+            && !self.literals.values().any(Vec::is_empty)
+        {
+            return Ok(Vec::new());
+        }
+        Err("symbolic string".into())
+    }
 }
 
 fn join_interface_payloads(values: &mut BTreeMap<String, String>, witnesses: &[WitnessValue]) {

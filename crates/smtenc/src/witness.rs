@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use indexmap::IndexSet;
 use tminus_ir::ir::BindRole;
 use tminus_ir::term::{TermId, TermOp};
-use tminus_ir::{ContractWitness, ObligationId, WitnessScope};
+use tminus_ir::{ContractWitness, ObligationId, ReplayInput, WitnessScope};
 
 use crate::decls::{NameGen, nary};
 use crate::encode::{RawBinding, TermEncoder};
@@ -170,6 +170,7 @@ impl WitnessIndex {
 
 pub(crate) struct BuiltWitnesses {
     pub witnesses: Vec<Witness>,
+    pub replay: Option<Result<Vec<ReplayInput<ProbeId>>, String>>,
     pub probes: Vec<String>,
     pub probe_lines: Vec<String>,
     pub goal: String,
@@ -272,10 +273,27 @@ impl TermEncoder<'_> {
                 self.build_obligation_witness(&index, &mut probes, *id, expr, &mut visited)
             })
             .collect::<Result<_, _>>()?;
+        let replay = self.vc.replay.as_ref().map(|replay| {
+            let inputs = replay.inputs.as_ref().map_err(Clone::clone)?;
+            inputs
+                .iter()
+                .map(|input| {
+                    Ok(ReplayInput {
+                        name: input.name.clone(),
+                        ty: input.ty,
+                        value: input
+                            .value
+                            .try_map(&mut |&id| probes.term(self, id))
+                            .map_err(|err| format!("input {}: {err}", input.name))?,
+                    })
+                })
+                .collect()
+        });
         let (probes, probe_lines) = probes.emit(&mut self.names);
         let goal = violation_goal(witnesses.iter(), &probes);
         Ok(BuiltWitnesses {
             witnesses,
+            replay,
             probes,
             probe_lines,
             goal,

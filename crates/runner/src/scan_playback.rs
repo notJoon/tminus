@@ -1,0 +1,603 @@
+//! Go statements that rebuild a scan counterexample's inputs for native playback.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+use tminus_ir::ir::{Program, ScanReplay, Type, TypeId};
+use tminus_ir::{ReplayObject, ReplaySlice, ReplayValue};
+
+/// Native call setup for one scan counterexample. Setup runs before the recovered call.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ScanTest {
+    pub package: String,
+    pub imports: Vec<(String, String)>,
+    pub setup: Vec<String>,
+    pub call: String,
+    pub helpers: Vec<String>,
+}
+
+/// A named input with its IR type and model value.
+pub type Arg<'a> = (&'a str, TypeId, &'a ReplayValue);
+
+const ALLOC: &str = "func tminusAlloc[P ~*E, E any](p *P) { *p = P(new(E)) }";
+const SHARE: &str = "func tminusShare[P ~*E, Q ~*E, E any](dst *P, src Q) { *dst = P(src) }";
+const MAKE: &str = "func tminusMakeLike[S ~[]E, E any](_ S, n int) S { return make(S, n) }";
+const WINDOW: &str = "func tminusWindow[S ~[]E, B ~[]E, E any](dst *S, back B, lo, hi, max int) { *dst = S(back[lo:hi:max]) }";
+
+pub fn render(
+    program: &Program,
+    replay: &ScanReplay,
+    inputs: &[Arg<'_>],
+    objects: &[ReplayObject],
+) -> Result<ScanTest, String> {
+    let mut setup = Builder {
+        inaccessible: replay
+            .params
+            .iter()
+            .flat_map(|param| {
+                param
+                    .inaccessible
+                    .iter()
+                    .map(|path| format!("{}{path}", param.name))
+            })
+            .collect(),
+        program,
+        objects,
+        backings: merged_backings(inputs.iter().map(|&(_, _, value)| value))?,
+        lines: Vec::new(),
+        pointers: HashMap::new(),
+        windows: HashMap::new(),
+        helpers: HashSet::new(),
+    };
+    let mut args = Vec::with_capacity(replay.params.len());
+    for (i, param) in replay.params.iter().enumerate() {
+        let arg = format!("tminusArg{i}");
+        setup.lines.push(format!("var {arg} {}", param.ty));
+        // Blank and unnamed parameters keep the zero value the harness passes.
+        if !param.name.is_empty() && param.name != "_" {
+            let &(_, ty, value) = inputs
+                .iter()
+                .find(|(name, ..)| *name == param.name)
+                .ok_or_else(|| format!("no replay value for input {}", param.name))?;
+            setup.emit(&arg, &param.name, ty, value)?;
+        }
+        args.push(arg);
+    }
+    if replay.variadic
+        && let Some(last) = args.last_mut()
+    {
+        last.push_str("...");
+    }
+    let call = match (replay.method, args.split_first()) {
+        (true, Some((recv, rest))) => format!("{recv}.{}({})", replay.func, rest.join(", ")),
+        (true, None) => return Err("method without a receiver".into()),
+        (false, _) => format!("{}({})", replay.func, args.join(", ")),
+    };
+    Ok(ScanTest {
+        package: replay.package.clone(),
+        imports: replay
+            .imports
+            .iter()
+            .map(|i| (i.name.clone(), i.path.clone()))
+            .collect(),
+        setup: setup.lines,
+        call,
+        helpers: [ALLOC, SHARE, MAKE, WINDOW]
+            .into_iter()
+            .filter(|source| setup.helpers.contains(source))
+            .map(str::to_owned)
+            .collect(),
+    })
+}
+
+/// Longest consistent prefix of each backing allocation across its slice windows.
+fn merged_backings<'v>(
+    values: impl Iterator<Item = &'v ReplayValue>,
+) -> Result<BTreeMap<usize, &'v [ReplayValue]>, String> {
+    fn visit<'v>(
+        value: &'v ReplayValue,
+        out: &mut BTreeMap<usize, &'v [ReplayValue]>,
+    ) -> Result<(), String> {
+        match value {
+            ReplayValue::Struct(items) | ReplayValue::Array(items) => {
+                for item in items {
+                    visit(item, out)?;
+                }
+            }
+            ReplayValue::Pointer(Some((_, pointee))) => visit(pointee, out)?,
+            ReplayValue::Slice(Some(slice)) => {
+                let backing = out.entry(slice.object).or_default();
+                if let Some(i) = backing
+                    .iter()
+                    .zip(&slice.contents)
+                    .position(|(a, b)| a != b)
+                {
+                    return Err(format!(
+                        "inconsistent overlapping values in storage object {} at index {i}",
+                        slice.object
+                    ));
+                }
+                if slice.contents.len() > backing.len() {
+                    *backing = &slice.contents;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    let mut out = BTreeMap::new();
+    for value in values {
+        visit(value, &mut out)?;
+    }
+    Ok(out)
+}
+
+struct Builder<'a> {
+    program: &'a Program,
+    inaccessible: HashSet<String>,
+    objects: &'a [ReplayObject],
+    backings: BTreeMap<usize, &'a [ReplayValue]>,
+    lines: Vec<String>,
+    /// Expression and pointee of each pointer object already materialized.
+    pointers: HashMap<u64, (String, &'a ReplayValue)>,
+    /// Slice expression of each allocation already materialized.
+    windows: HashMap<usize, String>,
+    helpers: HashSet<&'static str>,
+}
+
+impl<'a> Builder<'a> {
+    fn ty(&self, id: TypeId) -> Result<&'a Type, String> {
+        self.program.underlying(id).map_err(|e| e.to_string())
+    }
+
+    /// Assigns `value` to the addressable Go expression `place`, which holds a zero value.
+    fn emit(
+        &mut self,
+        place: &str,
+        path: &str,
+        ty: TypeId,
+        value: &'a ReplayValue,
+    ) -> Result<(), String> {
+        if self.inaccessible.contains(path) {
+            return if is_zero(value) {
+                Ok(())
+            } else {
+                Err(format!("model sets field {path} of another package"))
+            };
+        }
+        match (self.ty(ty)?, value) {
+            (Type::Struct { fields }, ReplayValue::Struct(values)) => {
+                for (field, value) in fields.iter().zip(values) {
+                    // Go ignores blank fields, including in comparisons.
+                    if field.name != "_" {
+                        self.emit(
+                            &format!("{place}.{}", field.name),
+                            &format!("{path}.{}", field.name),
+                            field.ty,
+                            value,
+                        )?;
+                    }
+                }
+            }
+            (Type::Array { elem, .. }, ReplayValue::Array(items)) => {
+                for (i, item) in items.iter().enumerate() {
+                    self.emit(&format!("{place}[{i}]"), &format!("{path}[]"), *elem, item)?;
+                }
+            }
+            (
+                Type::Pointer { .. } | Type::Slice { .. },
+                ReplayValue::Pointer(None) | ReplayValue::Slice(None),
+            ) => {}
+            (Type::Pointer { elem, .. }, ReplayValue::Pointer(Some((id, pointee)))) => {
+                self.pointer(place, path, *elem, *id, pointee)?;
+            }
+            (Type::Slice { .. }, ReplayValue::Slice(Some(slice))) => self.slice(place, slice)?,
+            (_, scalar) => {
+                if let Some(literal) = literal(scalar)? {
+                    self.lines.push(format!("{place} = {literal}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn object(&self, index: usize, place: &str) -> Result<&'a ReplayObject, String> {
+        match self.objects.get(index) {
+            None => Err(format!("unknown storage object {index}")),
+            Some(ReplayObject::Outside) => Err(format!(
+                "unsupported global alias: {place} selects storage outside the inputs"
+            )),
+            Some(object) => Ok(object),
+        }
+    }
+
+    fn pointer(
+        &mut self,
+        place: &str,
+        path: &str,
+        elem: TypeId,
+        id: u64,
+        pointee: &'a ReplayValue,
+    ) -> Result<(), String> {
+        if let Some(&(ref source, seen)) = self.pointers.get(&id) {
+            if seen != pointee {
+                return Err(format!("inconsistent overlapping values in object #{id}"));
+            }
+            self.helpers.insert(SHARE);
+            self.lines.push(format!("tminusShare(&{place}, {source})"));
+            return Ok(());
+        }
+        let index = id
+            .checked_sub(1)
+            .and_then(|i| usize::try_from(i).ok())
+            .ok_or_else(|| format!("invalid object #{id}"))?;
+        match self.object(index, place)? {
+            ReplayObject::Global(global) => {
+                self.helpers.insert(SHARE);
+                self.lines.push(format!("tminusShare(&{place}, &{global})"));
+            }
+            _ => {
+                self.helpers.insert(ALLOC);
+                self.lines.push(format!("tminusAlloc(&{place})"));
+                self.emit(&format!("(*{place})"), &format!("{path}*"), elem, pointee)?;
+            }
+        }
+        self.pointers.insert(id, (place.to_owned(), pointee));
+        Ok(())
+    }
+
+    /// The model checked `len <= cap` and the window, and the backing spans every window.
+    fn slice(&mut self, place: &str, slice: &ReplaySlice) -> Result<(), String> {
+        let back = match self.windows.get(&slice.object) {
+            Some(back) => back.clone(),
+            None => {
+                let back = match self.object(slice.object, place)? {
+                    ReplayObject::Global(global) => format!("{global}[:]"),
+                    _ => {
+                        let back = format!("tminusBacking{}", self.windows.len());
+                        let contents = self.backings[&slice.object];
+                        self.lines.push(format!(
+                            "{back} := tminusMakeLike({place}, {})",
+                            contents.len()
+                        ));
+                        for (i, item) in contents.iter().enumerate() {
+                            if let Some(literal) = literal(item)? {
+                                self.lines.push(format!("{back}[{i}] = {literal}"));
+                            }
+                        }
+                        self.helpers.insert(MAKE);
+                        back
+                    }
+                };
+                self.windows.insert(slice.object, back.clone());
+                back
+            }
+        };
+        self.helpers.insert(WINDOW);
+        self.lines.push(format!(
+            "tminusWindow(&{place}, {back}, {}, {}, {})",
+            slice.offset,
+            slice.offset + slice.len,
+            slice.offset + slice.cap
+        ));
+        Ok(())
+    }
+}
+
+fn is_zero(value: &ReplayValue) -> bool {
+    match value {
+        ReplayValue::Struct(items) | ReplayValue::Array(items) => items.iter().all(is_zero),
+        ReplayValue::Pointer(p) => p.is_none(),
+        ReplayValue::Slice(s) => s.is_none(),
+        ReplayValue::Int(n) => n == "0",
+        ReplayValue::Bytes(bytes) => bytes.is_empty(),
+        ReplayValue::Bool(b) => !b,
+    }
+}
+
+/// Go literal for a scalar, or `None` for its zero value.
+fn literal(value: &ReplayValue) -> Result<Option<String>, String> {
+    Ok(match value {
+        ReplayValue::Int(n) => (n != "0").then(|| n.clone()),
+        ReplayValue::Bool(b) => b.then(|| "true".into()),
+        ReplayValue::Bytes(bytes) => {
+            (!bytes.is_empty()).then(|| smtsolve::quote_bytes(bytes.iter().copied()))
+        }
+        other => return Err(format!("expected a scalar replay value, got {other:?}")),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tminus_ir::ir::{Field, ReplayImport, ReplayParam};
+
+    fn program(types: Vec<Type>) -> Program {
+        let mut program = tminus_ir::parse_program(include_bytes!(
+            "../../../testdata/quotient/quotient.program.golden.json"
+        ))
+        .unwrap()
+        .into_inner();
+        program.types = types;
+        program
+    }
+
+    fn args(
+        inputs: &[(&'static str, u32, ReplayValue)],
+    ) -> Vec<(&'static str, TypeId, ReplayValue)> {
+        inputs
+            .iter()
+            .map(|(name, ty, value)| (*name, TypeId(*ty), value.clone()))
+            .collect()
+    }
+
+    fn render_args(
+        program: &Program,
+        replay: &ScanReplay,
+        inputs: &[(&'static str, u32, ReplayValue)],
+        objects: &[ReplayObject],
+    ) -> Result<ScanTest, String> {
+        let owned = args(inputs);
+        let borrowed: Vec<Arg<'_>> = owned.iter().map(|(n, t, v)| (*n, *t, v)).collect();
+        render(program, replay, &borrowed, objects)
+    }
+
+    fn replay(params: &[(&str, &str)]) -> ScanReplay {
+        ScanReplay {
+            package: "p".into(),
+            func: "F".into(),
+            method: false,
+            variadic: false,
+            params: params
+                .iter()
+                .map(|(name, ty)| ReplayParam {
+                    name: (*name).into(),
+                    ty: (*ty).into(),
+                    inaccessible: vec![],
+                })
+                .collect(),
+            imports: vec![ReplayImport {
+                name: "tminusImport0".into(),
+                path: "example.org/q".into(),
+            }],
+            skip: None,
+        }
+    }
+
+    fn int(n: i64) -> ReplayValue {
+        ReplayValue::Int(n.to_string())
+    }
+
+    fn slice(
+        object: usize,
+        offset: u64,
+        len: u64,
+        cap: u64,
+        contents: Vec<ReplayValue>,
+    ) -> ReplayValue {
+        ReplayValue::Slice(Some(ReplaySlice {
+            object,
+            offset,
+            len,
+            cap,
+            contents,
+        }))
+    }
+
+    const INPUT: ReplayObject = ReplayObject::Input;
+
+    #[test]
+    fn rebuilds_offset_windows_capacity_elements_and_nil_slices() {
+        let program = program(vec![
+            Type::Int {
+                bits: 64,
+                signed: true,
+            },
+            Type::Slice {
+                elem: tminus_ir::ir::TypeId(0),
+            },
+        ]);
+        let mut contents: Vec<_> = (0..40).map(|_| int(0)).collect();
+        contents[1] = int(7);
+        contents[33] = int(-2);
+        let test = render_args(
+            &program,
+            &replay(&[("a", "[]int"), ("b", "Ints"), ("c", "[]int")]),
+            &[
+                ("a", 1, slice(0, 1, 2, 39, contents.clone())),
+                ("b", 1, slice(0, 0, 0, 40, contents)),
+                ("c", 1, ReplayValue::Slice(None)),
+            ],
+            &[INPUT],
+        )
+        .unwrap();
+        assert_eq!(
+            test.setup,
+            [
+                "var tminusArg0 []int",
+                "tminusBacking0 := tminusMakeLike(tminusArg0, 40)",
+                "tminusBacking0[1] = 7",
+                "tminusBacking0[33] = -2",
+                "tminusWindow(&tminusArg0, tminusBacking0, 1, 3, 40)",
+                "var tminusArg1 Ints",
+                "tminusWindow(&tminusArg1, tminusBacking0, 0, 0, 40)",
+                "var tminusArg2 []int",
+            ]
+        );
+        assert_eq!(test.call, "F(tminusArg0, tminusArg1, tminusArg2)");
+        assert_eq!(test.helpers, [MAKE, WINDOW]);
+        assert_eq!(
+            test.imports,
+            [("tminusImport0".into(), "example.org/q".into())]
+        );
+    }
+
+    #[test]
+    fn inaccessible_fields_require_zero() {
+        let program = program(vec![
+            Type::Bool,
+            Type::Struct {
+                fields: vec![Field {
+                    name: "x".into(),
+                    ty: TypeId(0),
+                }],
+            },
+        ]);
+        let mut meta = replay(&[]);
+        meta.params.push(
+            serde_json::from_value(
+                serde_json::json!({"name":"p","type":"q.T","inaccessible":[".x"]}),
+            )
+            .unwrap(),
+        );
+        let render_field = |v| {
+            render_args(
+                &program,
+                &meta,
+                &[("p", 1, ReplayValue::Struct(vec![ReplayValue::Bool(v)]))],
+                &[],
+            )
+        };
+        assert_eq!(render_field(false).unwrap().setup.len(), 1);
+        assert_eq!(
+            render_field(true).unwrap_err(),
+            "model sets field p.x of another package"
+        );
+    }
+
+    #[test]
+    fn shares_pointer_objects_and_types_scalar_pointees() {
+        let program = program(vec![
+            Type::Int {
+                bits: 64,
+                signed: true,
+            },
+            Type::Pointer {
+                elem: tminus_ir::ir::TypeId(0),
+                zero_size: false,
+            },
+            Type::Struct {
+                fields: ["x", "_"]
+                    .map(|name| Field {
+                        name: name.into(),
+                        ty: tminus_ir::ir::TypeId(0),
+                    })
+                    .into(),
+            },
+        ]);
+        let pointer = ReplayValue::Pointer(Some((1, Box::new(int(4)))));
+        let mut meta = replay(&[
+            ("recv", "*T"),
+            ("p", "*int"),
+            ("q", "Ptr"),
+            ("_", "*int"),
+            ("s", "S"),
+        ]);
+        meta.method = true;
+        meta.func = "M".into();
+        meta.variadic = true;
+        let test = render_args(
+            &program,
+            &meta,
+            &[
+                ("recv", 1, ReplayValue::Pointer(None)),
+                ("p", 1, pointer.clone()),
+                ("q", 1, pointer),
+                ("s", 2, ReplayValue::Struct(vec![int(5), int(9)])),
+            ],
+            &[INPUT],
+        )
+        .unwrap();
+        assert_eq!(
+            test.setup,
+            [
+                "var tminusArg0 *T",
+                "var tminusArg1 *int",
+                "tminusAlloc(&tminusArg1)",
+                "(*tminusArg1) = 4",
+                "var tminusArg2 Ptr",
+                "tminusShare(&tminusArg2, tminusArg1)",
+                "var tminusArg3 *int",
+                "var tminusArg4 S",
+                "tminusArg4.x = 5",
+            ]
+        );
+        assert_eq!(
+            test.call,
+            "tminusArg0.M(tminusArg1, tminusArg2, tminusArg3, tminusArg4...)"
+        );
+    }
+
+    #[test]
+    fn rejects_storage_it_cannot_rebuild() {
+        let program = program(vec![
+            Type::Int {
+                bits: 64,
+                signed: true,
+            },
+            Type::Pointer {
+                elem: tminus_ir::ir::TypeId(0),
+                zero_size: false,
+            },
+            Type::Slice {
+                elem: tminus_ir::ir::TypeId(0),
+            },
+        ]);
+        let err = render_args(
+            &program,
+            &replay(&[("p", "*int")]),
+            &[("p", 1, ReplayValue::Pointer(Some((1, Box::new(int(1))))))],
+            &[ReplayObject::Outside],
+        )
+        .unwrap_err();
+        assert!(err.starts_with("unsupported global alias"), "{err}");
+        let err = render_args(
+            &program,
+            &replay(&[("a", "[]int"), ("b", "[]int")]),
+            &[
+                ("a", 2, slice(0, 0, 1, 1, vec![int(1)])),
+                ("b", 2, slice(0, 0, 1, 1, vec![int(2)])),
+            ],
+            &[INPUT],
+        )
+        .unwrap_err();
+        assert!(err.starts_with("inconsistent overlapping values"), "{err}");
+    }
+
+    #[test]
+    fn reuses_package_storage() {
+        let program = program(vec![
+            Type::Int {
+                bits: 8,
+                signed: false,
+            },
+            Type::Slice {
+                elem: tminus_ir::ir::TypeId(0),
+            },
+            Type::Pointer {
+                elem: tminus_ir::ir::TypeId(0),
+                zero_size: false,
+            },
+        ]);
+        let global = ReplayObject::Global("table".into());
+        let test = render_args(
+            &program,
+            &replay(&[("s", "[]byte"), ("p", "*byte")]),
+            &[
+                ("s", 1, slice(0, 2, 1, 2, vec![int(1); 4])),
+                ("p", 2, ReplayValue::Pointer(Some((1, Box::new(int(3)))))),
+            ],
+            &[global.clone(), global],
+        )
+        .unwrap();
+        assert_eq!(
+            test.setup,
+            [
+                "var tminusArg0 []byte",
+                "tminusWindow(&tminusArg0, table[:], 2, 3, 4)",
+                "var tminusArg1 *byte",
+                "tminusShare(&tminusArg1, &table)",
+            ]
+        );
+    }
+}

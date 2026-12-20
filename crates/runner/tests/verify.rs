@@ -90,16 +90,107 @@ fn cli_scan_requires_a_package_directory() {
 }
 
 #[test]
-fn cli_playback_requires_test() {
-    for args in [
-        vec!["scan", "testdata/safety", "--playback"],
-        vec!["testdata/safety", "--playback"],
-    ] {
-        usage_error(
-            &args,
-            "--playback replays Go harness counterexamples and is only supported by tminus test",
+fn cli_playback_requires_test_or_scan() {
+    usage_error(
+        &["testdata/safety", "--playback"],
+        "--playback replays counterexamples natively and is only supported by tminus test and tminus scan",
+    );
+}
+
+/// Scans `dir`, returning the exit code, Markdown report and JSON rows.
+fn scan_rows(dir: &str, extra: &[&str]) -> (Option<i32>, String, Vec<serde_json::Value>) {
+    static RUN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let report =
+        std::env::temp_dir().join(format!("tminus-scan-{}-{run}.json", std::process::id()));
+    let mut args = vec![
+        "scan",
+        dir,
+        "--timeout",
+        "30",
+        "--json",
+        report.to_str().unwrap(),
+    ];
+    args.extend(extra);
+    let out = cli(&args);
+    let rows = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+    fs::remove_file(report).unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into(),
+        rows,
+    )
+}
+
+fn playback<'a>(rows: &'a [serde_json::Value], id: &str) -> (&'a str, &'a str) {
+    let row = rows.iter().find(|r| r["id"] == id).unwrap();
+    let pb = &row["playback"];
+    (
+        pb["status"].as_str().unwrap_or_default(),
+        pb["detail"].as_str().unwrap_or_default(),
+    )
+}
+
+#[test]
+fn scan_playback_preserves_results_and_reproduces_witnesses() {
+    let (plain_code, plain_md, plain) = scan_rows("testdata/safety", &[]);
+    let (code, md, rows) = scan_rows("testdata/safety", &["--playback"]);
+    assert_eq!(code, plain_code);
+    assert!(
+        !plain_md.contains("spurious") && md.contains(", 0 spurious playback\n"),
+        "{md}"
+    );
+    for (before, after) in plain.iter().zip(&rows) {
+        for key in ["id", "verdict", "expect", "error", "conditional"] {
+            assert_eq!(before[key], after[key], "{key}: {after}");
+        }
+        assert!(before["playback"].is_null());
+        assert_eq!(
+            after["playback"].is_null(),
+            after["verdict"] != "sat",
+            "{after}"
         );
     }
+    for (id, panic) in [
+        ("Cell.Read", "nil pointer dereference"),
+        ("Aliases", "-> alias"),
+        ("Divide", "integer divide by zero"),
+        ("EmptySliceIndex", "index out of range [0] with length 0"),
+    ] {
+        let (status, detail) = playback(&rows, id);
+        assert_eq!(status, "reproduced", "{id}: {detail}");
+        assert!(detail.contains(panic), "{id}: {detail}");
+    }
+    let shared =
+        rows.iter().find(|r| r["id"] == "Aliases").unwrap()["obligations"][0]["model"].clone();
+    assert_eq!(
+        (&shared["input a"], &shared["*input a"]),
+        (&shared["input b"], &"4".into())
+    );
+}
+
+#[test]
+fn scan_playback_rebuilds_composite_inputs() {
+    let (_, _, rows) = scan_rows("testdata/playback", &["--playback"]);
+    for id in [
+        "Shared",
+        "Offset",
+        "SlicePtr",
+        "Rec.Check",
+        "Capacity",
+        "Far",
+        "Ratio",
+    ] {
+        let (status, detail) = playback(&rows, id);
+        assert_eq!(status, "reproduced", "{id}: {detail}");
+    }
+    assert_eq!(
+        playback(&rows, "Distinct"),
+        (
+            "skipped",
+            "no_panic at testdata/playback/playback.go:57:3: input a: symbolic string"
+        )
+    );
 }
 
 #[test]
@@ -1057,6 +1148,7 @@ fn safety_scan_keeps_a_model_when_the_remaining_goal_is_unknown() {
                 values: vec![],
             })
             .collect(),
+        replay: None,
         string_literals: vec![],
         assumptions: vec![],
         raws: vec![],
@@ -2511,6 +2603,25 @@ func VerifySliceAssignmentOrder() {
         "sat",
         "{}",
         row("DerefSlicePtr")
+    );
+    let playback_report = dir.0.join("playback.json");
+    cli(&[
+        "scan",
+        "--playback",
+        "--timeout",
+        "20",
+        dir.0.to_str().unwrap(),
+        "--json",
+        playback_report.to_str().unwrap(),
+    ]);
+    let replayed: Vec<serde_json::Value> =
+        serde_json::from_slice(&fs::read(&playback_report).unwrap()).unwrap();
+    assert_eq!(playback(&replayed, "DerefSlicePtr").0, "reproduced");
+    // An unconstrained model can choose windows larger than playback materializes.
+    let (status, detail) = playback(&replayed, "AliasedSlices");
+    assert!(
+        status == "reproduced" || (status == "skipped" && detail.contains("materialized elements")),
+        "{status}: {detail}"
     );
     // P2 #10: NamedUint64Index must lower and find bounds violation
     assert_eq!(

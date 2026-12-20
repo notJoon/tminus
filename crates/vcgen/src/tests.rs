@@ -273,6 +273,7 @@ fn internal_unsupported_trap_stops_execution() {
     let mut exec = Executor {
         program: &program,
         spec,
+        record_replay: false,
         storage: Storage::default(),
         global_objects: Vec::new(),
         terms: Terms::new(),
@@ -295,4 +296,15 @@ fn internal_unsupported_trap_stops_execution() {
     assert_eq!(exec.obligations.len(), 1);
     let ob = &exec.obligations[0];
     assert_eq!((ob.guard, ob.predicate, &ob.reason), (TRUE, FALSE, &None));
+}
+
+#[test]
+fn ordinary_generation_ignores_replay_metadata() {
+    let mut wire = quotient_json();
+    wire["specs"][0]["replay"] = json!({"package":"p","func":"F"});
+    wire["funcs"][2]["body"][0]["input"] = json!("d");
+    let p = check(wire);
+    let replay = crate::generate_for_replay(&p, 0).unwrap().replay.unwrap();
+    assert_eq!(replay.inputs.unwrap().len(), 1);
+    assert!(generate(&p, 0).unwrap().replay.is_none());
 }

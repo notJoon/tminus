@@ -163,7 +163,8 @@ pub fn ir_hash(ir: &Value, spec_index: usize) -> Result<String, &'static str> {
     let fields = config
         .as_object_mut()
         .ok_or("expected lowered spec object")?;
-    for key in ["description", "expect", "func_loop_fuel"] {
+    // Replay metadata only spells the native playback call.
+    for key in ["description", "expect", "func_loop_fuel", "replay"] {
         fields.remove(key);
     }
     if let Some(contracts) = fields.get_mut("contracts").and_then(Value::as_object_mut) {

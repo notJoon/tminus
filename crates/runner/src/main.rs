@@ -3,6 +3,7 @@ mod input;
 mod output;
 mod playback;
 mod process;
+mod scan_playback;
 mod verify;
 
 use clap::Parser;
@@ -44,7 +45,7 @@ struct Cli {
     /// Write the JSON report to this file
     #[arg(global = true, long, value_name = "FILE")]
     json: Option<PathBuf>,
-    /// Replay SAT Go-harness counterexamples natively via `go test`
+    /// Replay SAT counterexamples of Go harnesses and scans natively via `go test`
     #[arg(global = true, long)]
     playback: bool,
     /// Spec files or directories of specs
@@ -145,9 +146,9 @@ impl Run {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let discover = matches!(cli.command, Some(CommandMode::Test { .. }));
-    if cli.playback && !discover {
+    if cli.playback && !discover && !matches!(cli.command, Some(CommandMode::Scan { .. })) {
         eprintln!(
-            "--playback replays Go harness counterexamples and is only supported by tminus test"
+            "--playback replays counterexamples natively and is only supported by tminus test and tminus scan"
         );
         return ExitCode::from(2);
     }
@@ -258,7 +259,7 @@ fn main() -> ExitCode {
             };
             drop(input);
             let verification = if scan {
-                VerificationMode::Scan
+                VerificationMode::Scan(cli.playback.then_some(path.as_path()))
             } else if cli.playback && mode == LowerMode::Harness {
                 VerificationMode::Playback(&path)
             } else {
@@ -281,6 +282,7 @@ fn main() -> ExitCode {
             let total = names.as_ref().map(Vec::len);
             scan_names = names.unwrap_or_default();
             scan_summary = Some(output::ScanSummary {
+                playback: cli.playback,
                 total,
                 selected: cli
                     .only

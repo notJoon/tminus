@@ -34,6 +34,7 @@ pub(super) struct Report {
 pub(super) struct ScanSummary {
     pub total: Option<usize>,
     pub selected: Option<usize>,
+    pub playback: bool,
 }
 
 impl Report {
@@ -320,11 +321,21 @@ impl Report {
                 writeln!(md, "\n**{}**\n\n{}", row.id, details.join("\n\n")).unwrap();
             }
         }
-        writeln!(
+        write!(
             md,
             "\n{pass} pass, {fail} fail, {timeout} timeout, {error} error"
         )
         .unwrap();
+        if scanned.as_ref().is_some_and(|summary| summary.playback) {
+            let spurious = self
+                .rows
+                .iter()
+                .filter_map(|row| row.playback.as_ref())
+                .filter(|result| result.status == "spurious")
+                .count();
+            write!(md, ", {spurious} spurious playback").unwrap();
+        }
+        md.push('\n');
         if let Some(summary) = scanned {
             if self
                 .rows
@@ -461,6 +472,7 @@ mod tests {
             Some(super::ScanSummary {
                 total: Some(report.rows.len()),
                 selected: None,
+                playback: false,
             }),
             5,
         );
@@ -494,6 +506,7 @@ mod tests {
             Some(super::ScanSummary {
                 total: Some(3),
                 selected: None,
+                playback: false,
             }),
             5,
         );
@@ -509,12 +522,59 @@ mod tests {
     }
 
     #[test]
+    fn scan_playback_summary_counts_recorded_statuses() {
+        let mut report = super::Report::default();
+        let markdown = |report: &super::Report, playback| {
+            report.to_markdown(
+                Some(super::ScanSummary {
+                    total: None,
+                    selected: None,
+                    playback,
+                }),
+                5,
+            )
+        };
+        assert!(!markdown(&report, false).contains("spurious"));
+        assert!(
+            markdown(&report, true)
+                .contains("0 pass, 0 fail, 0 timeout, 0 error, 0 spurious playback\n")
+        );
+        for status in [
+            "spurious",
+            "reproduced",
+            "skipped",
+            "timeout",
+            "error",
+            "spurious",
+        ] {
+            report.rows.push(super::SpecResult {
+                verdict: "sat".into(),
+                expect: "unsat".into(),
+                playback: Some(runner::report::PlaybackResult {
+                    status: status.into(),
+                    detail: "recorded result".into(),
+                }),
+                ..Default::default()
+            });
+        }
+        let md = markdown(&report, true);
+        assert!(
+            md.contains("6 fail, 0 timeout, 0 error, 2 spurious playback"),
+            "{md}"
+        );
+        let rows: Vec<super::SpecResult> = serde_json::from_slice(&report.to_json()).unwrap();
+        assert!(rows.iter().all(|row| row.verdict == "sat"));
+        assert!(!report.all_passed());
+    }
+
+    #[test]
     fn diagnostics_scan_summary() {
         let report = scan_errors();
         let md = report.to_markdown(
             Some(super::ScanSummary {
                 total: Some(report.rows.len()),
                 selected: None,
+                playback: false,
             }),
             5,
         );
@@ -588,6 +648,7 @@ mod tests {
             Some(super::ScanSummary {
                 total: Some(report.rows.len()),
                 selected: None,
+                playback: false,
             }),
             5,
         );

@@ -10,7 +10,7 @@ use tminus_ir::ir::{
 use tminus_ir::term::{TermId, TermOp, Ty};
 use tminus_ir::{
     Assumption, CallAssumptionKind, CheckedProgram, IrError, Obligation, ObligationKind, Origin,
-    RawBind, RawId, RawSmt, VerificationConditions, WitnessScope,
+    RawBind, RawId, RawSmt, ReplayCapture, VerificationConditions, WitnessScope,
 };
 
 use crate::call::ActiveCall;
@@ -38,19 +38,39 @@ pub fn generate(
     program: &CheckedProgram,
     spec_index: usize,
 ) -> Result<VerificationConditions, VcError> {
+    generate_with_options(program, spec_index, false)
+}
+
+/// Generates verification conditions and captures the inputs for native playback.
+pub fn generate_for_replay(
+    program: &CheckedProgram,
+    spec_index: usize,
+) -> Result<VerificationConditions, VcError> {
+    generate_with_options(program, spec_index, true)
+}
+
+fn generate_with_options(
+    program: &CheckedProgram,
+    spec_index: usize,
+    record_replay: bool,
+) -> Result<VerificationConditions, VcError> {
     const EXECUTION_STACK_BYTES: usize = 512 * 1024 * 1024;
     let spec = program.spec(spec_index)?;
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(EXECUTION_STACK_BYTES)
-            .spawn_scoped(scope, || generate_on_stack(program, spec))
+            .spawn_scoped(scope, || generate_on_stack(program, spec, record_replay))
             .map_err(|e| VcError::ExecutionStack(e.to_string()))?
             .join()
             .expect("VC generation thread panicked")
     })
 }
 
-fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationConditions, VcError> {
+fn generate_on_stack(
+    program: &Program,
+    spec: &Spec,
+    record_replay: bool,
+) -> Result<VerificationConditions, VcError> {
     if !program.init_funcs.is_empty() {
         return unsupported!("init functions");
     }
@@ -69,6 +89,7 @@ fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationCondi
     let mut exec = Executor {
         program,
         spec,
+        record_replay,
         storage: Storage::default(),
         global_objects: Vec::with_capacity(program.globals.len()),
         terms: Terms::new(),
@@ -113,6 +134,13 @@ fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationCondi
     }
 
     Ok(VerificationConditions {
+        replay: record_replay.then(|| ReplayCapture {
+            objects: exec.replay_objects(),
+            inputs: match exec.reports.replay_error.take() {
+                Some(reason) => Err(reason),
+                None => Ok(std::mem::take(&mut exec.reports.replay_inputs)),
+            },
+        }),
         applied_contracts: exec.reports.applied_contracts,
         spec: spec.id.clone(),
         smt_defs: spec.smt_defs.iter().map(|d| d.text.clone()).collect(),
@@ -129,6 +157,7 @@ fn generate_on_stack(program: &Program, spec: &Spec) -> Result<VerificationCondi
 pub(crate) struct Executor<'a> {
     pub program: &'a Program,
     pub spec: &'a Spec,
+    pub record_replay: bool,
     pub storage: Storage,
     pub global_objects: Vec<usize>,
     pub terms: Terms,
