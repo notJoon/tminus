@@ -236,7 +236,13 @@ fn cli_version_names_the_binary() {
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        concat!("tminus ", env!("CARGO_PKG_VERSION"), "\n")
+        concat!(
+            "tminus ",
+            env!("CARGO_PKG_VERSION"),
+            " (",
+            env!("TMINUS_REVISION"),
+            ")\n"
+        )
     );
 }
 
