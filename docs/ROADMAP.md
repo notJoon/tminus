@@ -85,11 +85,19 @@ preconditions from call sites is later work.
 
 ### 4. Coverage driven by measurement
 
-Which of maps, package variables, strings, closures and generics to support
-first should not be guessed. Run the lowerer over every non-test function in
-a target corpus and histogram the rejection reasons. The metric is the share
-of corpus functions that lower. The scan mode produces this histogram as a
-by-product.
+Track two goals on the eleven standard-library packages in
+`scripts/scan_stdlib.py`, with a five-second budget per function.
+
+| Measure | Baseline after #64 | Goal |
+| --- | ---: | ---: |
+| Exported functions and methods with a `sat` or `unsat` verdict | 108 / 445 (24.3%) | At least 40% (178 at this corpus size) |
+| Functions with at least one safety obligation in the report | 53 | Approximately 100 (the JSON milestone uses 100) |
+
+The verdict denominator includes rejected and timed-out functions. A decided
+function with zero obligations counts only toward the first goal. Several
+obligations in one function count once toward the second. The count of lowered
+functions (128 at baseline) and the rejection histogram help explain changes
+in coverage. Compare runs with the same corpus, toolchain and budget.
 
 Pick one corpus. Arithmetic and byte manipulation with few maps and no
 goroutines match current strengths: encoding and parsing packages, or Gno
@@ -102,6 +110,14 @@ Known timeouts (#9, the `block.insert` case under `experiments/x-tools/`)
 matter once scan mode emits many obligations per package. Decide between
 per-obligation incremental solving and a bit-vector encoding on measurements
 from that workload, not before.
+
+In the 10-second standard-library calibration, `strings.Count` entered its
+last satisfiability check 18 ms after worker entry. `bytes.Runes` entered its
+last check at 9,885 ms. These timings distinguish early from late entry into
+the last solver call. They do not identify which theory was expensive or how
+much earlier time went to encoding, earlier checks, or loop expansion.
+Defer changes to solver tactics, timeout allocation and default loop fuel
+until the pattern is measured on another representative workload.
 
 ## Not now
 
