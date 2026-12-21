@@ -5,13 +5,14 @@ use crate::playback::{Replay, run_playback};
 use runner::report::{BuildError, ReportedAssumption, ReportedObligation, SpecResult};
 use smtenc::{EncoderConfig, encode};
 use smtsolve::{SolverOutcome, Verdict, run_for_spec_with_progress};
+use std::collections::{BTreeSet, HashMap};
 use std::env;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 use tminus_ir::ir::{Expect, Program, Spec};
-use tminus_ir::term::TermOp;
+use tminus_ir::term::{TermId, TermOp};
 use tminus_ir::{
     CallAssumption, CallTarget, CheckedProgram, ObligationId, ObligationKind,
     VerificationConditions,
@@ -378,7 +379,9 @@ fn verify(
         .map(|v| v.name.clone())
         .collect();
     let obligations = report_obligations(program, &vc, outcome);
-    let assumptions = report_assumptions(program, vc.call_assumptions);
+    let reachability = private_input_assumptions(spec, &vc, &verdict, &obligations, opts);
+    let mut assumptions = report_assumptions(program, vc.call_assumptions);
+    assumptions.extend(reachability);
     (
         SpecResult {
             verdict,
@@ -393,6 +396,92 @@ fn verify(
         },
         playback,
     )
+}
+
+fn private_input_assumptions(
+    spec: &Spec,
+    vc: &VerificationConditions,
+    verdict: &str,
+    obligations: &[ReportedObligation],
+    opts: WorkerOptions,
+) -> Vec<ReportedAssumption> {
+    if vc.private_inputs.term_ranges.is_empty() || !matches!(verdict, "sat" | "unsat") {
+        return Vec::new();
+    }
+    let included = obligations.iter().enumerate().filter(|(_, ob)| ob.included);
+    // A sat verdict depends on the counterexample the report shows, unsat on every included check.
+    let selected: Vec<usize> = if verdict == "sat" {
+        let mut failures = included
+            .filter(|(_, ob)| ob.model.is_some())
+            .map(|(i, _)| i);
+        let failure = if opts.query == QueryKind::Scan {
+            failures.min_by_key(|&i| crate::output::scan_priority(&obligations[i]))
+        } else if opts.plan_playback {
+            playback_obligation(vc, failures.map(|i| ObligationId(i as u32)))
+                .map(ObligationId::index)
+        } else {
+            failures.next()
+        };
+        failure.into_iter().collect()
+    } else {
+        included.map(|(i, _)| i).collect()
+    };
+    let roots = vc.private_inputs.premises.iter().copied().chain(
+        selected
+            .iter()
+            .flat_map(|&i| [vc.obligations[i].guard, vc.obligations[i].predicate]),
+    );
+    let choices = referenced_choices(vc, roots.collect());
+    vc.private_inputs
+        .term_ranges
+        .iter()
+        .filter(|(_, range)| choices.range((*range).clone()).next().is_some())
+        .map(|(path, _)| ReportedAssumption {
+            kind: "public_api_reachability".into(),
+            target: path.clone(),
+            location: spec.private_inputs[path].clone(),
+            predicate: Some("the symbolic field value is reachable through the public API".into()),
+            implementor_limit: None,
+        })
+        .collect()
+}
+
+/// Choice variables reachable from `pending`, following the same edges as witness collection.
+fn referenced_choices(vc: &VerificationConditions, mut pending: Vec<TermId>) -> BTreeSet<usize> {
+    let mut contracts = HashMap::<TermId, Vec<TermId>>::new();
+    for witness in vc.applied_contracts.values().flatten() {
+        contracts
+            .entry(witness.result)
+            .or_default()
+            .push(witness.predicate);
+    }
+    let mut choices = BTreeSet::new();
+    let mut visited = vec![false; vc.terms.len()];
+    while let Some(id) = pending.pop() {
+        if std::mem::replace(&mut visited[id.index()], true) {
+            continue;
+        }
+        if let Some(predicates) = contracts.get(&id) {
+            pending.extend(predicates);
+        }
+        let node = &vc.terms[id];
+        match node.op {
+            TermOp::Var(_) => {
+                choices.insert(id.index());
+            }
+            TermOp::Raw(raw) => {
+                pending.extend(
+                    vc.raws[raw.index()]
+                        .binds
+                        .iter()
+                        .zip(&node.args)
+                        .filter_map(|(bind, arg)| bind.referenced.then_some(*arg)),
+                );
+            }
+            _ => pending.extend(&node.args),
+        }
+    }
+    choices
 }
 
 fn report_assumptions(program: &Program, sites: Vec<CallAssumption>) -> Vec<ReportedAssumption> {
@@ -440,6 +529,14 @@ fn solve(
     ))
 }
 
+/// The first candidate whose obligation can be replayed, or the first candidate.
+fn playback_obligation(
+    vc: &VerificationConditions,
+    candidates: impl Iterator<Item = ObligationId>,
+) -> Option<ObligationId> {
+    candidates.min_by_key(|id| Replay::skip_reason(vc.obligations[id.index()].kind).is_some())
+}
+
 fn plan_playback(
     program: &Program,
     spec: &Spec,
@@ -449,21 +546,14 @@ fn plan_playback(
     if !vc.call_assumptions.is_empty() {
         return Err("harness depends on abstract/external assumptions".into());
     }
-    let (id, model) = result
-        .models
-        .iter()
-        .find(|(id, _)| {
-            vc.obligations
-                .get(id.0 as usize)
-                .is_some_and(|ob| Replay::skip_reason(ob.kind).is_none())
-        })
-        .or_else(|| result.models.first_key_value())
+    let id = playback_obligation(vc, result.models.keys().copied())
         .ok_or("no counterexample model available")?;
-    let ob = vc
-        .obligations
-        .get(id.0 as usize)
-        .ok_or("missing witness obligation")?;
-    Replay::prepare(program, spec, ob, model)
+    Replay::prepare(
+        program,
+        spec,
+        &vc.obligations[id.index()],
+        &result.models[&id],
+    )
 }
 
 /// Renders the first failing obligation, in obligation order, whose model can be rebuilt in Go.

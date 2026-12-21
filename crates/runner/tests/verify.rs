@@ -156,6 +156,9 @@ fn scan_playback_preserves_results_and_reproduces_witnesses() {
         ("Aliases", "-> alias"),
         ("Divide", "integer divide by zero"),
         ("EmptySliceIndex", "index out of range [0] with length 0"),
+        ("ReadField", "nil pointer dereference"),
+        ("FieldSeven", "-> seven"),
+        ("FieldAlias", "-> shared"),
     ] {
         let (status, detail) = playback(&rows, id);
         assert_eq!(status, "reproduced", "{id}: {detail}");
@@ -1340,6 +1343,43 @@ fn ir_drift_compares_the_reachable_program_across_reports() {
 }
 
 #[test]
+fn field_input_reachability() {
+    let report = std::env::temp_dir().join(format!("tminus-field-{}.json", std::process::id()));
+    for (command, id, verdict, conditional) in [
+        ("scan", "MixedBlank", "unsat", false),
+        ("test", "VerifyTwoBlanks", "sat", false),
+        ("scan", "PrivateSibling", "sat", true),
+        ("test", "VerifyPrivateProof", "unsat", true),
+        ("test", "VerifyFail", "sat", false),
+    ] {
+        let out = cli(&[
+            command,
+            "testdata/safety",
+            "--only",
+            id,
+            "--json",
+            report.to_str().unwrap(),
+        ]);
+        let rows: serde_json::Value = serde_json::from_slice(&fs::read(&report).unwrap()).unwrap();
+        let row = &rows[0];
+        assert_eq!(row["verdict"], verdict, "{id}: {row}, {out:?}");
+        assert_eq!(row["conditional"], conditional, "{id}: {row}");
+        assert!(!row.to_string().contains("input h._"), "{id}: {row}");
+        if conditional {
+            assert!(
+                row["assumptions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|a| a["kind"] == "public_api_reachability" && a["target"] == "h.armed"),
+                "{row}"
+            );
+        }
+    }
+    fs::remove_file(report).unwrap();
+}
+
+#[test]
 fn safety_scan_reports_each_reachable_failure_and_keeps_unsupported_rows() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let report = std::env::temp_dir().join(format!("tminus-scan-{}.json", std::process::id()));
@@ -1375,6 +1415,73 @@ fn safety_scan_reports_each_reachable_failure_and_keeps_unsupported_rows() {
     let read = &row("Cell.Read")["obligations"][0];
     assert_eq!(read["model"]["input c"], "nil");
     assert_eq!(read["path"], "testdata/safety/safety.go");
+    let read = &row("ReadField")["obligations"][0];
+    assert_eq!(row("ReadField")["verdict"], "sat", "{}", row("ReadField"));
+    assert_eq!(read["kind"], "nil_deref");
+    assert_eq!(read["path"], "testdata/safety/safety.go");
+    assert_eq!(read["line"], 55);
+    assert_eq!(read["col"], 39);
+    assert_eq!(read["model"]["input h.P"], "nil");
+    assert!(read["model"].get("*input h.P.X").is_none());
+    for id in ["GuardedField", "ArrayField", "SliceField"] {
+        assert_eq!(row(id)["verdict"], "unsat", "{}", row(id));
+    }
+    let failure = |id| {
+        row(id)["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["kind"] == "no_panic")
+            .unwrap()
+    };
+    assert_eq!(row("FieldSeven")["verdict"], "sat");
+    assert_eq!(row("FieldSeven")["conditional"], false);
+    let seven = &failure("FieldSeven")["model"];
+    assert!(
+        seven["input h.P"]
+            .as_str()
+            .unwrap()
+            .starts_with("non-nil(#")
+    );
+    assert_eq!(seven["*input h.P.X"], "7");
+    let shared = &failure("FieldAlias")["model"];
+    assert_ne!(shared["input p"].as_str().unwrap(), "nil");
+    assert_eq!(shared["input h.A"], shared["input p"]);
+    assert_eq!(shared["input h.B"], shared["input p"]);
+    for (id, reason) in [
+        ("FieldSlice", "may alias slice input"),
+        (
+            "FieldInterior",
+            "may overlap unmodeled storage of package variable fieldGlobal",
+        ),
+        (
+            "SecondField",
+            "field P has unsupported type *safety.Cell (second pointer level in symbolic input is unsupported)",
+        ),
+        (
+            "RecursiveField",
+            "field Head.Next has unsupported type *safety.node (second pointer level in symbolic input is unsupported)",
+        ),
+    ] {
+        assert!(
+            row(id)["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(reason),
+            "{}",
+            row(id)
+        );
+    }
+    assert_eq!(row("PrivateField")["verdict"], "sat");
+    assert_eq!(row("PrivateField")["conditional"], true);
+    assert!(md.contains("public_api_reachability h.hidden.P"));
+    let proof = cli(&["test", "testdata/safety", "--only", "VerifyField"]);
+    assert!(proof.status.success());
+    assert!(
+        String::from_utf8_lossy(&proof.stdout).contains("*input h.P.X = 7"),
+        "{}",
+        String::from_utf8_lossy(&proof.stdout)
+    );
     let alias = row("Aliases")["obligations"]
         .as_array()
         .unwrap()

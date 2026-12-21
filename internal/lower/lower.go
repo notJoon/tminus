@@ -56,11 +56,7 @@ func Func(pkg *frontend.Package, f *types.Func, mode FuncMode) (*ir.Program, err
 		return nil, errors.New("nil Func")
 	}
 	switch mode {
-	case ModeGoProof, ModeScan:
-		if err := checkInputs(pkg.Fset, f, mode); err != nil {
-			return nil, err
-		}
-	case ModeFunction, ModeGoProofCallee:
+	case ModeGoProof, ModeScan, ModeFunction, ModeGoProofCallee:
 	default:
 		return nil, fmt.Errorf("invalid FuncMode %d", mode)
 	}
@@ -68,6 +64,12 @@ func Func(pkg *frontend.Package, f *types.Func, mode FuncMode) (*ir.Program, err
 }
 
 func lowerEntry(pkg *frontend.Package, suite *spec.Suite, root *types.Func, mode FuncMode) (*ir.Program, error) {
+	var inputs inputStorage
+	if mode == ModeGoProof || mode == ModeScan {
+		if err := inputs.checkInputs(pkg.Fset, root, mode); err != nil {
+			return nil, err
+		}
+	}
 	var sel callclosure.Closure
 	var err error
 	if root == nil {
@@ -77,7 +79,7 @@ func lowerEntry(pkg *frontend.Package, suite *spec.Suite, root *types.Func, mode
 	}
 	if err == nil {
 		var program *ir.Program
-		program, err = lowerSelected(pkg, suite, sel, root, mode)
+		program, err = lowerSelected(pkg, suite, sel, root, mode, inputs)
 		if err == nil {
 			return program, nil
 		}
@@ -89,7 +91,7 @@ func lowerEntry(pkg *frontend.Package, suite *spec.Suite, root *types.Func, mode
 	if retryErr != nil {
 		return nil, err
 	}
-	program, retryErr := lowerSelected(pkg, suite, stateless, root, mode)
+	program, retryErr := lowerSelected(pkg, suite, stateless, root, mode, inputs)
 	if retryErr != nil {
 		return nil, err
 	}
@@ -100,12 +102,13 @@ func lowerEntry(pkg *frontend.Package, suite *spec.Suite, root *types.Func, mode
 	return program, nil
 }
 
-func lowerSelected(pkg *frontend.Package, suite *spec.Suite, sel callclosure.Closure, root *types.Func, mode FuncMode) (*ir.Program, error) {
+func lowerSelected(pkg *frontend.Package, suite *spec.Suite, sel callclosure.Closure, root *types.Func, mode FuncMode, inputs inputStorage) (*ir.Program, error) {
 	l := &lowerer{
-		sel:  sel,
-		root: root,
-		mode: mode,
-		pkg:  pkg,
+		inputs: inputs,
+		sel:    sel,
+		root:   root,
+		mode:   mode,
+		pkg:    pkg,
 		prog: ir.Program{
 			Version:         ir.Version,
 			ContractTargets: sel.ContractTargets(),
@@ -165,6 +168,9 @@ func (l *lowerer) registerFiles() error {
 }
 
 func (l *lowerer) lowerDecls() error {
+	if err := l.checkGlobalInputOverlap(); err != nil {
+		return err
+	}
 	pkg, sel := l.pkg, l.sel
 	for _, obj := range sel.Decls {
 		switch d := obj.(type) {
@@ -223,11 +229,6 @@ func (l *lowerer) lowerDecls() error {
 			l.pkg = pkg
 		}
 	}
-	if l.mode == ModeScan || l.mode == ModeGoProof {
-		if err := l.checkGlobalInputOverlap(); err != nil {
-			return err
-		}
-	}
 	return l.lowerGlobalInit()
 }
 
@@ -282,6 +283,7 @@ func (l *lowerer) isGoProofRoot(f *types.Func) bool {
 
 // lowerer translates a read-only callclosure.Closure into an ir.Program.
 type lowerer struct {
+	inputs      inputStorage
 	premises    map[*types.Func]bool
 	root        *types.Func
 	mode        FuncMode
@@ -386,6 +388,7 @@ func (l *lowerer) lowerFuncDecl(decl *ast.FuncDecl, body bool) error {
 
 	if l.isGoProofRoot(obj) {
 		irSpec := harnessSpec(frontend.FuncName(obj), l.funcIDs[obj])
+		irSpec.PrivateInputs = l.inputs.privateInputs
 		if err := fb.lowerGoProof(decl, &irSpec); err != nil {
 			return err
 		}

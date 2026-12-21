@@ -21,9 +21,18 @@ pub struct ContractWitness {
     pub predicate: TermId,
 }
 
+/// Symbolic choices made for private fields and explicit premises on those choices.
+#[derive(Debug, Default)]
+pub struct PrivateInputChoices {
+    /// Terms allocated while synthesizing each field, including its backing storage.
+    pub term_ranges: BTreeMap<String, std::ops::Range<usize>>,
+    pub premises: Vec<TermId>,
+}
+
 /// Output of verification-condition generation for one [`ir::Spec`].
 #[derive(Debug)]
 pub struct VerificationConditions {
+    pub private_inputs: PrivateInputChoices,
     /// Applied contracts, including predicates without a result-to-predicate witness edge.
     pub applied_contracts: BTreeMap<ContractId, Vec<ContractWitness>>,
     pub model_values: Vec<ModelValue>,

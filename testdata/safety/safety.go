@@ -49,3 +49,20 @@ func helper(d int) bool { return d != 0 }
 func ImpurePremise(d int) {
 	tm.Assume(helper(d) && -d < 3)
 }
+
+type Holder struct{ P *Cell }
+
+func ReadField(h Holder) int { return h.P.X }
+
+func GuardedField(h Holder) int {
+	if h.P == nil {
+		return 0
+	}
+	return h.P.X
+}
+
+func FieldSeven(h Holder) {
+	if h.P != nil && h.P.X == 7 {
+		panic("seven")
+	}
+}

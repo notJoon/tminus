@@ -14,6 +14,7 @@
 //! let mut terms = TermTable::new();
 //! terms.intern(TermOp::Bool(true), Ty::Bool, []);
 //! let vc = VerificationConditions {
+//!     private_inputs: Default::default(),
 //!     spec: "example".into(),
 //!     terms,
 //!     obligations: vec![],

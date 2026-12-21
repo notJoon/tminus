@@ -141,6 +141,7 @@ fn generate_on_stack(
                 None => Ok(std::mem::take(&mut exec.reports.replay_inputs)),
             },
         }),
+        private_inputs: exec.reports.private_inputs,
         applied_contracts: exec.reports.applied_contracts,
         spec: spec.id.clone(),
         smt_defs: spec.smt_defs.iter().map(|d| d.text.clone()).collect(),
@@ -343,8 +344,11 @@ impl<'a> Executor<'a> {
                     origin: frame.to_origin(origin),
                     call: None,
                 };
-                let choice = if input.is_some() {
-                    Choice::Input { root: true }
+                let choice = if let Some(name) = input {
+                    Choice::Input {
+                        allow_pointer: true,
+                        path: name,
+                    }
                 } else {
                     Choice::Declaration
                 };
@@ -392,6 +396,7 @@ impl<'a> Executor<'a> {
             Stmt::Assume { origin, cond } => {
                 let cond = self.eval_bool(frame, cond, "Assume")?;
                 let term = self.terms.implies(active, cond);
+                self.reports.private_inputs.premises.push(term);
                 self.assumptions.push(Assumption {
                     term,
                     origin: frame.to_origin(origin),

@@ -13,17 +13,51 @@ import (
 	"github.com/notJoon/tminus/internal/ir"
 )
 
-type sliceParam struct {
-	name string
-	elem types.Type
+type inputRef struct {
+	path string
+	ty   interface {
+		types.Type
+		Elem() types.Type
+	}
+	pos token.Position
 }
 
-func checkInputs(fset *token.FileSet, f *types.Func, mode FuncMode) error {
+type inputStorage struct {
+	pointers, slices []inputRef
+	privateInputs    map[string]string
+}
+
+// collect records the pointers and slices of an accepted input type before field projection
+// discards possible aliases. It returns the input paths that hold unexported state.
+func (s *inputStorage) collect(t types.Type, path string, pos token.Position, private bool) []string {
+	switch u := t.Underlying().(type) {
+	case *types.Slice:
+		s.slices = append(s.slices, inputRef{path, u, pos})
+	case *types.Pointer:
+		s.pointers = append(s.pointers, inputRef{path, u, pos})
+		pointee := s.collect(u.Elem(), path, pos, false)
+		if !private && !hasUnexportedField(u.Elem()) {
+			return pointee
+		}
+		// The pointer's choices cover its pointee, so the pointer path alone reports them.
+		return []string{path}
+	case *types.Struct:
+		var paths []string
+		for f := range u.Fields() {
+			if f.Name() != "_" {
+				paths = append(paths, s.collect(f.Type(), path+"."+f.Name(), pos, private || !f.Exported())...)
+			}
+		}
+		return paths
+	}
+	if private {
+		return []string{path}
+	}
+	return nil
+}
+
+func (s *inputStorage) checkInputs(fset *token.FileSet, f *types.Func, mode FuncMode) error {
 	name := frontend.FuncName(f)
-	var pointee types.Type
-	var previous string
-	var slices []sliceParam
-	var ptrPos token.Position
 	for _, p := range frontend.RecvAndParams(f) {
 		if p.Name() == "" || p.Name() == "_" {
 			continue
@@ -35,45 +69,36 @@ func checkInputs(fset *token.FileSet, f *types.Func, mode FuncMode) error {
 			}
 			return fmt.Errorf("func %s: %s: unsupported symbolic input %s (%s): %s", name, pos, p.Name(), p.Type(), reason)
 		}
-		if ptr, ok := p.Type().Underlying().(*types.Pointer); ok {
-			// Separate heap objects cannot represent overlapping fields or array windows.
-			if pointee != nil && !types.Identical(pointee, ptr.Elem()) {
-				return fmt.Errorf("func %s: %s: symbolic pointer inputs %s and %s must point to the same scalar type (%s points to %s, %s points to %s)", name, pos, previous, p.Name(), previous, pointee, p.Name(), ptr.Elem())
+		before := len(s.pointers)
+		private := s.collect(p.Type(), p.Name(), pos, false)
+		// Special case: only struct inputs with pointer fields, accepted with this check, track
+		// unexported state. Inputs accepted before keep their unconditional verdicts.
+		if _, ok := p.Type().Underlying().(*types.Struct); ok && len(s.pointers) > before {
+			if s.privateInputs == nil {
+				s.privateInputs = make(map[string]string)
 			}
-			if pointee != nil && !frontend.IsScalar(ptr.Elem()) {
-				return fmt.Errorf("func %s: %s: symbolic pointer inputs %s and %s point to %s, which is not a scalar type", name, pos, previous, p.Name(), pointee)
+			for _, path := range private {
+				s.privateInputs[path] = pos.String()
 			}
-			previous, pointee, ptrPos = p.Name(), ptr.Elem(), pos
-		}
-		for _, elem := range sliceElements(p.Type()) {
-			slices = append(slices, sliceParam{p.Name(), elem})
 		}
 	}
-	if pointee != nil {
-		for _, sp := range slices {
-			if typeContainsElem(pointee, sp.elem) {
-				return fmt.Errorf("func %s: %s: symbolic pointer input %s (%s) may alias slice input %s ([]%s)", name, ptrPos, previous, types.NewPointer(pointee), sp.name, sp.elem)
+	for i, ptr := range s.pointers {
+		if i > 0 {
+			prev := s.pointers[i-1]
+			if !types.Identical(prev.ty.Elem(), ptr.ty.Elem()) {
+				return fmt.Errorf("func %s: %s: symbolic pointer inputs %s and %s must point to the same scalar type (%s points to %s, %s points to %s)", name, ptr.pos, prev.path, ptr.path, prev.path, prev.ty.Elem(), ptr.path, ptr.ty.Elem())
+			}
+			if !frontend.IsScalar(ptr.ty.Elem()) {
+				return fmt.Errorf("func %s: %s: symbolic pointer inputs %s and %s point to %s, which is not a scalar type", name, ptr.pos, prev.path, ptr.path, ptr.ty.Elem())
+			}
+		}
+		for _, sp := range s.slices {
+			if typeContainsElem(ptr.ty.Elem(), sp.ty.Elem()) {
+				return fmt.Errorf("func %s: %s: symbolic pointer input %s (%s) may alias slice input %s ([]%s)", name, ptr.pos, ptr.path, ptr.ty, sp.path, sp.ty.Elem())
 			}
 		}
 	}
 	return nil
-}
-
-func sliceElements(t types.Type) []types.Type {
-	switch u := t.Underlying().(type) {
-	case *types.Slice:
-		return []types.Type{u.Elem()}
-	case *types.Pointer:
-		return sliceElements(u.Elem())
-	case *types.Struct:
-		var elems []types.Type
-		for f := range u.Fields() {
-			elems = append(elems, sliceElements(f.Type())...)
-		}
-		return elems
-	default:
-		return nil
-	}
 }
 
 func typeContainsElem(t, elem types.Type) bool {
@@ -83,7 +108,7 @@ func typeContainsElem(t, elem types.Type) bool {
 	switch u := t.Underlying().(type) {
 	case *types.Struct:
 		for f := range u.Fields() {
-			if typeContainsElem(f.Type(), elem) {
+			if f.Name() != "_" && typeContainsElem(f.Type(), elem) {
 				return true
 			}
 		}
@@ -97,34 +122,30 @@ func typeContainsElem(t, elem types.Type) bool {
 // slices can select whole arrays and live slice backings. Reject other reachable
 // storage overlaps before projection erases fields or Go type distinctions.
 func (l *lowerer) checkGlobalInputOverlap() error {
-	for _, p := range frontend.RecvAndParams(l.root) {
-		if p.Name() == "" || p.Name() == "_" {
+	refs := slices.Concat(l.inputs.pointers, l.inputs.slices)
+	for _, decl := range l.sel.Decls {
+		g, ok := decl.(*types.Var)
+		if !ok || g.Name() == "_" {
 			continue
 		}
-		ptr, _ := p.Type().Underlying().(*types.Pointer)
-		elems := sliceElements(p.Type())
-		if ptr == nil && len(elems) == 0 {
-			continue
-		}
-		for _, decl := range l.sel.Decls {
-			g, ok := decl.(*types.Var)
-			if !ok || g.Name() == "_" {
-				continue
-			}
-			if unmodeledGlobalOverlap(g.Type(), ptr, elems) {
-				return fmt.Errorf("func %s: %s: symbolic input %s (%s) may overlap unmodeled storage of package variable %s (%s)", frontend.FuncName(l.root), l.posOf(p.Pos()), p.Name(), p.Type(), g.Name(), g.Type())
+		for _, ref := range refs {
+			if unmodeledGlobalOverlap(g.Type(), ref) {
+				return fmt.Errorf("func %s: %s: symbolic input %s (%s) may overlap unmodeled storage of package variable %s (%s)", frontend.FuncName(l.root), ref.pos, ref.path, ref.ty, g.Name(), g.Type())
 			}
 		}
 	}
 	return nil
 }
 
-func unmodeledGlobalOverlap(global types.Type, ptr *types.Pointer, elems []types.Type) bool {
-	if ptr != nil && !types.Identical(ptr.Elem(), global) {
-		stored, ok := global.Underlying().(*types.Pointer)
-		if (!ok || !types.Identical(ptr.Elem(), stored.Elem())) && reachableOverlap(global, ptr.Elem()) {
-			return true
+func unmodeledGlobalOverlap(global types.Type, ref inputRef) bool {
+	if ptr, ok := ref.ty.(*types.Pointer); ok {
+		if types.Identical(ptr.Elem(), global) {
+			return false
 		}
+		if stored, ok := global.Underlying().(*types.Pointer); ok && types.Identical(ptr.Elem(), stored.Elem()) {
+			return false
+		}
+		return reachableOverlap(global, ptr.Elem())
 	}
 	// Scalar arrays and slices use the executor's typed backing candidates.
 	switch u := global.Underlying().(type) {
@@ -141,7 +162,7 @@ func unmodeledGlobalOverlap(global types.Type, ptr *types.Pointer, elems []types
 			return false
 		}
 	}
-	return slices.ContainsFunc(elems, func(elem types.Type) bool { return reachableOverlap(global, elem) })
+	return reachableOverlap(global, ref.ty.Elem())
 }
 
 func reachableOverlap(global, input types.Type) bool {
@@ -164,7 +185,7 @@ func reachableOverlap(global, input types.Type) bool {
 			return visit(u.Elem())
 		case *types.Struct:
 			for field := range u.Fields() {
-				if visit(field.Type()) {
+				if field.Name() != "_" && visit(field.Type()) {
 					return true
 				}
 			}
@@ -339,6 +360,7 @@ func (l *lowerer) addScanHarness(f *types.Func, decl *ast.FuncDecl) error {
 	b.emit(ir.Call{Origin: b.origin(fn.Span), Callee: ir.Callee{Kind: ir.CalleeFunc, Func: target}, Args: args, Dsts: dsts})
 	spec := harnessSpec(name, ir.FuncID(len(l.prog.Funcs)))
 	spec.Replay = scanReplay(l.pkg.Pkg, f)
+	spec.PrivateInputs = l.inputs.privateInputs
 	if recv := f.Type().(*types.Signature).Recv(); recv != nil && recv.Name() != "" && recv.Name() != "_" {
 		t := recv.Type()
 		if p, ok := t.Underlying().(*types.Pointer); ok {
@@ -366,25 +388,28 @@ func hasUnexportedField(t types.Type) bool {
 	return false
 }
 
-func scanInput(t types.Type, pointer bool, path string) string {
+func scanInput(t types.Type, allowPointer bool, path string) string {
 	var reason string
 	switch u := t.Underlying().(type) {
 	case *types.Struct:
 		for f := range u.Fields() {
 			field := f.Name()
+			if field == "_" {
+				continue
+			}
 			if path != "" {
 				field = path + "." + field
 			}
-			if reason := scanInput(f.Type(), false, field); reason != "" {
+			if reason := scanInput(f.Type(), allowPointer, field); reason != "" {
 				return reason
 			}
 		}
 		return ""
 	case *types.Pointer:
-		if pointer {
+		if allowPointer {
 			return scanInput(u.Elem(), false, path)
 		}
-		reason = "only top-level pointer inputs are supported"
+		reason = "second pointer level in symbolic input is unsupported"
 	case *types.Array:
 		if frontend.IsScalar(u.Elem()) {
 			return ""
