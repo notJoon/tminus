@@ -1,7 +1,7 @@
 # Harness specs: where specifications should live
 
-Written 2026-12-14. This is the analysis behind the first item in the
-[roadmap](ROADMAP.md): moving specs out of JSON and SMT-LIB into Go. It
+Written 2026-12-14. This is the design analysis for the Go harnesses
+recorded in the [roadmap history](ROADMAP.md#history). It
 surveys how other verifiers placed their specs, answers the objections that
 kept comment annotations off the table, compares four candidate designs for
 tminus, and fixes the first implementable slice.
