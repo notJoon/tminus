@@ -3093,3 +3093,56 @@ fn scan_checks_same_module_import_initialization() {
             .contains("example.org/initorder/dep.init")
     );
 }
+
+#[test]
+fn defer_reads_loop_counter_on_panic_and_normal_exit() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir =
+        TempDirGuard::create(root.join(format!("target/defer-counter-{}", std::process::id())));
+    fs::write(
+        dir.0.join("counter.go"),
+        r#"package counter
+type Observation struct { Value int }
+func Count(p bool, seen *Observation) {
+    i := 0
+    defer func() { seen.Value = i }()
+    for ; i < 3; i++ {
+        if p { panic("stop") }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let path = dir.0.join("counter.spec.json");
+    fs::write(&path, serde_json::json!({
+        "package_dir":".", "files":["counter.go"], "specs":[{
+            "decls":[{"name":"p","type":"bool"},{"name":"seen","type":"*Observation"}],
+            "steps":[{"call":"Count","args":["p","seen"]}],
+            "cases":[
+                {"id":"Counter","outcome":"any","observe":["seen.Value"],
+                 "postconditions":["(and (= post_panicked pre_p) (= post_seen.Value (ite pre_p 0 3)))"],"expect":"unsat"},
+                {"id":"WrongCounter","outcome":"any","observe":["seen.Value"],
+                 "postconditions":["(= post_seen.Value (ite pre_p 1 3))"],"expect":"sat"}
+            ]
+        }]
+    }).to_string()).unwrap();
+    let (_, rows) = spec_report(path.to_str().unwrap());
+    assert_eq!(rows[0]["verdict"], "unsat");
+    assert_eq!(rows[1]["verdict"], "sat");
+    assert!(
+        rows[1]["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|ob| ob["kind"] == "postcondition"
+                && ob["model"]["pre_p"] == "true"
+                && ob["model"]["post_seen.Value"] == "0")
+    );
+    assert!(
+        rows[0]["obligations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|ob| ob["kind"] != "loop_exhaustion")
+    );
+}
