@@ -308,3 +308,150 @@ fn ordinary_generation_ignores_replay_metadata() {
     assert_eq!(replay.inputs.unwrap().len(), 1);
     assert!(generate(&p, 0).unwrap().replay.is_none());
 }
+
+#[test]
+fn loop_head_counts_only_live_iterations() {
+    for fuel in [34, 3, 2] {
+        check_counting_loop(3, fuel, false);
+    }
+}
+
+#[test]
+fn loop_head_long_counter() {
+    check_counting_loop(80, 83, false);
+}
+
+#[test]
+fn loop_head_boolean_equality() {
+    check_counting_loop(3, 8, true);
+}
+
+fn loop_harness(fuel: usize) -> (Value, usize) {
+    let mut wire = quotient_json();
+    let spec = &mut wire["specs"][0];
+    spec["loop_fuel"] = json!(fuel);
+    let harness = spec["harness"].as_u64().unwrap() as usize;
+    (wire, harness)
+}
+
+fn check_counting_loop(bound: usize, fuel: usize, compare_to_true: bool) {
+    use tminus_ir::{ObligationKind, ir::TrapKind};
+
+    let (mut wire, harness) = loop_harness(fuel);
+    let f = &mut wire["funcs"][harness];
+    f["locals"] = json!([{"name":"i","type":0}]);
+    f["values"] = json!([1, 0, 0, 1, 1, 0, 0, 0]);
+    let val = |id: u32| json!({"kind":"value","id":id});
+    let int = |n: usize| json!({"kind":"const","type":0,"int":n.to_string()});
+    let i = json!({"kind":"local","local":0});
+    f["body"] = json!([
+        {"kind":"choose","stmt":0,"dst":0},
+        {"kind":"choose","stmt":1,"dst":1},
+        {"kind":"loop","stmt":2,"head":[
+            {"kind":"load","stmt":3,"dst":2,"src":i},
+            {"kind":"eval","stmt":4,"dst":3,"op":"lt","type":1,"args":[val(2),int(bound)]}
+        ],"cond":val(3),"body":[
+            {"kind":"assert","stmt":5,"cond":{"kind":"const","type":1,"bool":true}},
+            {"kind":"if","stmt":6,"cond":val(0),"then":[
+                {"kind":"eval","stmt":7,"dst":4,"op":"eq","type":1,"args":[val(1),int(0)]},
+                {"kind":"trap","stmt":8,"trap":"div_zero","cond":val(4)},
+                {"kind":"eval","stmt":9,"dst":5,"op":"quo","type":0,"args":[int(12),val(1)]}
+            ],"else":[]}
+        ],"post":[
+            {"kind":"load","stmt":10,"dst":6,"src":i},
+            {"kind":"eval","stmt":11,"dst":7,"op":"add","type":0,"args":[val(6),int(1)]},
+            {"kind":"assign","stmt":12,"dst":i,"src":val(7)}
+        ]}
+    ]);
+    if compare_to_true {
+        f["values"].as_array_mut().unwrap().push(json!(1));
+        let loop_stmt = &mut f["body"][2];
+        loop_stmt["head"].as_array_mut().unwrap().push(json!({
+            "kind":"eval","stmt":13,"dst":8,"op":"eq","type":1,
+            "args":[val(3),{"kind":"const","type":1,"bool":true}]
+        }));
+        loop_stmt["cond"] = val(8);
+    }
+    let vc = generate(&check(wire), 0).unwrap();
+    let count = |stmt, kind| {
+        vc.obligations
+            .iter()
+            .filter(|o| {
+                o.origin.func.index() == harness && o.origin.stmt.index() == stmt && o.kind == kind
+            })
+            .count()
+    };
+    assert_eq!(
+        count(5, ObligationKind::Postcondition),
+        fuel.min(bound),
+        "fuel {fuel}"
+    );
+    assert!(count(8, ObligationKind::Trap(TrapKind::DivZero)) > 0);
+    assert_eq!(
+        count(2, ObligationKind::LoopExhaustion),
+        usize::from(fuel < bound)
+    );
+}
+
+#[test]
+fn loop_head_uses_only_positive_conjuncts() {
+    use crate::term::{FALSE, TRUE, Terms};
+    use tminus_ir::term::Ty;
+
+    let mut terms = Terms::new();
+    let p = terms.fresh_var(Ty::Bool);
+    let q = terms.fresh_var(Ty::Bool);
+    let mut cache = Default::default();
+    let both = terms.and(p, q);
+    let either = terms.or(p, q);
+    let negated = terms.not(p);
+
+    let byte = Ty::Int {
+        bits: 8,
+        signed: true,
+    };
+    let max = terms.int_lit(127.into(), byte.clone());
+    let one = terms.int_lit(1.into(), byte.clone());
+    let value = terms.ite(p, max, one);
+    let increment = terms.fold_op(TermOp::Add, byte, vec![value, one]);
+    let cond = terms.lt(increment, one);
+    assert_eq!(terms.loop_condition(cond, both, &mut cache), TRUE);
+    assert_eq!(terms.loop_condition(cond, either, &mut cache), cond);
+    assert_eq!(terms.loop_condition(cond, negated, &mut cache), cond);
+    let value = terms.ite(negated, one, max);
+    let cond = terms.eq(value, max);
+    assert_eq!(terms.loop_condition(cond, negated, &mut cache), FALSE);
+}
+
+#[test]
+fn loop_head_allow_panic_harness_assertion() {
+    let (mut wire, harness) = loop_harness(1);
+    wire["specs"][0]["allow_panic"] = json!(true);
+    let f = &mut wire["funcs"][harness];
+    f["values"] = json!([1, 1]);
+    let zero = json!({"kind":"const","type":0,"int":"0"});
+    f["body"] = json!([
+        {"kind":"choose","stmt":0,"dst":0},
+        {"kind":"trap","stmt":1,"trap":"no_panic","cond":{"kind":"value","id":0}},
+        {"kind":"loop","stmt":2,"head":[
+            {"kind":"eval","stmt":3,"dst":1,"op":"lt","type":1,"args":[zero,zero]}
+        ],"cond":{"kind":"value","id":1},"body":[
+            {"kind":"assert","stmt":4,"cond":{"kind":"const","type":1,"bool":false}}
+        ],"post":[]}
+    ]);
+    let vc = generate(&check(wire), 0).unwrap();
+    let assertion = vc
+        .obligations
+        .iter()
+        .find(|o| {
+            o.origin.func.index() == harness
+                && o.origin.stmt.index() == 4
+                && o.kind == tminus_ir::ObligationKind::Postcondition
+        })
+        .expect("missing loop body assertion on explicit panic path");
+    assert_eq!(
+        vc.terms[assertion.guard].op,
+        TermOp::Var("$choose_0".into())
+    );
+    assert_eq!(assertion.predicate, crate::term::FALSE);
+}

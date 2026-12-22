@@ -1,5 +1,7 @@
 //! Constant-folding smart constructors over [`tminus_ir::term::TermTable`].
 
+use std::collections::{HashMap, HashSet};
+
 use num_bigint::BigInt;
 use tminus_ir::ir::Op;
 use tminus_ir::term::{Term, TermId, TermOp, TermTable, Ty, int_range, is_string_literal_hex};
@@ -13,6 +15,13 @@ pub(crate) const GO_INT: Ty = Ty::Int {
     bits: 64,
     signed: true,
 };
+
+#[derive(Default)]
+pub(crate) struct LoopCache {
+    live: Option<TermId>,
+    facts: HashSet<TermId>,
+    memo: HashMap<TermId, TermId>,
+}
 
 /// Owns the interned `TermTable` (pinning `TRUE` at 0 and `FALSE` at 1) and constant-folding smart constructors.
 pub(crate) struct Terms {
@@ -290,6 +299,83 @@ impl Terms {
         Ok(self.intern(op, ty.clone(), args))
     }
 
+    pub fn loop_condition(&mut self, cond: TermId, live: TermId, cache: &mut LoopCache) -> TermId {
+        const LIMIT: usize = 128;
+        loop {
+            let previous_len = cache.facts.len();
+            let mut pending = vec![live];
+            let mut reuse = cache.live.is_none();
+            while let Some(id) = pending.pop() {
+                reuse |= Some(id) == cache.live;
+                if cache.facts.insert(id) {
+                    if cache.facts.len() - previous_len > LIMIT {
+                        *cache = LoopCache::default();
+                        return cond;
+                    }
+                    let node = self.node(id);
+                    if node.op == TermOp::And {
+                        pending.extend(&node.args);
+                    }
+                }
+            }
+            if reuse {
+                cache.live = Some(live);
+                break;
+            }
+            // Rebuild from live alone when the previous path is no longer a conjunct.
+            *cache = LoopCache::default();
+        }
+        if cond == TRUE || cond == FALSE || live == TRUE {
+            return cond;
+        }
+        let mut budget = LIMIT;
+        self.fold_under(cond, cache, &mut budget).unwrap_or(cond)
+    }
+
+    fn fold_under(
+        &mut self,
+        id: TermId,
+        cache: &mut LoopCache,
+        budget: &mut usize,
+    ) -> Option<TermId> {
+        if let Some(&result) = cache.memo.get(&id) {
+            return Some(result);
+        }
+        *budget = budget.checked_sub(1)?;
+        let node = self.node(id);
+        let result = match (&node.op, node.args.as_slice()) {
+            (TermOp::Int(_) | TermOp::Bool(_), _) => id,
+            (TermOp::Ite, [guard, yes, _]) if cache.facts.contains(guard) => {
+                self.fold_under(*yes, cache, budget)?
+            }
+            (TermOp::Not, [arg]) => {
+                let arg = self.fold_under(*arg, cache, budget)?;
+                self.not(arg)
+            }
+            (
+                TermOp::Convert
+                | TermOp::Eq
+                | TermOp::Lt
+                | TermOp::Le
+                | TermOp::Add
+                | TermOp::Sub
+                | TermOp::Mul
+                | TermOp::Rem
+                | TermOp::BitAnd,
+                _,
+            ) => {
+                let Term { op, ty, mut args } = node.clone();
+                for arg in &mut args {
+                    *arg = self.fold_under(*arg, cache, budget)?;
+                }
+                self.fold_op(op, ty, args)
+            }
+            _ => return None,
+        };
+        cache.memo.insert(id, result);
+        Some(result)
+    }
+
     /// Folds concrete expressions and contradictory guards before following a branch or loop.
     pub fn fold_op(&mut self, op: TermOp, ty: Ty, args: Vec<TermId>) -> TermId {
         let value = match args.as_slice() {
@@ -305,6 +391,11 @@ impl Terms {
                         || b.op == TermOp::Not && b.args == [*x])
                 {
                     return FALSE;
+                }
+                if op == TermOp::Eq
+                    && let (TermOp::Bool(a), TermOp::Bool(b)) = (&a.op, &b.op)
+                {
+                    return Self::bool_term(a == b);
                 }
                 let (TermOp::Int(a), TermOp::Int(b)) = (&a.op, &b.op) else {
                     return self.intern(op, ty, args);
