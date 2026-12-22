@@ -3,7 +3,7 @@ name: Pages
 on:
   push:
     branches: [main]
-    paths: [site/**, .github/workflows/pages.yml]
+    paths: [site/**, docs/*.md, .github/workflows/pages.yml]
   workflow_dispatch:
 
 permissions:
@@ -23,8 +23,12 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/upload-pages-artifact@v3
+      # The docs are rendered from the same Markdown files as on GitHub.
+      - run: mkdir -p site/docs && cp docs/*.md site/docs/
+      - uses: actions/jekyll-build-pages@v1
         with:
-          path: site
+          source: site
+          destination: _site
+      - uses: actions/upload-pages-artifact@v3
       - id: deployment
         uses: actions/deploy-pages@v4

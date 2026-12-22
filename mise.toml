@@ -56,8 +56,20 @@ cargo run -q --release -p runner --bin tminus -- --timeout 10 "$usage_path"
 """
 
 [tasks.site]
-description = "Serve the project page at http://localhost:8000"
-run = "python3 -m http.server 8000 --directory site"
+description = "Build the project page and docs as GitHub Pages does, then serve them at http://localhost:8000/tminus/"
+run = """
+set -eu
+rm -rf target/pages-src target/pages target/www
+mkdir -p target/pages-src/docs target/www
+cp -R site/. target/pages-src/
+cp docs/*.md target/pages-src/docs/
+INPUT_TOKEN="$(gh auth token)" docker run --rm -v "$PWD":/github/workspace \
+  -e GITHUB_WORKSPACE=/github/workspace -e GITHUB_REPOSITORY=notJoon/tminus -e INPUT_TOKEN \
+  -e INPUT_SOURCE=target/pages-src -e INPUT_DESTINATION=target/pages -e INPUT_VERBOSE=false \
+  ghcr.io/actions/jekyll-build-pages:v1.0.13
+ln -s ../pages target/www/tminus
+python3 -m http.server 8000 --directory target/www
+"""
 
 [tasks.mutate]
 usage = 'arg "<suite>"'

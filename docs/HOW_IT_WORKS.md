@@ -35,7 +35,7 @@ func Quotient(d int) int {
 }
 ```
 
-Three cases from the [Quotient spec](../testdata/quotient/quotient.spec.json) illustrate what the solver can find.
+Three cases from the [Quotient spec](https://github.com/notJoon/tminus/blob/main/testdata/quotient/quotient.spec.json) illustrate what the solver can find.
 
 | Precondition | Postcondition | Verdict | Reason |
 | --- | --- | --- | --- |

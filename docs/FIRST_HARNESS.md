@@ -6,7 +6,7 @@ You'll verify a `Clamp` function that limits a value to a range. A harness is an
 
 ## Prerequisites
 
-Install `tminus` from the repository root as described in the [README](../README.md#install). Run every command in this tutorial from the repository root, so the harness can import `github.com/notJoon/tminus/tm`.
+Install `tminus` from the repository root as described in the [README](https://github.com/notJoon/tminus/blob/main/README.md#install). Run every command in this tutorial from the repository root, so the harness can import `github.com/notJoon/tminus/tm`.
 
 This tutorial was tested with Go 1.27.3 and Z3 5.1.0.
 

@@ -1,0 +1,6 @@
+title: tminus
+defaults:
+  - scope:
+      path: docs
+    values:
+      layout: default
