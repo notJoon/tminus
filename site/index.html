@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tminus: prove properties of Go code</title>
+<meta name="description" content="Use tminus to find runtime errors in Go packages and verify properties with a Go harness or a JSON spec.">
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    max-width: 46rem;
+    margin: 0 auto;
+    padding: 0 1.25rem 3rem;
+    font: 1.125rem/1.5 system-ui, sans-serif;
+  }
+  header, section { padding: 2rem 0; }
+  section { border-top: 1px solid light-dark(#ddd, #444); }
+  h1, h2 { margin: 0; line-height: 1.2; }
+  h1 { font-size: 2.25rem; }
+  h2 { font-size: 1.5rem; }
+  p, ul, pre { margin: .9rem 0 0; }
+  ul { padding-left: 1.25em; }
+  li + li { margin-top: .4em; }
+  code, pre { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .9em; }
+  pre { padding: .85rem 1rem; background: light-dark(#f5f5f5, #222); white-space: pre-wrap; overflow-wrap: anywhere; }
+  nav { display: flex; flex-wrap: wrap; gap: 1.25rem; margin-top: 1rem; }
+</style>
+</head>
+<body>
+<header>
+  <h1>tminus</h1>
+  <p>Find runtime errors in Go code and check that a function does what its callers expect.</p>
+  <nav aria-label="Project links">
+    <a href="#get-started">Get started</a>
+    <a href="https://github.com/notJoon/tminus">GitHub</a>
+  </nav>
+</header>
+<main>
+  <section>
+    <h2>Scan a Go package</h2>
+    <p>In <a href="https://github.com/notJoon/tminus/blob/main/testdata/quotient/quotient.go#L5-L7">quotient.go</a>, the divisor comes from the caller.</p>
+    <pre>func Quotient(d int) int {
+    return 12 / d
+}</pre>
+    <p>Run this from the repository root.</p>
+    <pre>tminus scan ./testdata/quotient --only Quotient --playback</pre>
+    <p>The solver finds <code>d = 0</code>. Playback runs <code>Quotient(0)</code> with <code>go test</code> and reproduces the divide-by-zero panic.</p>
+  </section>
+
+  <section>
+    <h2>Check a property</h2>
+    <p>If the caller supplies 3, the result should be 4. The <a href="https://github.com/notJoon/tminus/blob/main/testdata/quotient/quotient_tminus_test.go">Go harness</a> states both the premise and the claim.</p>
+    <pre>func VerifyQuotient(d int) {
+    proof.Assume(d == 3)
+    r := Quotient(d)
+    proof.Assert(r == 4)
+}</pre>
+    <p>Run the check from the repository root.</p>
+    <pre>tminus test ./testdata/quotient --only VerifyQuotient</pre>
+    <ul>
+      <li><code>unsat</code> means no allowed input violates the assertion or a runtime check.</li>
+      <li>Change the claim to <code>r == 5</code> and the verdict becomes <code>sat</code>. The counterexample is <code>d = 3, r = 4</code>.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>How the check works</h2>
+    <p>tminus translates Go code into an intermediate form with explicit runtime checks. For <code>12 / d</code>, it asks Z3 whether the inputs allow <code>d == 0</code>. A satisfying input comes back with the location of the division.</p>
+    <p><a href="https://github.com/notJoon/tminus/blob/main/docs/HOW_IT_WORKS.md">How tminus works</a></p>
+  </section>
+
+  <section>
+    <h2>Reading the result</h2>
+    <ul>
+      <li><code>vacuous</code> means no input meets the premise. For example, <code>d</code> cannot equal both 3 and 0.</li>
+      <li>A conditional verdict lists the calls tminus abstracted. Exceeding a loop bound fails the check.</li>
+      <li><code>unknown</code> and <code>timeout</code> leave the question open.</li>
+      <li>A saved baseline flags changes to the covered code even if the verdict stays the same.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>What you can check</h2>
+    <ul>
+      <li>Scan exported functions for division by zero, nil dereferences, out-of-range indexing and failed type assertions.</li>
+      <li>Use a Go harness to check a property across one or more calls. A JSON spec lets you supply contracts for packages you cannot edit.</li>
+      <li>Unsupported constructs produce a source-level error. See the <a href="https://github.com/notJoon/tminus/blob/main/docs/specification.md#limitations">Go language limits</a> for details.</li>
+    </ul>
+  </section>
+
+  <section id="get-started">
+    <h2>Get started</h2>
+    <p>Install from the repository root with Go 1.27, Rust 1.100 and the Z3 library available.</p>
+    <pre>mise run install</pre>
+    <p>Add Cargo’s bin directory (usually <code>~/.cargo/bin</code>) to your <code>PATH</code>.</p>
+    <ul>
+      <li><a href="https://github.com/notJoon/tminus/blob/main/docs/FIRST_HARNESS.md">Write your first Go harness</a></li>
+      <li><a href="https://github.com/notJoon/tminus/blob/main/docs/HOW_TO.md">Run scans, replay failures and track changes in CI</a></li>
+      <li><a href="https://github.com/notJoon/tminus/blob/main/docs/CLI.md">Command-line reference</a></li>
+      <li><a href="https://github.com/notJoon/tminus/blob/main/docs/GO_REFERENCE.md">Go harness and scan reference</a></li>
+    </ul>
+  </section>
+</main>
+</body>
+</html>

@@ -55,6 +55,10 @@ mkdir -p target
 cargo run -q --release -p runner --bin tminus -- --timeout 10 "$usage_path"
 """
 
+[tasks.site]
+description = "Serve the project page at http://localhost:8000"
+run = "python3 -m http.server 8000 --directory site"
+
 [tasks.mutate]
 usage = 'arg "<suite>"'
 run = 'python3 scripts/mutate.py "$usage_suite"'
