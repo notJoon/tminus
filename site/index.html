@@ -52,6 +52,15 @@
   .controls { display: flex; gap: .5rem; align-items: center; margin-top: .75rem; }
   .controls input[type=range] { flex: 1; min-width: 6rem; }
   @media (max-width: 40rem) { .trace { grid-template-columns: 1fr; } .trace .src { grid-row: auto; } }
+  .kw { color: light-dark(#a626a4, #c678dd); }
+  .ty { color: light-dark(#0184bc, #56b6c2); }
+  .str { color: light-dark(#50a14f, #98c379); }
+  .num { color: light-dark(#986801, #d19a66); }
+  .com { color: light-dark(#7a7a7a, #7f848e); font-style: italic; }
+  .fn { color: light-dark(#4078f2, #61afef); }
+  .cmd { font-weight: 600; }
+  .bad { color: light-dark(#b00020, #ff8a80); }
+  .good { color: light-dark(#0b6e4f, #5fd3a5); }
 </style>
 </head>
 <body>
@@ -179,6 +188,30 @@ failed assertion at testdata/ringbuffer/ringbuffer_tminus_test.go:15:14
   </section>
 </main>
 <script>
+// Minimal Go highlighting: keywords, types, strings, comments, numbers and calls.
+const GO = /(\/\/.*)|("(?:[^"\\]|\\.)*")|\b(func|return|if|else|for|var|type|struct|package|import|range|break|continue|defer|panic)\b|\b(int|bool|string|byte|uint|any)\b|\b(\d+)\b|\b([A-Za-z_]\w*)(?=\()/g;
+const CLASSES = ["com", "str", "kw", "ty", "num", "fn"];
+const esc = text => text.replace(/[&<>]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;"})[c]);
+function highlight(text) {
+  let out = "", last = 0;
+  for (const m of text.matchAll(GO)) {
+    const kind = CLASSES[m.slice(1).findIndex(g => g !== undefined)];
+    out += esc(text.slice(last, m.index)) + `<span class="${kind}">${esc(m[0])}</span>`;
+    last = m.index + m[0].length;
+  }
+  return out + esc(text.slice(last));
+}
+for (const line of document.querySelectorAll(".src .line")) line.innerHTML = highlight(line.textContent);
+// Terminal output: the command, failures and confirmations.
+for (const pre of document.querySelectorAll("pre:not(.src)")) {
+  pre.innerHTML = pre.textContent.split("\n").map(line => {
+    const html = esc(line);
+    if (line.startsWith("$ ")) return `<span class="cmd">${html}</span>`;
+    if (/^(failed|\| \w+ \| .*\bfail\b)/.test(line)) return `<span class="bad">${html}</span>`;
+    return html.replace(/\b(reproduced|unsat|pass)\b/g, '<span class="good">$1</span>');
+  }).join("\n");
+}
+
 // Prev, Play, Next and a slider over steps 0..count-1. show(i) renders step i.
 function player(count, show, delay) {
   const bar = document.createElement("div");
