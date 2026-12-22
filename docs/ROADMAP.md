@@ -40,6 +40,9 @@ flowchart LR
 | **v1.0 (GA)** | Production engineering teams verifying layered Go services and libraries | Modular function contracts (`enforce` / `replace`); inductive type invariants; full Go harness parity with JSON specs; finite maps and `%w` errors | Versioned JSON/SARIF schemas, frozen `tm` v1 API, compatibility and deprecation guarantees | Policy-driven blocking for proofs, contracts, and qualified scans |
 | **Beyond v1.0** | High-assurance Go and deterministic smart-contract teams | PR base-vs-head behavioral equivalence; relational/round-trip property synthesis; bounded concurrency; Gno frontend | Persistent daemon / LSP for sub-second editor and coding-agent feedback | Differential regression and invariant gates |
 
+See [Execution order](#execution-order) for the dependency graph and build
+sequence from an initial baseline release through v1.0.
+
 ---
 
 ## Alpha — friendly-team PR pilot (report-only)
@@ -378,41 +381,109 @@ Once compositional Go verification is self-serve, the post-1.0 roadmap focuses
 on properties where symbolic reasoning holds a structural advantage over
 `go test -fuzz` and syntactic linters:
 
-1. **Differential behavioral equivalence on PRs (`tminus diff-equiv`).** Lower
-   both the base and head revisions of modified functions into a shared
-   relational query that checks whether any valid input produces a different
-   return value, heap mutation, or panic outcome. Proves performance rewrites,
-   bit-manipulation fast paths, and refactors behaviorally identical — or emits
-   the exact input and generated `go test` case showing the behavioral change.
-2. **Automatic relational and metamorphic checks.** Detect common multi-function
-   algebraic pairs from signatures (`Encode`/`Decode`, `Marshal`/`Unmarshal`,
-   `Parse`/`String`, `Clone`/`Equal`, `Compare`/`Less` ordering laws) and
-   propose or run round-trip harnesses confirmed by native playback, catching
-   silent logic corruption that never panics.
-3. **Sub-second editor (LSP) and coding-agent oracle loop.** Run a warm
-   incremental verification daemon backed by the `ir_hash` dependency graph so
-   IDEs and autonomous coding agents receive formal counterexamples, minimal
-   failing input traces, and machine-readable premise/fix diagnostics during
-   authoring and refactoring.
-4. **Bounded concurrency and second language frontends over `tminus-ir`.**
-   Explore bounded-interleaving checks for small channel/mutex primitives, and
-   extend first-class `scan`, harness, and invariant workflows to deterministic
-   smart-contract languages such as Gno (building on the existing `tminus-ir`
-   separation and `harness/` experiments) where arithmetic, authorization, and
-   inter-realm invariants protect on-chain state.
+- **D1. Differential behavioral equivalence on PRs (`tminus diff-equiv`).** Lower
+  both the base and head revisions of modified functions into a shared
+  relational query that checks whether any valid input produces a different
+  return value, heap mutation, or panic outcome. Proves performance rewrites,
+  bit-manipulation fast paths, and refactors behaviorally identical — or emits
+  the exact input and generated `go test` case showing the behavioral change.
+- **D2. Automatic relational and metamorphic checks.** Detect common
+  multi-function algebraic pairs from signatures (`Encode`/`Decode`,
+  `Marshal`/`Unmarshal`, `Parse`/`String`, `Clone`/`Equal`, `Compare`/`Less`
+  ordering laws) and propose or run round-trip harnesses confirmed by native
+  playback, catching silent logic corruption that never panics.
+- **D3. Sub-second editor (LSP) and coding-agent oracle loop.** Run a warm
+  incremental verification daemon backed by the `ir_hash` dependency graph so
+  IDEs and autonomous coding agents receive formal counterexamples, minimal
+  failing input traces, and machine-readable premise/fix diagnostics during
+  authoring and refactoring.
+- **D4. Bounded concurrency and second language frontends over `tminus-ir`.**
+  Explore bounded-interleaving checks for small channel/mutex primitives, and
+  extend first-class `scan`, harness, and invariant workflows to deterministic
+  smart-contract languages such as Gno (building on the existing `tminus-ir`
+  separation and `harness/` experiments) where arithmetic, authorization, and
+  inter-realm invariants protect on-chain state.
 
-## Sequencing rules and non-goals before GA
+---
+
+## Execution order
+
+Items within a release tier are not implemented in label order. Triage and PR
+diffing (`A4`, `A5`) precede broad language-coverage expansion (`A3`) so new
+lowered functions do not flood pull requests with unclassified nil-receiver or
+unexported-state noise. Likewise, caching and solver slicing (`B1`, `B2`)
+precede module-wide stateful scans and blocking gates (`B3`, `B5`).
+
+```mermaid
+flowchart TD
+    W0["0. Baseline release (v0.1.0-alpha)<br/>Tag current CLI, tm package &amp; calibration baseline"]
+    A1["A1. Hermetic binaries,<br/>pinned Z3 &amp; setup Action"]
+    A2["A2. Multi-package scan (./...)<br/>&amp; pilot baseline"]
+    A4["A4. Playback gap fixes,<br/>validity classes &amp; harness loop"]
+    A5["A5. Line-shift-tolerant<br/>PR diff (tminus diff)"]
+    A3["A3. Pilot-driven Go subset<br/>&amp; conditional boundary summaries"]
+    B1["B1. ir_hash incremental<br/>verification cache"]
+    B2["B2. Per-obligation slicing,<br/>Criterion 9 &amp; arithmetic tactics"]
+    B4["B4. tminus.toml, --emit-test<br/>&amp; --sarif annotations"]
+    B3["B3. Constructor-backed<br/>stateful scans (--sequences)"]
+    B5["B5. Opt-in PR gate (--fail-on)<br/>&amp; external corpus (Criterion 16)"]
+    C1["C1. Modular contracts<br/>(enforce / replace)"]
+    C2["C2. Inductive type invariants"]
+    C3["C3. External-pkg harnesses<br/>&amp; rich tm primitives"]
+    C4["C4. Symbolic finite maps,<br/>%w errors &amp; frozen v1 schemas"]
+    D1["D1–D4. Beyond v1.0<br/>Diff-equiv, relational specs, LSP &amp; Gno"]
+
+    W0 --> A1
+    W0 --> A2
+    A1 --> A5
+    A2 --> A4
+    A2 --> A5
+    A4 --> A5
+    A5 --> A3
+    A3 --> B1
+    A3 --> B2
+    A4 --> B4
+    B1 --> B5
+    B2 --> B3
+    B2 --> B5
+    B4 --> B5
+    B3 --> B5
+    B5 --> C1
+    B5 --> C3
+    B5 --> C4
+    C1 --> C2
+    C2 --> D1
+    C3 --> D1
+    C4 --> D1
+```
+
+| Order | Items | Parallelism and dependencies | Why it runs at this point |
+| --- | --- | --- | --- |
+| **0. Anchor** | Baseline tag (`v0.1.0-alpha`) | Current verified `main` | Gives `github.com/notJoon/tminus/tm` an importable version tag and pins a reproducible reference binary/commit before pilot changes begin. |
+| **1. Pilot entry** | `A1` + `A2` | Run in parallel after **0** | `A1` makes CI runners reproducible without compiling Rust/Z3; `A2` scans multiple packages in one bounded invocation and records the pilot rejection histogram. |
+| **2. PR signal** | `A4` → `A5` | `A4` after `A2`; `A5` after `A1`, `A2`, `A4` | Fixes avoidable playback skips, separates API-validity classes from defects, and builds line-shift-tolerant PR diffs before coverage increases finding volume. |
+| **3. Coverage loop** | `A3` (iterative) | After `A5` (**completes Alpha**) | Implements top pilot blockers (`[]byte`/`string`/`range`, conditional interface/callback summaries, `copy`/`append`, struct slices) one slice at a time, measuring each slice through `A2` and `A5`. |
+| **4. Scale core** | `B1` + `B2` | Run in parallel after `A3` | `B1` skips unchanged `ir_hash` targets on PRs; `B2` isolates slow obligations, closes Criterion 9, and cuts Z3 timeouts as module size grows. |
+| **5. Self-serve & state** | `B4` + `B3` | `B4` after `A4`/`A5`; `B3` after `B2` | `B4` adds `tminus.toml`, standalone `go test` export, and SARIF; `B3` eliminates `unexported_state` noise via bounded constructor sequences. |
+| **6. Gate & discovery** | `B5` | After `B1`–`B4` (**completes Beta**) | Qualifies narrow opt-in PR blocking on pilot evidence and scans unmodified external Go modules to close Criterion 16. |
+| **7. Compositional GA** | `C1` → `C2`, alongside `C3` + `C4` | `C2` builds on `C1`'s summary checks; `C3` and `C4` run in parallel (**completes v1.0**) | Replaces deep call-graph inlining with modular contracts and inductive type invariants, achieves full Go harness parity, and freezes v1 schemas/APIs. |
+| **8. Post-1.0 frontier** | `D1` → `D2`, `D3`, `D4` | After v1.0 stability | Extends modular summaries and `ir_hash` caching to PR behavioral equivalence, round-trip synthesis, warm LSP/agent feedback, and Gno verification. |
+
+### Sequencing guardrails
 
 - **No silent soundness trade-offs for coverage.** Raising Decided % by dropping
   alias checks, hiding loop exhaustion, or treating `timeout` as clean violates
-  L0 and invalidates every downstream cache and gate.
+  L0 and invalidates every downstream cache (`B1`) and gate (`B5`).
+- **No coverage expansion without triage measurement.** Every `A3` or `C4`
+  language extension must record both newly decided obligations and newly
+  introduced conditional assumptions on the calibration and pilot baselines.
 - **No blocking PR gates on unvalidated finding classes.** Every new check or
   language model starts in report-only mode and earns opt-in blocking status
   through measured playback accuracy and owner dispositions.
 - **No second language frontend before Go is self-serve.** `tminus-ir` stays
-  language-agnostic, but product work on non-Go frontends waits until Go reaches
-  self-serve Beta/v1.0 maturity so users are not split across two incomplete
-  workflows.
+  language-agnostic, but product work on non-Go frontends (`D4`) waits until Go
+  reaches self-serve Beta/v1.0 maturity so users are not split across two
+  incomplete workflows.
 
 ## History
 
