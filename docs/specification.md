@@ -1,6 +1,6 @@
 # Spec file reference
 
-A **Suite** describes one Go package. A **Case** specifies the inputs, actions, and checks for one verdict. A **Step** is one call or assignment in a Case. A **Group** shares declarations and Steps among Cases. For a walkthrough, see [Write your first spec](../experiments/net-http/README.md). For the interpretation of a verdict, see [How tminus works](HOW_IT_WORKS.md).
+A **Suite** describes one Go package. A **Case** specifies the inputs, actions, and checks for one verdict. A **Step** is one call or assignment in a Case. A **Group** shares declarations and Steps among Cases. For a walkthrough, see [Write your first spec](../experiments/net-http/README.md). For the interpretation of a verdict, see [How tminus works](HOW_IT_WORKS.md). For Go harnesses and scans, see the [Go harness and scan reference](GO_REFERENCE.md) and the [command-line reference](CLI.md).
 
 ## Suite layout
 

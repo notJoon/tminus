@@ -48,8 +48,23 @@ Add `--playback` to run each counterexample natively with `go test` and report w
 
 ## Documentation
 
+Tutorials:
+
+- [Write your first Go harness](docs/FIRST_HARNESS.md)
 - [Write your first JSON spec](experiments/net-http/README.md)
-- [How tminus works](docs/HOW_IT_WORKS.md)
+
+How-to guides:
+
+- [Scan a package, replay counterexamples, track drift, run in CI](docs/HOW_TO.md)
+
+Reference:
+
+- [Command-line reference](docs/CLI.md)
+- [Go harness and scan reference](docs/GO_REFERENCE.md)
 - [Spec format, verdicts and supported Go semantics](docs/specification.md)
+
+Explanation:
+
+- [How tminus works](docs/HOW_IT_WORKS.md)
 
 Run `tminus --help` for commands and options.

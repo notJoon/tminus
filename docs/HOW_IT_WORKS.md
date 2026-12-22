@@ -60,3 +60,23 @@ If no starting state satisfies the preconditions, tminus reports `vacuous` inste
 Verification can also depend on assumptions about code outside the model. If an imported function is modeled by a contract stating that it returns its argument, the proof depends on that contract being correct. A counterexample may likewise contain values allowed by the model but impossible in the actual implementation.
 
 tminus reports these assumptions alongside the verdict. See [Call boundaries](specification.md#call-boundaries) for details.
+
+## Specs, harnesses and scans
+
+All three frontends ask the same question. They differ in who chooses the starting states and the steps.
+
+| Frontend | Starting states | Steps | Claims |
+| --- | --- | --- | --- |
+| JSON spec | Declarations restricted by SMT-LIB preconditions | Listed calls and field assignments | SMT-LIB postconditions |
+| Go harness | Harness parameters restricted by `tm.Assume` | Any Go code in the harness | `tm.Assert` |
+| Safety scan | Every parameter of an exported function | One call | None beyond runtime safety checks |
+
+A scan needs no writing, so it has the least information. It treats every exported function as callable with any input, including inputs that no real caller passes and receivers whose unexported fields no constructor would produce. A scan counterexample therefore shows that the function itself does not rule out the failure. It does not show that the program can reach it. tminus marks verdicts that depend on unexported state as conditional, and `--playback` checks that the Go call really fails. A premise in the function, or a harness that builds its inputs through the public API, narrows the starting states to the ones that matter.
+
+A harness carries more intent. Premises state what callers guarantee, and the body can build values and call several functions in order. Its verdict covers only the states the harness can produce, so a too-strong premise can hide a real failure. `tm.Expect("vacuous")` and the `vacuous` verdict catch the extreme case where nothing is left to check.
+
+JSON specs remain the way to verify packages you cannot add files to, such as the standard library, and to state contracts for code outside the model.
+
+## Why a proof can go stale
+
+A verdict holds for the code that was lowered when it ran. tminus fingerprints each spec's lowered program: the harness, the functions and types it reaches, and its bounds. Comparing that fingerprint with a saved report shows which proofs covered code that has changed since, even when the verdict stays the same. An unchanged verdict on changed code can still mean the property no longer says what you intended. See [Detect changes to verified code](HOW_TO.md#detect-changes-to-verified-code).
