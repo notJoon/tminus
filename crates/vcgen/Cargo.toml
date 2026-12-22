@@ -3,6 +3,7 @@ name = "vcgen"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 num-bigint = "0.5.1"
