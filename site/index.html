@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tminus: prove properties of Go code</title>
+<meta name="description" content="Use tminus to find runtime errors in Go packages and verify properties with a Go harness or a JSON spec.">
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    max-width: 46rem;
+    margin: 0 auto;
+    padding: 0 1.25rem 3rem;
+    font: 1.125rem/1.5 system-ui, sans-serif;
+  }
+  header, section { padding: 2rem 0; }
+  section { border-top: 1px solid light-dark(#ddd, #444); }
+  h1, h2 { margin: 0; line-height: 1.2; }
+  h1 { font-size: 2.25rem; }
+  h2 { font-size: 1.5rem; }
+  p, ul, pre { margin: .9rem 0 0; }
+  ul { padding-left: 1.25em; }
+  li + li { margin-top: .4em; }
+  code, pre { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .9em; }
+  pre { padding: .85rem 1rem; background: light-dark(#f5f5f5, #222); white-space: pre-wrap; overflow-wrap: anywhere; }
+  nav { display: flex; flex-wrap: wrap; gap: 1.25rem; margin-top: 1rem; }
+  .tabs { display: flex; flex-wrap: wrap; margin-top: 1rem; }
+  .tabs > input { position: absolute; opacity: 0; }
+  .tabs label { padding: .4rem .75rem; cursor: pointer; border-bottom: 2px solid transparent; }
+  .tabs > input:checked + label { border-bottom-color: currentColor; font-weight: 600; }
+  .tabs > input:focus-visible + label { outline: 2px solid; }
+  .panel { display: none; flex-basis: 100%; border-top: 1px solid light-dark(#ddd, #444); }
+  #ex-div:checked ~ #p-div, #ex-index:checked ~ #p-index, #ex-overflow:checked ~ #p-overflow,
+  #ex-calls:checked ~ #p-calls, #ex-proof:checked ~ #p-proof { display: block; }
+  .trace { display: grid; grid-template-columns: minmax(0, 1fr) 15rem; grid-template-rows: auto 1fr; gap: 0 1rem; align-items: start; margin-top: .9rem; }
+  .trace .src { margin: 0; grid-row: span 2; }
+  .trace .line { display: block; padding-left: .5rem; border-left: 3px solid transparent; }
+  .trace .line.current { border-left-color: currentColor; background: light-dark(#e6e6e6, #333); }
+  .trace .line.fail, .trace .note.fail { color: light-dark(#b00020, #ff8a80); }
+  .trace .note.good { color: light-dark(#0b6e4f, #5fd3a5); }
+  .trace .line.jump { cursor: pointer; }
+  .trace .stack > table { border-collapse: collapse; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .85em; }
+  .trace .stack > table th { text-align: left; font-weight: normal; padding: .2rem .5rem .2rem 0; opacity: .7; white-space: nowrap; }
+  .trace .cells td { border: 1px solid light-dark(#ccc, #555); min-width: 1.6em; text-align: center; padding: 0 .2rem; }
+  .trace .cells .empty { opacity: .35; }
+  .trace .changed { background: light-dark(#fff3b0, #5a4a00); padding: 0 .2rem; }
+  .trace .stack { display: grid; }
+  .trace .stack > * { grid-area: 1 / 1; margin: 0; visibility: hidden; }
+  .trace .stack > .current { visibility: visible; }
+  .trace .notes { margin-top: .6rem; }
+  .trace .controls { grid-column: 1 / -1; }
+  .controls { display: flex; gap: .5rem; align-items: center; margin-top: .75rem; }
+  .controls input[type=range] { flex: 1; min-width: 6rem; }
+  @media (max-width: 40rem) { .trace { grid-template-columns: 1fr; } .trace .src { grid-row: auto; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>tminus</h1>
+  <p>Find runtime errors in Go code and check that a function does what its callers expect.</p>
+  <nav aria-label="Project links">
+    <a href="#get-started">Get started</a>
+    <a href="https://github.com/notJoon/tminus">GitHub</a>
+  </nav>
+</header>
+<main>
+  <section>
+    <h2>Examples</h2>
+    <p>Each example runs from the repository root. The output is trimmed. The player in each example steps through the code and the <a href="https://github.com/notJoon/tminus/blob/main/docs/HOW_IT_WORKS.md">intermediate form</a> tminus checks, simplified from the real lowering.</p>
+    <div class="tabs">
+      <input type="radio" name="example" id="ex-div" checked><label for="ex-div">Divide by zero</label>
+      <input type="radio" name="example" id="ex-index"><label for="ex-index">Empty slice</label>
+      <input type="radio" name="example" id="ex-overflow"><label for="ex-overflow">Overflow</label>
+      <input type="radio" name="example" id="ex-calls"><label for="ex-calls">Across calls</label>
+      <input type="radio" name="example" id="ex-proof"><label for="ex-proof">A proof</label>
+
+      <div class="panel" id="p-div">
+        <p>A scan needs no spec. In <a href="https://github.com/notJoon/tminus/blob/main/testdata/quotient/quotient.go">quotient.go</a>, the divisor comes from the caller.</p>
+        <div class="trace" data-delay="2200">
+          <pre class="src"><span class="line" data-k="f">func Quotient(d int) int {</span><span class="line" data-k="div">    return 12 / d</span><span class="line">}</span></pre>
+          <script type="application/json">[{"k":"f","vars":[["d","any int"]],"note":"A scan calls Quotient with a symbolic d. It stands for every int at once."},{"k":"div","vars":[["d","any int"],["check","d == 0"]],"note":"Before the division, tminus inserts the check d == 0 → div_zero. Obligation: can any allowed d make it true?"},{"k":"div","vars":[["d","0"],["check","d == 0"]],"note":"Z3 answers sat with d = 0."},{"k":"div","vars":[["d","0"],["result","panic: integer divide by zero"]],"note":"Playback runs Quotient(0) with go test. The division panics, so the counterexample is real.","mark":"fail"}]</script>
+        </div>
+        <pre>$ tminus scan ./testdata/quotient --only Quotient --playback
+
+failed div_zero at testdata/quotient/quotient.go:6:9
+    input d = 0
+playback (reproduced): runtime error: integer divide by zero</pre>
+        <p>The solver finds <code>d = 0</code>. Playback runs <code>Quotient(0)</code> with <code>go test</code> and reproduces the panic.</p>
+      </div>
+
+      <div class="panel" id="p-index">
+        <p>Scans also check indexing. See <a href="https://github.com/notJoon/tminus/blob/main/testdata/last/last.go">last.go</a>.</p>
+        <div class="trace" data-delay="2200">
+          <pre class="src"><span class="line" data-k="f">func Last(s []int) int {</span><span class="line" data-k="idx">    return s[len(s)-1]</span><span class="line">}</span></pre>
+          <script type="application/json">[{"k":"f","vars":[["s","any []int"],["len(s)","any"]],"note":"A scan calls Last with a symbolic slice, including nil and empty slices."},{"k":"idx","vars":[["s","any []int"],["index","len(s) - 1"],["check","uint(len(s)-1) ≥ uint(len(s))"]],"note":"The index check compares unsigned values, so a negative index also counts as out of range."},{"k":"idx","vars":[["s","nil"],["len(s)","0"],["index","-1"]],"note":"Z3 answers sat with s = nil. Only len(s) = 0 makes uint(-1) ≥ uint(0) true."},{"k":"idx","vars":[["s","nil"],["result","panic: index out of range [-1]"]],"note":"Playback runs Last(nil) with go test and the indexing panics.","mark":"fail"}]</script>
+        </div>
+        <pre>$ tminus scan ./testdata/last --only Last --playback
+
+failed bounds at testdata/last/last.go:5:9
+    input s = nil
+playback (reproduced): runtime error: index out of range [-1]</pre>
+        <p>A nil or empty slice reaches <code>s[-1]</code>. Nil dereferences and failed type assertions are checked the same way.</p>
+      </div>
+
+      <div class="panel" id="p-overflow">
+        <p>Go integer overflow wraps without a panic, so a scan of <code>Abs</code> passes. A <a href="https://github.com/notJoon/tminus/blob/main/testdata/abs/abs_tminus_test.go">harness</a> states what the result should be.</p>
+        <div class="trace" data-delay="2200">
+          <pre class="src"><span class="line">func Abs(x int) int {</span><span class="line" data-k="if">    if x &lt; 0 {</span><span class="line" data-k="neg">        return -x</span><span class="line">    }</span><span class="line" data-k="ret">    return x</span><span class="line">}</span><span class="line"> </span><span class="line" data-k="f">func VerifyAbs(x int) {</span><span class="line" data-k="assert">    tm.Assert(Abs(x) &gt;= 0)</span><span class="line">}</span></pre>
+          <script type="application/json">[{"k":"f","vars":[["x","any int"]],"note":"The harness passes a symbolic x to Abs."},{"k":"if","vars":[["x","any int"],["paths","x < 0  |  x ≥ 0"]],"note":"Both branches are explored. Each one becomes a path with its own condition."},{"k":"neg","vars":[["x","x < 0"],["Abs(x)","-x, wrapped to 64 bits"]],"note":"No check is inserted here. Go negation wraps on overflow, which is why a scan of Abs reports nothing."},{"k":"ret","vars":[["x","x ≥ 0"],["Abs(x)","x"]],"note":"On the other path the result is x itself."},{"k":"assert","vars":[["x","any int"],["Abs(x)","x < 0 ? -x : x"],["claim","Abs(x) ≥ 0"]],"note":"Obligation: is there an x on either path whose result is negative?"},{"k":"neg","vars":[["x","-9223372036854775808"],["Abs(x)","-9223372036854775808"]],"note":"Z3 answers sat. The negation of the smallest int wraps back to itself."},{"k":"assert","vars":[["x","-9223372036854775808"],["Abs(x)","-9223372036854775808"],["claim","false"]],"note":"The assertion fails for this x.","mark":"fail"}]</script>
+        </div>
+        <pre>$ tminus test ./testdata/abs --only VerifyAbs
+
+failed assertion at testdata/abs/abs_tminus_test.go:7:12
+    input x = -9223372036854775808</pre>
+        <p>The solver covers every <code>int</code> at once, so it finds the one value whose negation overflows.</p>
+      </div>
+
+      <div class="panel" id="p-calls">
+        <p>A harness can let the solver choose the order of calls. <a href="https://github.com/notJoon/tminus/blob/main/testdata/ringbuffer/ringbuffer.go">Ring</a> is a four-slot FIFO queue whose full check is off by one.</p>
+        <p>The <a href="https://github.com/notJoon/tminus/blob/main/testdata/ringbuffer/ringbuffer_tminus_test.go">harness</a> runs any sequence of six pushes and pops against a plain array that never wraps. Play the counterexample the solver found.</p>
+        <div class="trace" data-delay="900">
+          <pre class="src"><span class="line">func (r *Ring) Push(v int) bool {</span><span class="line" data-k="pushcheck">    if r.n &gt; len(r.buf) { // should be ==</span><span class="line">        return false</span><span class="line">    }</span><span class="line">    i := r.head + r.n</span><span class="line">    if i &gt;= len(r.buf) {</span><span class="line">        i -= len(r.buf)</span><span class="line">    }</span><span class="line">    r.buf[i] = v</span><span class="line">    r.n++</span><span class="line">    return true</span><span class="line">}</span><span class="line"> </span><span class="line">func VerifyRingFIFO(push [6]bool) {</span><span class="line">    var r Ring</span><span class="line">    var ref [6]int</span><span class="line">    head, tail := 0, 0</span><span class="line" data-k="loop">    for i := 0; i &lt; 6; i++ {</span><span class="line" data-k="if">        if push[i] {</span><span class="line" data-k="push">            ok := r.Push(i)</span><span class="line" data-k="assertpush">            tm.Assert(ok == (tail-head &lt; 4))</span><span class="line">            if ok {</span><span class="line" data-k="ref">                ref[tail] = i</span><span class="line">                tail++</span><span class="line">            }</span><span class="line">        } else {</span><span class="line" data-k="pop">            v, ok := r.Pop()</span><span class="line" data-k="assertpop">            tm.Assert(ok == (head &lt; tail))</span><span class="line">            if ok {</span><span class="line">                tm.Assert(v == ref[head])</span><span class="line">                head++</span><span class="line">            }</span><span class="line">        }</span><span class="line">    }</span><span class="line">}</span></pre>
+          <script type="application/json">[{"k":"loop","vars":[["i","0"],["push[i]","false"],["r.buf",{"a":[0,0,0,0],"on":[false,false,false,false]}],["r.n","0"],["ok","\u2013"],["ref",{"a":[0,0,0,0,0,0],"on":[false,false,false,false,false,false]}],["head, tail","0, 0"]],"note":"Iteration i = 0."},{"k":"if","vars":[["i","0"],["push[i]","false"],["r.buf",{"a":[0,0,0,0],"on":[false,false,false,false]}],["r.n","0"],["ok","\u2013"],["ref",{"a":[0,0,0,0,0,0],"on":[false,false,false,false,false,false]}],["head, tail","0, 0"]],"note":"push[0] is false, so this iteration calls Pop."},{"k":"pop","vars":[["i","0"],["push[i]","false"],["r.buf",{"a":[0,0,0,0],"on":[false,false,false,false]}],["r.n","0"],["ok","false"],["ref",{"a":[0,0,0,0,0,0],"on":[false,false,false,false,false,false]}],["head, tail","0, 0"]],"note":"The ring is empty, so Pop returns ok = false."},{"k":"assertpop","vars":[["i","0"],["push[i]","false"],["r.buf",{"a":[0,0,0,0],"on":[false,false,false,false]}],["r.n","0"],["ok","false"],["ref",{"a":[0,0,0,0,0,0],"on":[false,false,false,false,false,false]}],["head, tail","0, 0"]],"note":"ok is false and head < tail is false. The assertion holds."},{"k":"loop","vars":[["i","1"],["push[i]","true"],["r.buf",{"a":[0,0,0,0],"on":[false,false,false,false]}],["r.n","0"],["ok","\u2013"],["ref",{"a":[0,0,0,0,0,0],"on":[false,false,false,false,false,false]}],["head, tail","0, 0"]],"note":"Iteration i = 1."},{"k":"if","vars":[["i","1"],["push[i]","true"],["r.buf",{"a":[0,0,0,0],"on":[false,false,false,false]}],["r.n","0"],["ok","\u2013"],["ref",{"a":[0,0,0,0,0,0],"on":[false,false,false,false,false,false]}],["head, tail","0, 0"]],"note":"push[1] is true, so this iteration calls Push."},{"k":"pushcheck","vars":[["i","1"],["push[i]","true"],["r.buf",{"a":[0,0,0,0],"on":[false,false,false,false]}],["r.n","0"],["ok","\u2013"],["ref",{"a":[0,0,0,0,0,0],"on":[false,false,false,false,false,false]}],["head, tail","0, 0"]],"note":"r.n is 0. 0 > 4 is false, so Push goes on and stores 1."},{"k":"push","vars":[["i","1"],["push[i]","true"],["r.buf",{"a":[1,0,0,0],"on":[true,false,false,false]}],["r.n","1"],["ok","true"],["ref",{"a":[0,0,0,0,0,0],"on":[false,false,false,false,false,false]}],["head, tail","0, 0"]],"note":"Push(1) wrote slot 0 and returned true. r.n is now 1."},{"k":"assertpush","vars":[["i","1"],["push[i]","true"],["r.buf",{"a":[1,0,0,0],"on":[true,false,false,false]}],["r.n","1"],["ok","true"],["ref",{"a":[0,0,0,0,0,0],"on":[false,false,false,false,false,false]}],["head, tail","0, 0"]],"note":"ok is true and tail - head = 0 < 4 is true. The assertion holds."},{"k":"ref","vars":[["i","1"],["push[i]","true"],["r.buf",{"a":[1,0,0,0],"on":[true,false,false,false]}],["r.n","1"],["ok","true"],["ref",{"a":[1,0,0,0,0,0],"on":[true,false,false,false,false,false]}],["head, tail","0, 1"]],"note":"The reference queue records 1. tail is now 1."},{"k":"loop","vars":[["i","2"],["push[i]","true"],["r.buf",{"a":[1,0,0,0],"on":[true,false,false,false]}],["r.n","1"],["ok","\u2013"],["ref",{"a":[1,0,0,0,0,0],"on":[true,false,false,false,false,false]}],["head, tail","0, 1"]],"note":"Iteration i = 2."},{"k":"if","vars":[["i","2"],["push[i]","true"],["r.buf",{"a":[1,0,0,0],"on":[true,false,false,false]}],["r.n","1"],["ok","\u2013"],["ref",{"a":[1,0,0,0,0,0],"on":[true,false,false,false,false,false]}],["head, tail","0, 1"]],"note":"push[2] is true, so this iteration calls Push."},{"k":"pushcheck","vars":[["i","2"],["push[i]","true"],["r.buf",{"a":[1,0,0,0],"on":[true,false,false,false]}],["r.n","1"],["ok","\u2013"],["ref",{"a":[1,0,0,0,0,0],"on":[true,false,false,false,false,false]}],["head, tail","0, 1"]],"note":"r.n is 1. 1 > 4 is false, so Push goes on and stores 2."},{"k":"push","vars":[["i","2"],["push[i]","true"],["r.buf",{"a":[1,2,0,0],"on":[true,true,false,false]}],["r.n","2"],["ok","true"],["ref",{"a":[1,0,0,0,0,0],"on":[true,false,false,false,false,false]}],["head, tail","0, 1"]],"note":"Push(2) wrote slot 1 and returned true. r.n is now 2."},{"k":"assertpush","vars":[["i","2"],["push[i]","true"],["r.buf",{"a":[1,2,0,0],"on":[true,true,false,false]}],["r.n","2"],["ok","true"],["ref",{"a":[1,0,0,0,0,0],"on":[true,false,false,false,false,false]}],["head, tail","0, 1"]],"note":"ok is true and tail - head = 1 < 4 is true. The assertion holds."},{"k":"ref","vars":[["i","2"],["push[i]","true"],["r.buf",{"a":[1,2,0,0],"on":[true,true,false,false]}],["r.n","2"],["ok","true"],["ref",{"a":[1,2,0,0,0,0],"on":[true,true,false,false,false,false]}],["head, tail","0, 2"]],"note":"The reference queue records 2. tail is now 2."},{"k":"loop","vars":[["i","3"],["push[i]","true"],["r.buf",{"a":[1,2,0,0],"on":[true,true,false,false]}],["r.n","2"],["ok","\u2013"],["ref",{"a":[1,2,0,0,0,0],"on":[true,true,false,false,false,false]}],["head, tail","0, 2"]],"note":"Iteration i = 3."},{"k":"if","vars":[["i","3"],["push[i]","true"],["r.buf",{"a":[1,2,0,0],"on":[true,true,false,false]}],["r.n","2"],["ok","\u2013"],["ref",{"a":[1,2,0,0,0,0],"on":[true,true,false,false,false,false]}],["head, tail","0, 2"]],"note":"push[3] is true, so this iteration calls Push."},{"k":"pushcheck","vars":[["i","3"],["push[i]","true"],["r.buf",{"a":[1,2,0,0],"on":[true,true,false,false]}],["r.n","2"],["ok","\u2013"],["ref",{"a":[1,2,0,0,0,0],"on":[true,true,false,false,false,false]}],["head, tail","0, 2"]],"note":"r.n is 2. 2 > 4 is false, so Push goes on and stores 3."},{"k":"push","vars":[["i","3"],["push[i]","true"],["r.buf",{"a":[1,2,3,0],"on":[true,true,true,false]}],["r.n","3"],["ok","true"],["ref",{"a":[1,2,0,0,0,0],"on":[true,true,false,false,false,false]}],["head, tail","0, 2"]],"note":"Push(3) wrote slot 2 and returned true. r.n is now 3."},{"k":"assertpush","vars":[["i","3"],["push[i]","true"],["r.buf",{"a":[1,2,3,0],"on":[true,true,true,false]}],["r.n","3"],["ok","true"],["ref",{"a":[1,2,0,0,0,0],"on":[true,true,false,false,false,false]}],["head, tail","0, 2"]],"note":"ok is true and tail - head = 2 < 4 is true. The assertion holds."},{"k":"ref","vars":[["i","3"],["push[i]","true"],["r.buf",{"a":[1,2,3,0],"on":[true,true,true,false]}],["r.n","3"],["ok","true"],["ref",{"a":[1,2,3,0,0,0],"on":[true,true,true,false,false,false]}],["head, tail","0, 3"]],"note":"The reference queue records 3. tail is now 3."},{"k":"loop","vars":[["i","4"],["push[i]","true"],["r.buf",{"a":[1,2,3,0],"on":[true,true,true,false]}],["r.n","3"],["ok","\u2013"],["ref",{"a":[1,2,3,0,0,0],"on":[true,true,true,false,false,false]}],["head, tail","0, 3"]],"note":"Iteration i = 4."},{"k":"if","vars":[["i","4"],["push[i]","true"],["r.buf",{"a":[1,2,3,0],"on":[true,true,true,false]}],["r.n","3"],["ok","\u2013"],["ref",{"a":[1,2,3,0,0,0],"on":[true,true,true,false,false,false]}],["head, tail","0, 3"]],"note":"push[4] is true, so this iteration calls Push."},{"k":"pushcheck","vars":[["i","4"],["push[i]","true"],["r.buf",{"a":[1,2,3,0],"on":[true,true,true,false]}],["r.n","3"],["ok","\u2013"],["ref",{"a":[1,2,3,0,0,0],"on":[true,true,true,false,false,false]}],["head, tail","0, 3"]],"note":"r.n is 3. 3 > 4 is false, so Push goes on and stores 4."},{"k":"push","vars":[["i","4"],["push[i]","true"],["r.buf",{"a":[1,2,3,4],"on":[true,true,true,true]}],["r.n","4"],["ok","true"],["ref",{"a":[1,2,3,0,0,0],"on":[true,true,true,false,false,false]}],["head, tail","0, 3"]],"note":"Push(4) wrote slot 3 and returned true. r.n is now 4."},{"k":"assertpush","vars":[["i","4"],["push[i]","true"],["r.buf",{"a":[1,2,3,4],"on":[true,true,true,true]}],["r.n","4"],["ok","true"],["ref",{"a":[1,2,3,0,0,0],"on":[true,true,true,false,false,false]}],["head, tail","0, 3"]],"note":"ok is true and tail - head = 3 < 4 is true. The assertion holds."},{"k":"ref","vars":[["i","4"],["push[i]","true"],["r.buf",{"a":[1,2,3,4],"on":[true,true,true,true]}],["r.n","4"],["ok","true"],["ref",{"a":[1,2,3,4,0,0],"on":[true,true,true,true,false,false]}],["head, tail","0, 4"]],"note":"The reference queue records 4. tail is now 4."},{"k":"loop","vars":[["i","5"],["push[i]","true"],["r.buf",{"a":[1,2,3,4],"on":[true,true,true,true]}],["r.n","4"],["ok","\u2013"],["ref",{"a":[1,2,3,4,0,0],"on":[true,true,true,true,false,false]}],["head, tail","0, 4"]],"note":"Iteration i = 5."},{"k":"if","vars":[["i","5"],["push[i]","true"],["r.buf",{"a":[1,2,3,4],"on":[true,true,true,true]}],["r.n","4"],["ok","\u2013"],["ref",{"a":[1,2,3,4,0,0],"on":[true,true,true,true,false,false]}],["head, tail","0, 4"]],"note":"push[5] is true, so this iteration calls Push."},{"k":"pushcheck","vars":[["i","5"],["push[i]","true"],["r.buf",{"a":[1,2,3,4],"on":[true,true,true,true]}],["r.n","4"],["ok","\u2013"],["ref",{"a":[1,2,3,4,0,0],"on":[true,true,true,true,false,false]}],["head, tail","0, 4"]],"note":"r.n is 4. 4 > 4 is false, so Push goes on and stores 5. The ring is already full."},{"k":"push","vars":[["i","5"],["push[i]","true"],["r.buf",{"a":[5,2,3,4],"on":[true,true,true,true]}],["r.n","5"],["ok","true"],["ref",{"a":[1,2,3,4,0,0],"on":[true,true,true,true,false,false]}],["head, tail","0, 4"]],"note":"Push(5) wrote slot 0, overwriting 1, and returned true. r.n is now 5."},{"k":"assertpush","vars":[["i","5"],["push[i]","true"],["r.buf",{"a":[5,2,3,4],"on":[true,true,true,true]}],["r.n","5"],["ok","true"],["ref",{"a":[1,2,3,4,0,0],"on":[true,true,true,true,false,false]}],["head, tail","0, 4"]],"note":"ok is true, but tail - head = 4 < 4 is false. The assertion fails. This is the counterexample.","mark":"fail"}]</script>
+        </div>
+        <pre>$ tminus test ./testdata/ringbuffer --only VerifyRingFIFO
+
+failed assertion at testdata/ringbuffer/ringbuffer_tminus_test.go:15:14
+    input push = [false, true, true, true, true, true]
+    head = 0
+    ok = true
+    tail = 4</pre>
+        <p>The loop runs on merged paths, so Z3 searches all 64 push and pop orders in one query and returns this one.</p>
+      </div>
+
+      <div class="panel" id="p-proof">
+        <p>If the caller supplies 3, the result should be 4. See <a href="https://github.com/notJoon/tminus/blob/main/testdata/quotient/quotient_tminus_test.go">the harness</a>.</p>
+        <div class="trace" data-delay="2200">
+          <pre class="src"><span class="line" data-k="f">func VerifyQuotient(d int) {</span><span class="line" data-k="assume">    tm.Assume(d == 3)</span><span class="line" data-k="call">    r := Quotient(d)</span><span class="line" data-k="assert">    tm.Assert(r == 4)</span><span class="line">}</span><span class="line"> </span><span class="line">func Quotient(d int) int {</span><span class="line" data-k="div">    return 12 / d</span><span class="line">}</span></pre>
+          <script type="application/json">[{"k":"f","vars":[["d","any int"]],"note":"The harness starts with a symbolic d."},{"k":"assume","vars":[["d","3"]],"note":"The premise keeps only executions where d = 3."},{"k":"div","vars":[["d","3"],["check","d == 0"]],"note":"The division check is still an obligation. With d = 3 no execution reaches it, so Z3 answers unsat."},{"k":"call","vars":[["d","3"],["r","4"]],"note":"Quotient(3) returns 12 / 3 = 4."},{"k":"assert","vars":[["d","3"],["r","4"],["claim","r == 4"]],"note":"Obligation: is there an allowed d with r ≠ 4? Z3 answers unsat."},{"k":"assert","vars":[["d","3"],["r","4"],["verdict","unsat"]],"note":"Every obligation is unsat, so the claim holds for every allowed input.","mark":"good"}]</script>
+        </div>
+        <pre>$ tminus test ./testdata/quotient --only VerifyQuotient
+
+| VerifyQuotient | unsat | unsat | pass |</pre>
+        <p><code>unsat</code> means no allowed input violates the assertion or a runtime check. Change the claim to <code>r == 5</code> and the counterexample is <code>d = 3, r = 4</code>.</p>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Reading the result</h2>
+    <ul>
+      <li><code>vacuous</code> means no input meets the premise. For example, <code>d</code> cannot equal both 3 and 0.</li>
+      <li>A conditional verdict lists the calls tminus abstracted. Exceeding a loop bound fails the check.</li>
+      <li><code>unknown</code> and <code>timeout</code> leave the question open.</li>
+      <li>A saved baseline flags changes to the covered code even if the verdict stays the same.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>What you can check</h2>
+    <ul>
+      <li>Scan exported functions for division by zero, nil dereferences, out-of-range indexing and failed type assertions.</li>
+      <li>Use a Go harness to check a property across one or more calls. A JSON spec lets you supply contracts for packages you cannot edit.</li>
+      <li>Unsupported constructs produce a source-level error. See the <a href="https://github.com/notJoon/tminus/blob/main/docs/specification.md#limitations">Go language limits</a> for details.</li>
+    </ul>
+  </section>
+
+  <section id="get-started">
+    <h2>Get started</h2>
+    <p>Install from the repository root with Go 1.27, Rust 1.100 and the Z3 library available.</p>
+    <pre>mise run install</pre>
+    <p>Add Cargo’s bin directory (usually <code>~/.cargo/bin</code>) to your <code>PATH</code>.</p>
+    <ul>
+      <li><a href="https://github.com/notJoon/tminus/blob/main/docs/FIRST_HARNESS.md">Write your first Go harness</a></li>
+      <li><a href="https://github.com/notJoon/tminus/blob/main/docs/HOW_TO.md">Run scans, replay failures and track changes in CI</a></li>
+      <li><a href="https://github.com/notJoon/tminus/blob/main/docs/CLI.md">Command-line reference</a></li>
+      <li><a href="https://github.com/notJoon/tminus/blob/main/docs/GO_REFERENCE.md">Go harness and scan reference</a></li>
+    </ul>
+  </section>
+</main>
+<script>
+// Prev, Play, Next and a slider over steps 0..count-1. show(i) renders step i.
+function player(count, show, delay) {
+  const bar = document.createElement("div");
+  bar.className = "controls";
+  bar.innerHTML = '<button type="button">Prev</button><button type="button">Play</button><button type="button">Next</button>' +
+    `<input type="range" min="0" max="${count - 1}" value="0" aria-label="Step"><span></span>`;
+  const [prev, play, next, range, label] = bar.children;
+  let at = 0, timer = null;
+  const stop = () => { clearInterval(timer); timer = null; play.textContent = "Play"; };
+  const go = i => {
+    at = Math.max(0, Math.min(count - 1, i));
+    range.value = at;
+    label.textContent = `Step ${at + 1} of ${count}`;
+    prev.disabled = at === 0;
+    next.disabled = at === count - 1;
+    show(at);
+    if (at === count - 1) stop();
+  };
+  prev.onclick = () => { stop(); go(at - 1); };
+  next.onclick = () => { stop(); go(at + 1); };
+  range.oninput = () => { stop(); go(+range.value); };
+  play.onclick = () => {
+    if (timer) return stop();
+    if (at === count - 1) go(0);
+    play.textContent = "Pause";
+    timer = setInterval(() => go(at + 1), delay);
+  };
+  go(0);
+  return { bar, go: i => { stop(); go(i); } };
+}
+
+// Every step's state and note is rendered up front and stacked in one grid
+// cell, so the tallest step sets the height and stepping never moves the page.
+for (const trace of document.querySelectorAll(".trace")) {
+  const steps = JSON.parse(trace.querySelector("script").textContent);
+  const lines = [...trace.querySelectorAll(".line")];
+  const states = document.createElement("div");
+  const notes = document.createElement("div");
+  states.className = "stack";
+  notes.className = "stack notes";
+  steps.forEach((step, at) => {
+    const prev = Object.fromEntries((steps[at - 1] || step).vars);
+    const table = document.createElement("table");
+    table.innerHTML = step.vars.map(([name, v]) => {
+      const old = prev[name];
+      if (v.a) {
+        const cells = v.a.map((x, k) => {
+          const cls = [v.on[k] ? "" : "empty", old && old.a[k] !== x ? "changed" : ""].join(" ").trim();
+          return `<td class="${cls}">${x}</td>`;
+        }).join("");
+        return `<tr><th>${name}</th><td><table class="cells"><tr>${cells}</tr></table></td></tr>`;
+      }
+      const changed = at > 0 && old !== v ? ' class="changed"' : "";
+      return `<tr><th>${name}</th><td><span${changed}>${v}</span></td></tr>`;
+    }).join("");
+    const note = document.createElement("p");
+    note.className = "note " + (step.mark || "");
+    note.textContent = step.note;
+    states.append(table);
+    notes.append(note);
+  });
+  trace.append(states, notes);
+  const p = player(steps.length, at => {
+    const step = steps[at];
+    for (const line of lines) {
+      line.classList.toggle("current", line.dataset.k === step.k);
+      line.classList.toggle("fail", line.dataset.k === step.k && step.mark === "fail");
+    }
+    for (const stack of [states, notes]) {
+      [...stack.children].forEach((el, i) => el.classList.toggle("current", i === at));
+    }
+  }, +trace.dataset.delay);
+  lines.forEach(line => {
+    const i = steps.findIndex(step => step.k === line.dataset.k);
+    if (i >= 0) { line.classList.add("jump"); line.onclick = () => p.go(i); }
+  });
+  trace.append(p.bar);
+}
+</script>
+</body>
+</html>
