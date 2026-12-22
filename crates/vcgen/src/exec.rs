@@ -16,7 +16,7 @@ use tminus_ir::{
 use crate::call::ActiveCall;
 use crate::slice::SliceHeader;
 use crate::state::{Frame, Storage, Val};
-use crate::term::{FALSE, TRUE, Terms};
+use crate::term::{FALSE, LoopCache, TRUE, Terms};
 use crate::value::{Choice, CreationContext, InterfaceStore, ReportSink};
 use crate::{VcError, at, at_mut, term_ty};
 
@@ -520,6 +520,7 @@ impl<'a> Executor<'a> {
                 let mark = frame.defined_values.len();
                 let (outer_break, outer_continue) = (frame.broke, frame.continued);
                 frame.path = active;
+                let mut cache = LoopCache::default();
                 for iteration in 0..=fuel {
                     if frame.active(&mut self.terms) == FALSE {
                         break;
@@ -529,7 +530,14 @@ impl<'a> Executor<'a> {
                     if live == FALSE {
                         break;
                     }
-                    let c = self.eval_scalar(frame, cond)?;
+                    let mut c = self.eval_scalar(frame, cond)?;
+                    // Harness assertions can also run on explicit panic paths.
+                    if !self.spec.allow_panic || frame.func != self.spec.harness {
+                        c = self.terms.loop_condition(c, live, &mut cache);
+                        if c == FALSE {
+                            break;
+                        }
+                    }
                     frame.path = self.terms.and(live, c);
                     if iteration == fuel {
                         let predicate = self.terms.not(c);
